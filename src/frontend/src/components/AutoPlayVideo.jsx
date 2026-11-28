@@ -48,12 +48,23 @@ export default function AutoPlayVideo({
 
   useEffect(() => {
     const node = videoRef.current
-    if (!node || typeof IntersectionObserver === 'undefined') return undefined
+    if (!node) return undefined
 
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    if (typeof IntersectionObserver === 'undefined') {
+      // Nothing can be gated without an observer: degrade to plain autoplay rather
+      // than leaving a permanently blank box (preload would stay "none").
+      setHasBeenSeen(true)
+      if (!prefersReducedMotion) {
+        const played = node.play()
+        if (played && typeof played.catch === 'function') played.catch(() => {})
+      }
+      return undefined
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {

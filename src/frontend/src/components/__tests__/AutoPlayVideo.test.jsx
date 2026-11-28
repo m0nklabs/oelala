@@ -126,10 +126,21 @@ describe('AutoPlayVideo', () => {
     delete window.matchMedia
   })
 
-  it('still renders when IntersectionObserver is unavailable', () => {
+  it('degrades to plain autoplay when IntersectionObserver is unavailable', () => {
     delete global.IntersectionObserver
     render(<AutoPlayVideo src="blob:clip" />)
     expect(mediaEl()).toBeTruthy()
+    expect(mediaEl().play).toHaveBeenCalledTimes(1)
+    expect(mediaEl().getAttribute('preload')).toBe('metadata')
+  })
+
+  it('still respects reduced motion in that fallback', () => {
+    delete global.IntersectionObserver
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addListener: vi.fn(), removeListener: vi.fn() })
+    render(<AutoPlayVideo src="blob:clip" />)
+    expect(mediaEl().play).not.toHaveBeenCalled()
+    expect(mediaEl().getAttribute('preload')).toBe('metadata')
+    delete window.matchMedia
   })
 
   it('honours muted={false} for surfaces that want sound', () => {
