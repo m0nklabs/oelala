@@ -278,8 +278,8 @@ def main(argv=None) -> int:
     if report["symlinked"]:
         outside = sum(e["size"] for e in report["symlinked"])
         print(
-            f"  symlinked elsewhere      : {len(report['symlinked'])} entries, "
-            f"{_gb(outside)} that lives on another mount (deleting the link frees nothing)"
+            f"  symlinked entries        : {len(report['symlinked'])} entries, "
+            f"{_gb(outside)} behind the links (counted as 0 bytes; deleting a link frees nothing)"
         )
     if report["unreferenced"]:
         print(
