@@ -108,7 +108,11 @@ preflight() {
   fi
   local probe previous
   probe=$(cd "${CENTER}" 2>/dev/null && pwd || dirname "${CENTER}")
-  [ "${probe#/}" = "$probe" ] && probe="$(pwd)/${probe}"   # relative → absolute, always
+  # Explicit if, not `[ ] && ...`: under `set -e` a short-circuiting test is a silent exit
+  # waiting to happen, which is exactly how this script once stopped after the layout step.
+  if [ "${probe#/}" = "$probe" ]; then
+    probe="$(pwd)/${probe}"          # relative → absolute, always
+  fi
   while [ -n "$probe" ] && [ "$probe" != "/" ]; do
     if [ -e "${probe}/.git" ]; then
       warn "${CENTER} lives inside the checkout at ${probe}; pick a directory outside it"
@@ -118,8 +122,9 @@ preflight() {
     previous="$probe"
     probe=$(dirname "$probe")
     # dirname of a relative path can return itself; never spin on it
-    [ "$probe" = "$previous" ] && break
-    [ "${probe#/}" = "$probe" ] && break
+    if [ "$probe" = "$previous" ] || [ "${probe#/}" = "$probe" ]; then
+      break
+    fi
   done
   [ "$missing" -eq 0 ] || exit 3
   log "   ok (center: ${CENTER})"
