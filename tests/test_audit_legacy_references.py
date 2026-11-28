@@ -7,7 +7,6 @@ usable gate (0 clean, 1 references found).
 """
 
 import os
-import json as _json
 import subprocess
 import sys
 from pathlib import Path
@@ -156,7 +155,6 @@ def test_cli_exits_one_and_lists_the_reference(tmp_path):
 
 
 def test_cli_json_mode_is_parseable(tmp_path):
-    import json as _json
 
     units = tmp_path / "units"
     _write(units / "svc.service", f"X={tmp_path}/old\n")
@@ -172,7 +170,7 @@ def test_cli_json_mode_is_parseable(tmp_path):
         "--no-crontab",
         "--json",
     )
-    payload = _json.loads(completed.stdout)
+    payload = json.loads(completed.stdout)
     assert payload["total"] >= 1
     assert completed.returncode == 1
 
@@ -235,9 +233,8 @@ def test_explicit_units_dir_replaces_the_host_defaults(tmp_path):
         "--no-crontab",
         "--json",
     )
-    import json as _json
 
-    payload = _json.loads(completed.stdout)
+    payload = json.loads(completed.stdout)
     assert payload["units"] == [], "the host's unit dirs leaked into a scoped scan"
 
 
@@ -304,7 +301,7 @@ def test_unscanned_roots_are_reported_as_not_scanned(tmp_path):
     assert "NOT SCANNED" in completed.stdout
     assert completed.returncode == 0
 
-    payload = _json.loads(
+    payload = json.loads(
         _run_cli(
             "--path",
             str(tmp_path / "nothing"),
