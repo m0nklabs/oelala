@@ -197,15 +197,28 @@ def test_a_single_file_can_be_a_root(tmp_path):
     assert found == {"wan 2.2.safetensors"}
 
 
-def test_a_vanishing_weight_file_does_not_abort_the_walk(tmp_path):
-    """A file removed between the listing and the stat must be skipped, not raise."""
+def test_a_vanishing_weight_file_does_not_abort_the_walk(tmp_path, monkeypatch):
+    """A file that disappears between the walk and the stat must be skipped, not raise.
+
+    Deleting the file before the walk is not the same thing — rglob would simply not see it.
+    The race is simulated where it happens: stat() on that one path.
+    """
     models = tmp_path / "models"
-    gone = _write(models / "gone.safetensors", "x" * 4)
+    _write(models / "vanishing.safetensors", "x" * 4)
     _write(models / "stays.safetensors", "x" * 6)
-    gone.unlink()
+
+    real_stat = Path.stat
+
+    def flaky_stat(self, *args, **kwargs):
+        if self.name == "vanishing.safetensors":
+            raise FileNotFoundError(2, "No such file or directory", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", flaky_stat)
 
     result = report.classify([models], set(), set())
 
+    monkeypatch.undo()
     assert [Path(e["path"]).name for e in result["unreferenced"]] == [
         "stays.safetensors"
     ]
