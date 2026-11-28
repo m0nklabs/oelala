@@ -253,3 +253,21 @@ def test_a_failing_step_reports_the_documented_exit_code(tmp_path):
     )
     assert result.returncode == 4, f"expected 4, got {result.returncode}"
     assert "FAILED: a step exited" in result.stderr
+
+
+def test_a_symlinked_center_cannot_hide_inside_a_checkout(tmp_path):
+    """With a logical `pwd` the walk followed the link's text, not its target.
+
+    `ln -s <checkout>/sub <center>` passed preflight and then created the whole layout inside
+    the checkout — the exact layout this installer exists to prevent.
+    """
+    checkout = tmp_path / "checkout"
+    (checkout / "sub").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    link = tmp_path / "center"
+    link.symlink_to(checkout / "sub")
+
+    result = run("--center", str(link), "--apply", *OFFLINE)
+
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "lives inside the checkout" in result.stderr

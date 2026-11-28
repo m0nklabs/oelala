@@ -5,7 +5,7 @@
   path is normalised to absolute first and the walk has a hard stop.
 - The four safety guarantees (a center inside a checkout is refused, a missing option value is a
   usage error, a dirty clone is never reset, `.env` is never overwritten) now have tests of their
-  own; the changelog previously listed only seven while the suite has twelve.
+  own; the changelog previously listed only seven while the suite has thirteen.
 
 ### Added
 
@@ -17,7 +17,7 @@
 - `docs/INSTALL.md`: the layout, prerequisites, the install steps, the GPU-venv migration (unlock →
   copy → repoint → verify → delete), the systemd wiring, a deploy runbook and a rollback procedure,
   plus a troubleshooting table.
-- Twelve tests pin the installer's contract: `bash -n` parses, `--help` documents every flag, an
+- Fourteen tests pin the installer's contract: `bash -n` parses, `--help` documents every flag, an
   unknown option is a usage error, a dry run creates nothing, `--apply` creates exactly the six
   documented directories, a second run is idempotent, and a configured-but-missing virtualenv fails
   preflight instead of building a broken deployment.

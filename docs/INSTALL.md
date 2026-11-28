@@ -41,7 +41,7 @@ itself is created by the installer, so the virtualenv cannot be in place before 
 ./deploy/install-center.sh --center <CENTER>
 
 # 2. create the layout and the code clone (no dependencies yet)
-./deploy/install-center.sh --center <CENTER> --skip-backend --apply
+./deploy/install-center.sh --center <CENTER> --skip-backend --skip-frontend --apply
 
 # 3. put a virtualenv at <CENTER>/oelala-gpuvenv (see "The GPU venv" below): copy the shared
 #    one, or create a fresh one. Nothing is installed into it yet.

@@ -112,7 +112,9 @@ preflight() {
     missing=1
   fi
   local probe previous
-  probe=$(cd "${CENTER}" 2>/dev/null && pwd || dirname "${CENTER}")
+  # Physical, not logical: with a logical `pwd`, a --center that is itself a symlink into a
+  # checkout made the walk ascend the link's textual ancestors and miss the checkout's .git.
+  probe=$(cd "${CENTER}" 2>/dev/null && pwd -P || dirname "${CENTER}")
   # Explicit if, not `[ ] && ...`: under `set -e` a short-circuiting test is a silent exit
   # waiting to happen, which is exactly how this script once stopped after the layout step.
   if [ "${probe#/}" = "$probe" ]; then
