@@ -40,6 +40,10 @@ export default function OutputPanel({ output, refreshToken, onSelectHistoryVideo
             <AutoPlayVideo
               className="media-preview"
               controls
+              // This is the "here is your fresh result" surface: keep the sound
+              // the panel had before. Browsers may refuse audible autoplay; the
+              // rejected play() is swallowed and the controls remain usable.
+              muted={false}
               src={output.url}
               onLoadedMetadata={(e) => setVideoDuration(e.target.duration)}
             />

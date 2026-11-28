@@ -7,3 +7,7 @@
 - The My Media grid previously latched visibility once (`observer.disconnect()` on first entry), so
   every clip that had ever been shown kept decoding off-screen; Output Panel had plain
   `autoPlay loop`.
+
+- The Output Panel keeps its sound (`muted={false}`): it is the "fresh result" surface and the
+  panel could autoplay with audio before. Where a browser refuses audible autoplay the rejected
+  `play()` is swallowed and the visible controls take over.

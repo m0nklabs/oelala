@@ -117,6 +117,11 @@ describe('AutoPlayVideo', () => {
     expect(mediaEl()).toBeTruthy()
   })
 
+  it('honours muted={false} for surfaces that want sound', () => {
+    render(<AutoPlayVideo src="blob:clip" muted={false} controls />)
+    expect(mediaEl().muted).toBe(false)
+  })
+
   it('forwards media attributes', () => {
     render(<AutoPlayVideo src="blob:clip" className="thumb" style={{ objectFit: 'cover' }} controls />)
     const video = mediaEl()
