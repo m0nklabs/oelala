@@ -150,3 +150,60 @@ def test_cli_json_mode_is_parseable(tmp_path):
     payload = _json.loads(completed.stdout)
     assert payload["total"] >= 1
     assert completed.returncode == 1
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed properties: a deletion gate that misses a reference is worse than no gate.
+# ---------------------------------------------------------------------------
+
+
+def test_nested_checkouts_are_found(tmp_path):
+    """A repo one level deeper than --repos-root must still be audited."""
+    deep = tmp_path / "work" / "tools"
+    deep.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(deep)], check=True)
+    _write(deep / "notes.md", f"old tree: {NEEDLE}\n")
+    subprocess.run(["git", "-C", str(deep), "add", "."], check=True)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    assert [h for h in hits if "tools" in h["file"]], "the nested checkout was skipped"
+
+
+def test_systemd_dropins_are_scanned(tmp_path):
+    """`<unit>.service.d/override.conf` is how WorkingDirectory is overridden in practice."""
+    dropin = tmp_path / "app.service.d"
+    _write(dropin / "override.conf", f"[Service]\nWorkingDirectory={NEEDLE}\n")
+
+    hits = audit.scan_units([tmp_path], NEEDLE)
+
+    assert len(hits) == 1
+    assert "override.conf" in hits[0]["file"]
+
+
+def test_a_repo_that_cannot_be_audited_is_reported_not_skipped(tmp_path):
+    """git grep exits >1 on failure; treating that as "no match" fails open."""
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text("this is not a git directory\n")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    assert hits, "an unaudited repository must surface as a finding"
+    assert "unaudited" in hits[0]["file"] or "not audited" in hits[0]["text"]
+
+
+def test_explicit_units_dir_replaces_the_host_defaults(tmp_path):
+    """A scoped scan must not silently also read the host's real unit directories."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path", str(tmp_path / "nothing"),
+        "--units-dir", str(empty), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--no-crontab", "--json",
+    )
+    import json as _json
+
+    payload = _json.loads(completed.stdout)
+    assert payload["units"] == [], "the host's unit dirs leaked into a scoped scan"

@@ -92,7 +92,12 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
 
 
 def scan_units(dirs, needle: str) -> list[dict]:
-    """Scan systemd unit files in the given directories."""
+    """Scan systemd unit files *and drop-ins* in the given directories.
+
+    Drop-ins (``<unit>.service.d/override.conf``) are the standard way to override
+    ``WorkingDirectory`` or ``EnvironmentFile`` without editing the unit, so skipping them
+    would report a unit clean while it still starts from the deleted path.
+    """
     hits: list[dict] = []
     for directory in dirs:
         base = Path(directory).expanduser()
@@ -101,6 +106,10 @@ def scan_units(dirs, needle: str) -> list[dict]:
         for pattern in ("*.service", "*.timer", "*.socket", "*.target"):
             for unit in sorted(base.glob(pattern)):
                 hits.extend(scan_file(unit, needle))
+        for dropin in sorted(base.glob("*.d")):
+            if dropin.is_dir():
+                for conf in sorted(dropin.glob("*.conf")):
+                    hits.extend(scan_file(conf, needle))
     return hits
 
 
@@ -144,24 +153,63 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     return hits
 
 
+def find_repos(repos_root: Path, exclude: Path | None = None) -> list[Path]:
+    """Every git checkout at or below ``repos_root`` (nested ones included).
+
+    A checkout one level deeper than ``repos_root`` used to be skipped silently, which let
+    the gate report "safe to remove" while a live reference sat in a nested repository.
+    """
+    found: list[Path] = []
+    root = Path(repos_root)
+    if not root.is_dir():
+        return found
+    for dirpath, dirnames, _ in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
+        current = Path(dirpath)
+        if exclude and (current == exclude or exclude in current.parents):
+            dirnames[:] = []
+            continue
+        if ".git" in os.listdir(current) if _can_list(current) else False:
+            found.append(current)
+            dirnames[:] = []          # do not descend into a checkout's own submodules
+    return found
+
+
+def _can_list(path: Path) -> bool:
+    try:
+        os.listdir(path)
+        return True
+    except OSError:
+        return False
+
+
 def scan_repos(repos_root: Path, needle: str, exclude: Path | None = None) -> list[dict]:
-    """Scan every git checkout under ``repos_root`` (tracked files only, via ``git grep``)."""
+    """Scan every git checkout under ``repos_root`` (tracked files only, via ``git grep``).
+
+    Failures are recorded as findings rather than skipped: ``git grep`` exits 1 on
+    "no match" and >1 on error, and a repo that could not be audited must not read as clean
+    — a deletion gate that fails open is worse than no gate.
+    """
     hits: list[dict] = []
-    if not repos_root.is_dir():
-        return hits
-    for candidate in sorted(Path(repos_root).iterdir()):
-        if not (candidate / ".git").exists():
-            continue
-        if exclude and candidate.resolve() == exclude:
-            continue
+    for candidate in find_repos(repos_root, exclude=exclude):
         try:
             completed = subprocess.run(
                 ["git", "-C", str(candidate), "grep", "-I", "--line-number", "--fixed-strings", needle],
                 capture_output=True, text=True, timeout=120,
             )
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
+            hits.append({
+                "file": f"{candidate.name}/<unaudited>", "line": 0,
+                "text": f"git grep failed ({exc.__class__.__name__}); repository not audited",
+            })
             continue
-        if completed.returncode != 0:
+        if completed.returncode == 1:
+            continue                      # searched, no match — genuinely clean
+        if completed.returncode > 1:
+            hits.append({
+                "file": f"{candidate.name}/<unaudited>", "line": 0,
+                "text": f"git grep exited {completed.returncode}; repository not audited",
+            })
             continue
         for line in completed.stdout.splitlines():
             location, _, text = line.partition(":")
@@ -189,10 +237,12 @@ def collect(args) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--path", required=True, help="the absolute path that must disappear")
-    parser.add_argument("--units-dir", action="append", default=["/etc/systemd/system", "~/.config/systemd/user"],
-                        help="systemd unit directories (repeatable)")
-    parser.add_argument("--cron-dir", action="append", default=["/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly"],
-                        help="cron directories (repeatable)")
+    # No list defaults here: with action="append", argparse appends to the default, so a
+    # caller scoping the scan would silently ALSO scan the host's real unit directories.
+    parser.add_argument("--units-dir", action="append", default=None,
+                        help="systemd unit directories (repeatable; default: the host's)")
+    parser.add_argument("--cron-dir", action="append", default=None,
+                        help="cron directories (repeatable; default: the host's)")
     parser.add_argument("--proc-root", default="/proc", help="process table root")
     parser.add_argument("--repos-root", default=None, help="scan git checkouts under this directory")
     parser.add_argument("--home", default=None, help="scan dotfiles/configs under this directory")
@@ -203,6 +253,11 @@ def main(argv=None) -> int:
 
     if not args.path.strip():
         parser.error("--path must not be empty")
+
+    if args.units_dir is None:
+        args.units_dir = ["/etc/systemd/system", "~/.config/systemd/user"]
+    if args.cron_dir is None:
+        args.cron_dir = ["/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly"]
 
     if args.no_crontab:
         args.crontab_lines = []
