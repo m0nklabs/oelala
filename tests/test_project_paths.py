@@ -1,0 +1,95 @@
+"""The path seam must be configurable without changing an unconfigured checkout.
+
+``project_paths`` used to resolve every operational path inside the checkout, so a
+deployment could not keep persistent data outside its own source tree (see
+``docs/RUNTIME_LAYOUT.md``). Each helper now takes an environment override whose
+default is the historical behaviour, which is what these tests pin: unset means
+"exactly where it used to be", set means "there", and a blank value is not an override.
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND_DIR = Path(__file__).parent.parent / "src" / "backend"
+sys.path.insert(0, str(BACKEND_DIR))
+
+import project_paths  # noqa: E402  (needs the path setup above)
+
+CHECKOUT = project_paths.checkout_root()
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    """No ambient overrides: the production env file must not leak into these tests."""
+    for var in (
+        "OELALA_DATA_DIR",
+        "OELALA_LOGS_DIR",
+        "OELALA_WORKFLOWS_DIR",
+        "OELALA_FRONTEND_DIR",
+        "OELALA_MEDIA_DIR",
+        "COMFYUI_DIR",
+        "COMFYUI_OUTPUT_DIR",
+        "COMFYUI_LORAS_DIR",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+def test_defaults_stay_inside_the_checkout(clean_env):
+    """Unconfigured behaviour is unchanged — this is the compatibility contract."""
+    assert project_paths.data_dir() == CHECKOUT / "data"
+    assert project_paths.logs_dir() == CHECKOUT / "logs"
+    assert project_paths.workflows_dir() == CHECKOUT / "workflows"
+    assert project_paths.frontend_dir() == CHECKOUT / "src" / "frontend"
+    assert project_paths.comfyui_dir() == CHECKOUT / "ComfyUI"
+    assert project_paths.comfyui_output_dir() == CHECKOUT / "ComfyUI" / "output"
+    assert project_paths.comfyui_loras_dir() == CHECKOUT / "ComfyUI" / "models" / "loras"
+    assert project_paths.media_generated_dir() == CHECKOUT / "media" / "generated"
+
+
+@pytest.mark.parametrize(
+    "env_var,helper",
+    [
+        ("OELALA_DATA_DIR", "data_dir"),
+        ("OELALA_LOGS_DIR", "logs_dir"),
+        ("OELALA_WORKFLOWS_DIR", "workflows_dir"),
+        ("OELALA_FRONTEND_DIR", "frontend_dir"),
+        ("OELALA_MEDIA_DIR", "media_generated_dir"),
+        ("COMFYUI_DIR", "comfyui_dir"),
+        ("COMFYUI_OUTPUT_DIR", "comfyui_output_dir"),
+        ("COMFYUI_LORAS_DIR", "comfyui_loras_dir"),
+    ],
+)
+def test_override_moves_the_path_out_of_the_checkout(clean_env, tmp_path, env_var, helper):
+    target = tmp_path / "runtime"
+    clean_env.setenv(env_var, str(target))
+    resolved = getattr(project_paths, helper)()
+    assert resolved == target
+    assert CHECKOUT not in resolved.parents, "an override must leave the checkout"
+
+
+def test_blank_override_is_not_an_override(clean_env):
+    """A trailing empty line in an env file must not become the working directory."""
+    clean_env.setenv("OELALA_DATA_DIR", "   ")
+    assert project_paths.data_dir() == CHECKOUT / "data"
+
+
+def test_home_relative_override_is_expanded(clean_env):
+    clean_env.setenv("OELALA_DATA_DIR", "~/oelala-data")
+    assert project_paths.data_dir() == Path("~/oelala-data").expanduser()
+
+
+def test_output_and_loras_follow_a_moved_comfyui(clean_env, tmp_path):
+    """Moving ComfyUI must carry its output and LoRA directories with it."""
+    comfy = tmp_path / "comfy"
+    clean_env.setenv("COMFYUI_DIR", str(comfy))
+    assert project_paths.comfyui_output_dir() == comfy / "output"
+    assert project_paths.comfyui_loras_dir() == comfy / "models" / "loras"
+
+
+def test_explicit_output_override_beats_the_comfyui_root(clean_env, tmp_path):
+    clean_env.setenv("COMFYUI_DIR", str(tmp_path / "comfy"))
+    clean_env.setenv("COMFYUI_OUTPUT_DIR", str(tmp_path / "elsewhere"))
+    assert project_paths.comfyui_output_dir() == tmp_path / "elsewhere"

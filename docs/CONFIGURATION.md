@@ -1,0 +1,79 @@
+# Configuration reference
+
+How the backend is configured, which keys exist, and what a deployment actually has to set. The
+point of this document is that nobody has to read the source to answer "what do I put in `.env`?".
+
+## How the environment file is found
+
+`app.py:resolve_env_file()` decides, in this order:
+
+1. **`OELALA_ENV_FILE`**, when set. A path that does not exist is a hard error — a typo in the
+   override must not silently fall back to something else.
+2. Otherwise **`<checkout>/.env`**, derived from the module's own location. A worktree or a second
+   clone therefore reads *its own* configuration instead of inheriting another deployment's.
+3. An absent implicit file is allowed: the process starts with the ambient environment.
+
+Real environment variables win over the file (`load_dotenv` does not override). That matters for
+systemd `Environment=` lines and for tests, which must be able to pin a value without editing a
+deployment's `.env`.
+
+## Runtime layout keys
+
+Eight optional keys decide where the backend reads and writes. **Unset, every path resolves inside
+the checkout** — the historical behaviour — so an existing deployment keeps working untouched.
+Setting them is what makes a clone faithful and `git status` a deployment signal again.
+
+| key | default | what it holds |
+|---|---|---|
+| `OELALA_DATA_DIR` | `<checkout>/data` | JSON state written at runtime: jobs, stats, settings |
+| `OELALA_LOGS_DIR` | `<checkout>/logs` | runtime logs |
+| `OELALA_MEDIA_DIR` | `<checkout>/media/generated` | generated media on local storage |
+| `OELALA_WORKFLOWS_DIR` | `<checkout>/workflows` | ComfyUI workflow registry and templates |
+| `OELALA_FRONTEND_DIR` | `<checkout>/src/frontend` | built frontend assets |
+| `COMFYUI_DIR` | `<checkout>/ComfyUI` | local ComfyUI installation |
+| `COMFYUI_OUTPUT_DIR` | `<COMFYUI_DIR>/output` | ComfyUI's output directory |
+| `COMFYUI_LORAS_DIR` | `<COMFYUI_DIR>/models/loras` | LoRA models for local workflows |
+
+Semantics, all covered by `tests/test_project_paths.py`:
+
+- **Blank is unset.** `OELALA_DATA_DIR=` (or whitespace) is not an override; it does not become the
+  working directory.
+- **`~` is expanded**, so a home-relative root can be written literally.
+- **Children follow their parent.** Moving `COMFYUI_DIR` carries `COMFYUI_OUTPUT_DIR` and
+  `COMFYUI_LORAS_DIR` with it, unless those carry an explicit override of their own.
+- **Nothing is created implicitly.** The backend creates the directories it needs at startup; an
+  override that a service account cannot write fails at that point, loudly.
+
+## A deployment that keeps data out of the checkout
+
+```ini
+OELALA_ENV_FILE=/path/to/oelala.env
+OELALA_DATA_DIR=/path/to/oelala-data
+OELALA_LOGS_DIR=/path/to/oelala-logs
+OELALA_MEDIA_DIR=/path/to/oelala-media/generated
+COMFYUI_DIR=/path/to/oelala-comfy
+MINIO_DATA_DIR=/path/to/oelala-minio
+```
+
+The checkout then contains code and nothing else. That is the target of the clean-production epic;
+see `docs/RUNTIME_LAYOUT.md` for the measurement behind it and the migration rules.
+
+## The rest of the keys
+
+`.env.example` is the reference for everything else — 51 documented keys grouped by integration
+(Supabase, MinIO, Stripe, RunPod endpoints, Guardian/LLM providers, yt-dlp). Two rules apply to all
+of them:
+
+1. **Secrets never enter the repository.** `.env.example` carries placeholders (`https://xxxxx.supabase.co`)
+   and every real value lives in the deployment's own `.env`.
+2. **No host paths in committed templates**, including examples: a real path in `.env.example` gets
+   copied into somebody else's deployment. `tests/test_no_hardcoded_host_paths.py` enforces this.
+
+## Still to be configured by hand
+
+Recorded in `project_paths.py` because they are neither checkout-relative nor covered by the keys
+above:
+
+- **`YT_DLP_PATH`** — third-party binary inside a virtualenv.
+- **`MINIO_DATA_DIR`** — the object-store backing directory, owned by the MinIO unit rather than the
+  backend.

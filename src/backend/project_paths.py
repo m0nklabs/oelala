@@ -9,6 +9,11 @@ These replaced absolute ``/home/<user>/oelala/...`` literals spread over ``app.p
 values are identical to the old literals; anywhere else they point at that checkout, which
 is the point — previously a worktree silently shared the production data directory.
 
+Each helper accepts an environment override so a deployment can keep persistent data
+outside the source tree (see ``docs/RUNTIME_LAYOUT.md`` and #282). **Unset means the
+historical behaviour** — the path resolves inside the checkout exactly as before — so an
+unconfigured clone keeps working and a configured one stops writing into its own source.
+
 Not covered here yet, because they are not checkout-relative and need configuration:
 third-party binaries inside a virtualenv (``yt-dlp``) and the MinIO data directory.
 """
@@ -18,6 +23,19 @@ import os
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+def _override(env_var: str, default: Path) -> Path:
+    """Return ``$env_var`` when it is set, else ``default``.
+
+    Empty and whitespace-only values count as unset: a blank line in a deployment's env
+    file must not turn into the current working directory. ``~`` is expanded so an
+    operator can write a home-relative root.
+    """
+    raw = os.getenv(env_var, "").strip()
+    if not raw:
+        return default
+    return Path(raw).expanduser()
+
 
 #: Root of the checkout that contains this module (``<repo>/src/backend/project_paths.py``).
 CHECKOUT_ROOT = Path(__file__).resolve().parents[2]
@@ -29,43 +47,68 @@ def checkout_root() -> Path:
 
 
 def data_dir() -> Path:
-    """Persistent JSON state written at runtime (jobs, stats, settings)."""
-    return CHECKOUT_ROOT / "data"
+    """Persistent JSON state written at runtime (jobs, stats, settings).
+
+    Override: ``OELALA_DATA_DIR``.
+    """
+    return _override("OELALA_DATA_DIR", CHECKOUT_ROOT / "data")
 
 
 def logs_dir() -> Path:
-    """Runtime logs written by the backend."""
-    return CHECKOUT_ROOT / "logs"
+    """Runtime logs written by the backend.
+
+    Override: ``OELALA_LOGS_DIR``.
+    """
+    return _override("OELALA_LOGS_DIR", CHECKOUT_ROOT / "logs")
 
 
 def workflows_dir() -> Path:
-    """ComfyUI workflow registry and templates."""
-    return CHECKOUT_ROOT / "workflows"
+    """ComfyUI workflow registry and templates.
+
+    Override: ``OELALA_WORKFLOWS_DIR``.
+    """
+    return _override("OELALA_WORKFLOWS_DIR", CHECKOUT_ROOT / "workflows")
 
 
 def frontend_dir() -> Path:
-    """Built frontend assets served by the backend."""
-    return CHECKOUT_ROOT / "src" / "frontend"
+    """Built frontend assets served by the backend.
+
+    Override: ``OELALA_FRONTEND_DIR``.
+    """
+    return _override("OELALA_FRONTEND_DIR", CHECKOUT_ROOT / "src" / "frontend")
 
 
 def comfyui_dir() -> Path:
-    """Local ComfyUI installation."""
-    return CHECKOUT_ROOT / "ComfyUI"
+    """Local ComfyUI installation.
+
+    Override: ``COMFYUI_DIR``. The output and LoRA helpers follow it unless they carry
+    an override of their own.
+    """
+    return _override("COMFYUI_DIR", CHECKOUT_ROOT / "ComfyUI")
 
 
 def comfyui_output_dir() -> Path:
-    """ComfyUI's output directory (canonical media location)."""
-    return comfyui_dir() / "output"
+    """ComfyUI's output directory (canonical media location).
+
+    Override: ``COMFYUI_OUTPUT_DIR``; defaults to ``<comfyui_dir>/output``.
+    """
+    return _override("COMFYUI_OUTPUT_DIR", comfyui_dir() / "output")
 
 
 def comfyui_loras_dir() -> Path:
-    """LoRA models available to local workflows."""
-    return comfyui_dir() / "models" / "loras"
+    """LoRA models available to local workflows.
+
+    Override: ``COMFYUI_LORAS_DIR``; defaults to ``<comfyui_dir>/models/loras``.
+    """
+    return _override("COMFYUI_LORAS_DIR", comfyui_dir() / "models" / "loras")
 
 
 def media_generated_dir() -> Path:
-    """Generated media on local storage."""
-    return CHECKOUT_ROOT / "media" / "generated"
+    """Generated media on local storage.
+
+    Override: ``OELALA_MEDIA_DIR``.
+    """
+    return _override("OELALA_MEDIA_DIR", CHECKOUT_ROOT / "media" / "generated")
 
 
 #: Env var listing the mounts the admin panel reports usage for, as ``name=path`` pairs.
