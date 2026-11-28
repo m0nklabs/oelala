@@ -134,8 +134,23 @@ Both broken links are resolved by deleting them rather than by recreating the pa
 
 ## Environment variables
 
-61 unique keys are read through `os.getenv` in `src/backend`, 139 call sites in total. The table is
-generated from the source, so [#282] can use it as its inventory rather than re-reading the code:
+Measured 2026-11-28, and the numbers reconcile as follows — read this before trusting the table:
+
+```
+64   keys read through a literal os.getenv("KEY") call      138 call sites
+ 1   key read through a module constant   (ADMIN_DISK_ROOTS, see below)
+ 5   calls whose key comes from a variable (RunPod endpoint vars in runpod_defaults.py)
+ 3   keys that appear only inside another read's default
+     (HF_LORA_TOKEN, OLLAMA_BASE, OLLAMA_MODEL)
+ n   the COMPUTE_NODE_{index}_* schema — open-ended by design (compute_backends.py builds the
+     name from a counter), so it cannot be enumerated and is documented as a schema, not rows
+```
+
+So `os.getenv` appears 138 + 1 + 5 = **144 times**, over **64 + 1 = 65 named keys** plus one
+open-ended schema. The table below is generated from the source. The three `GUARDIAN_BASE` / `OLLAMA_BASE` /
+`OLLAMA_MODEL` rows are keys that only ever appear *inside another read's default*
+(`os.getenv("A", os.getenv("B", ...))`), which is why their `sites` counts overlap with the key
+that consumes them:
 
 | variable | sites | default in code |
 |---|---|---|
@@ -145,25 +160,28 @@ generated from the source, so [#282] can use it as its inventory rather than re-
 | `CLOUD_JOB_MAX_AGE` | 1 | "7200" |
 | `CLOUD_POLL_INTERVAL` | 1 | "10" |
 | `COMFYUI_BASE_URL` | 4 | "http://localhost:8188" |
-| `COMPUTE_BACKENDS_JSON` | 1 | str(_BACKENDS_FILE |
+| `COMPUTE_BACKENDS_JSON` | 1 | `str(_BACKENDS_FILE)` — `compute_backends.json` beside the module |
 | `CREDITS_ENABLED` | 1 | "1" |
 | `DEBUG` | 4 | "" / "0" |
 | `EMAIL_FROM` | 1 | "Oelala <noreply@oelala.xyz>" |
 | `FACE_LORA_BASE_MODEL` | 2 | "stabilityai/stable-diffusion-xl-base-1.0" / DEFAULT_BASE_MODEL_REF |
 | `FRONTEND_URL` | 1 | "http://localhost:5174" |
 | `GUARDIAN_API_KEY` | 3 | "" |
-| `GUARDIAN_BASE_URL` | 4 | "http://localhost:11434" / os.getenv("GUARDIAN_BASE", os.getenv("OLLAMA_BAS |
+| `GUARDIAN_BASE` | 3 | fallback source for `GUARDIAN_BASE_URL` / the Guardian client base |
+| `OLLAMA_BASE` | 3 | fallback source for the Guardian base URL |
+| `OLLAMA_MODEL` | 4 | fallback model name for the Guardian client |
+| `GUARDIAN_BASE_URL` | 4 | `http://localhost:11434`, falling back through `GUARDIAN_BASE` then `OLLAMA_BASE` |
 | `GUARDIAN_MODEL` | 4 | os.getenv("OLLAMA_MODEL", "" |
 | `H3_PROMPT_MODEL` | 1 | "Huihui-Qwen3.5-9B-abliterated" |
-| `HF_LORA_TOKEN` | 1 | "" |
+| `HF_LORA_TOKEN` | 2 | "" |
 | `HF_TOKEN` | 2 | — |
 | `HUGGINGFACE_TOKEN` | 2 | — |
 | `LOCAL_COMPLETED_CACHE_TTL` | 1 | "600" |
 | `LOCAL_JOB_POLL_INTERVAL` | 1 | "3" |
-| `LORA_DIR` | 1 | str(_CHECKOUT_ROOT / "ComfyUI" / "models" / "lor |
+| `LORA_DIR` | 1 | `_CHECKOUT_ROOT / "ComfyUI" / "models" / "loras"` |
 | `LORA_HF_FLAT_MIRROR_REPO` | 1 | "" |
 | `LORA_HF_MIRROR_REPO` | 1 | "" |
-| `LORA_HF_MIRROR_TOKEN` | 1 | os.getenv("HF_LORA_TOKEN", "" |
+| `LORA_HF_MIRROR_TOKEN` | 1 | falls back to `HF_LORA_TOKEN`, then `""` |
 | `LORA_PUBLIC_EXCLUSIONS` | 1 | "" |
 | `LORA_SOURCE_INDEX` | 1 | "" |
 | `LORA_SSD_DIR` | 1 | deployment path (the SSD LoRA root) |
@@ -171,7 +189,7 @@ generated from the source, so [#282] can use it as its inventory rather than re-
 | `OELALA_ADMIN_BYPASS` | 1 | "0" |
 | `OELALA_DEBUG` | 15 | "0" |
 | `OELALA_ENV_FILE` | 2 | — |
-| `OELALA_WORKFLOWS_DIR` | 1 | str(Path(__file__ |
+| `OELALA_WORKFLOWS_DIR` | 1 | `str(_CHECKOUT_ROOT / "workflows")` |
 | `RESEND_API_KEY` | 1 | "" |
 | `RUNPOD_API_KEY` | 2 | "" / "fallback-lora-key" |
 | `RUNPOD_DEBUG` | 1 | "false" |
@@ -217,6 +235,21 @@ Three observations the inventory makes obvious:
   (`HF_TOKEN` / `HUGGINGFACE_TOKEN` / `HF_LORA_TOKEN`, `DEBUG` / `OELALA_DEBUG`);
 - no key is *required*: an unset value silently falls back, which is how a misconfigured deployment
   starts successfully and fails on first use.
+
+## Service wiring
+
+The four units as they exist today. `WorkingDirectory` is the directive that ties the deployment
+to a directory, and it is the one [#284] has to repoint; `EnvironmentFile` carries the config.
+
+| unit | WorkingDirectory | EnvironmentFile | ExecStart |
+|---|---|---|---|
+| `oelala-backend` | `<CHECKOUT>/src/backend` | `<CHECKOUT>/.env` | `<VENV>/bin/uvicorn app:app --host 0.0.0.0 --port 7998 --workers 1` |
+| `oelala-frontend` | `<CHECKOUT>/src/frontend` | — (inherits the unit environment) | `/usr/bin/npm run preview -- --host 0.0.0.0 --port 5174 --strictPort` |
+| `comfyui` | `<CHECKOUT>/ComfyUI` | — | `<VENV>/bin/python main.py --listen 0.0.0.0 --port 8188 --enable-manager` |
+| `minio` | `/usr/local` | `-/etc/default/minio` (the `-` makes it optional) | `/usr/local/bin/minio server $MINIO_OPTS $MINIO_VOLUMES` |
+
+Three of the four therefore point *into* the checkout through `WorkingDirectory`, and the backend
+additionally loads its `.env` from there. That is the complete list a cutover has to rewrite.
 
 ## Service wiring
 
