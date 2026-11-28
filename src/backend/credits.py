@@ -30,7 +30,7 @@ def debug_log(msg: str):
 # Configuration
 # =============================================================================
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "https://nsbjwhxdkxnyggtuxjjp.supabase.co")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SERVICE_KEY = os.getenv(
     "SUPABASE_SERVICE_KEY", ""
 )  # Service role key for backend
