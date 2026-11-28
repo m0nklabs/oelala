@@ -1,0 +1,112 @@
+"""The model-usage report has to be right about two things or it is dangerous.
+
+It decides which weights are candidates for deletion, so (a) it must count code references, not
+only workflows — a 12 GB model referenced solely by an adapter looked unreferenced until it did —
+and (b) it must not count symlinked weights as reclaimable bytes, because deleting a link frees
+nothing. Both were real bugs during development; these tests pin them.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import report_model_usage as report  # noqa: E402
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_tokens_are_extracted_from_any_file_type(tmp_path):
+    wf = _write(tmp_path / "wf.json", '{"1": {"inputs": {"ckpt_name": "wan_q6.gguf"}}}')
+    assert "wan_q6.gguf" in report._tokens_in(wf)
+
+    code = _write(tmp_path / "adapter.py", 'MODEL = "krea2_turbo_int8_convrot.safetensors"')
+    assert "krea2_turbo_int8_convrot.safetensors" in report._tokens_in(code)
+
+
+def test_paths_in_text_yield_the_basename(tmp_path):
+    """Workflows store paths, not bare names; the basename is what matches a model file."""
+    wf = _write(tmp_path / "wf.json", '"models/diffusion_models/krea2_turbo.safetensors"')
+    assert "krea2_turbo.safetensors" in report._tokens_in(wf)
+
+
+def test_collect_references_walks_nested_roots(tmp_path):
+    _write(tmp_path / "a" / "b" / "deep.json", '"x.safetensors"')
+    assert report.collect_references(tmp_path, ("*.json",)) == {"x.safetensors"}
+
+
+def test_missing_root_is_not_an_error(tmp_path):
+    assert report.collect_references(tmp_path / "nope", ("*.json",)) == set()
+
+
+def test_classify_separates_workflow_code_and_unreferenced(tmp_path):
+    models = tmp_path / "models"
+    for name in ("by_workflow.safetensors", "by_code.gguf", "orphan.ckpt"):
+        _write(models / name, "x" * 10)
+
+    result = report.classify([models], {"by_workflow.safetensors"}, {"by_code.gguf"})
+
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == ["by_workflow.safetensors"]
+    assert [Path(e["path"]).name for e in result["by_code"]] == ["by_code.gguf"]
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == ["orphan.ckpt"]
+    assert result["bytes"]["none"] == 10
+
+
+def test_symlinked_weights_are_reported_but_count_zero_bytes(tmp_path):
+    """The bug this pins: following symlinks claimed 36 GB that lived on another mount."""
+    real = _write(tmp_path / "elsewhere" / "big.safetensors", "x" * 100)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "big.safetensors").symlink_to(real)
+    _write(models / "local.safetensors", "x" * 7)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["big.safetensors"]
+    assert result["symlinked"][0]["target"] == str(real)
+    assert result["total_bytes"] == 7, "only the real file may count toward reclaim"
+
+
+def test_cli_json_output_is_machine_readable(tmp_path):
+    models = tmp_path / "models"
+    _write(models / "orphan.ckpt", "x" * 4)
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '"nothing.safetensors"')
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "report_model_usage.py"),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(tmp_path),          # no code references
+            "--registry", str(tmp_path / "none"),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["bytes"]["none"] == 4
+    assert [Path(e["path"]).name for e in payload["unreferenced"]] == ["orphan.ckpt"]
+
+
+@pytest.mark.parametrize("flag", ["--help"])
+def test_help_runs(flag):
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "report_model_usage.py"), flag],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert completed.returncode == 0
+    assert "--models-root" in completed.stdout
