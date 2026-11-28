@@ -6,6 +6,7 @@ make it trustworthy — it finds what is there, it ignores what cannot matter, a
 usable gate (0 clean, 1 references found).
 """
 
+import json
 import os
 import subprocess
 import sys
