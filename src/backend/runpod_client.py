@@ -64,7 +64,9 @@ class EndpointRejected(RuntimeError):
     """
 
 
-def _endpoint_rejection(resp: httpx.Response, endpoint_id: str, action: str) -> EndpointRejected:
+def _endpoint_rejection(
+    resp: httpx.Response, endpoint_id: str, action: str
+) -> EndpointRejected:
     """Build a RuntimeError that carries RunPod's own words.
 
     RunPod answers a rejection in the body, not in the status line — a paused endpoint
