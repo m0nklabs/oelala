@@ -153,6 +153,11 @@ def test_cli_exits_zero_when_clean(tmp_path):
         "--proc-root",
         str(empty),
         "--no-crontab",
+        # a *complete* audit: without these two the run is partial and exits 6, not 0
+        "--repos-root",
+        str(empty),
+        "--home",
+        str(empty),
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "safe to remove" in completed.stdout
@@ -322,7 +327,8 @@ def test_unscanned_roots_are_reported_as_not_scanned(tmp_path):
         "--no-crontab",
     )
     assert "NOT SCANNED" in completed.stdout
-    assert completed.returncode == 0
+    # an unscanned root means "not established", never "clean"
+    assert completed.returncode == 6
 
     payload = json.loads(
         _run_cli(
@@ -340,3 +346,62 @@ def test_unscanned_roots_are_reported_as_not_scanned(tmp_path):
     )
     assert payload["repos"] is None, "an unscanned root must not look like an empty one"
     assert payload["dotfiles"] is None
+
+
+def test_a_clone_inside_another_checkout_is_found(tmp_path):
+    """The parent's git grep cannot see a nested clone (untracked), so the walk must descend."""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+    inner = outer / "tools" / "dep"
+    inner.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(inner)], check=True)
+    _write(inner / "notes.md", f"{NEEDLE}\n")
+    subprocess.run(["git", "-C", str(inner), "add", "."], check=True)
+
+    found = audit.find_repos(tmp_path)
+
+    assert outer in found and inner in found, f"missing nested clone, got {found}"
+
+
+def test_an_unreadable_cwd_is_reported_not_ignored(tmp_path, monkeypatch):
+    """Permission denied on /proc/<pid>/cwd must not read as "no match"."""
+    proc = tmp_path / "proc"
+    blocked = proc / "555"
+    blocked.mkdir(parents=True)
+    (blocked / "cmdline").write_bytes(b"python\x00/app.py\x00")
+
+    def denied(self, *args, **kwargs):
+        if self.name == "cwd":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_readlink(self, *args, **kwargs)
+
+    import os as _os
+
+    real_readlink = _os.readlink
+    monkeypatch.setattr(_os, "readlink", denied)
+
+    hits = audit.scan_processes(proc, NEEDLE)
+
+    monkeypatch.undo()
+    assert hits, "an uninspected process must surface"
+    assert "not readable" in hits[0]["text"], hits[0]["text"]
+
+
+def test_a_partial_audit_does_not_exit_zero(tmp_path):
+    """Exit 0 means "clean audit"; a root that was never scanned must not produce it."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "nothing-here"),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+    )
+    assert completed.returncode == 6, completed.stdout
+    assert "not a clean audit" in completed.stdout

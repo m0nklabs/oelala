@@ -14,7 +14,11 @@ the deletion in a script:
 Every root is injectable (``--units-dir``, ``--cron-dir``, ``--proc-root``) so the tool is testable
 without touching the host it runs on.
 
-Exit codes: 0 nothing references the path, 1 references found, 2 usage error.
+Exit codes:
+    0  complete audit, nothing references the path
+    1  references found
+    2  usage error
+    6  incomplete audit — a root was not scanned, so "clean" was NOT established
 """
 
 from __future__ import annotations
@@ -63,9 +67,15 @@ DEFAULT_CRON_ROOTS = (
     "/etc/cron.hourly",
 )
 
+
 #: This script names the path on its own command line, so a scan would always report itself
 #: (and the shell that started it) as a live reference. Ignoring it is not a blind spot: it ends
 #: when the audit ends.
+def _UNAUDITED(root: Path, pid: str, reason: str) -> dict:
+    """A category entry that says "this could not be inspected" instead of staying silent."""
+    return {"file": f"{root}/{pid}/<unaudited>", "line": 0, "text": reason}
+
+
 SELF_EXCLUDE = "audit_legacy_references.py"
 
 #: Only what is expensive and can never contain a checkout of its own.
@@ -223,10 +233,17 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     for entry in root.iterdir():
         if not entry.name.isdigit():
             continue
+        cwd = ""
         try:
             cwd = os.readlink(entry / "cwd")
+        except (FileNotFoundError, ProcessLookupError):
+            pass  # the process ended or has no cwd: nothing to inspect
         except OSError:
-            cwd = ""
+            # Permission denied or hidepid: the process was NOT inspected, and reading that as
+            # "no match" is the fail-open a deletion gate must never take.
+            hits.append(
+                _UNAUDITED(root, entry.name, "cwd not readable (permission or hidepid)")
+            )
         if _matches(cwd, needle):
             hits.append({"file": f"{root}/{entry.name}/cwd", "line": 0, "text": cwd})
             continue
@@ -272,7 +289,9 @@ def find_repos(repos_root: Path, exclude: Path | None = None) -> list[Path]:
             continue
         if ".git" in os.listdir(current) if _can_list(current) else False:
             found.append(current)
-            dirnames[:] = []  # do not descend into a checkout's own submodules
+            # Keep descending: an independent clone can live *inside* another checkout
+            # (tools/dep), and the parent's `git grep` cannot see it because those files are
+            # untracked there.
     return found
 
 
@@ -445,7 +464,9 @@ def main(argv=None) -> int:
                 {"needle": report["needle"], "total": total, **categories}, indent=2
             )
         )
-        return 1 if total else 0
+        if total:
+            return 1
+        return 6 if any(hits is None for hits in categories.values()) else 0
 
     print(f"looking for references to: {report['needle']}\n")
     labels = {
@@ -468,6 +489,14 @@ def main(argv=None) -> int:
     if total:
         print(f"{total} reference(s) found — do NOT delete the path yet.")
         return 1
+    partial = [key for key, hits in categories.items() if hits is None]
+    if partial:
+        print(
+            "no references found in what was scanned, but "
+            + ", ".join(partial)
+            + " was/were NOT scanned — this is not a clean audit (exit 6)."
+        )
+        return 6
     print(
         "no references found — the path is safe to remove (from this host's perspective)."
     )
