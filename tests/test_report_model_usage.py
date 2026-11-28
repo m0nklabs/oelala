@@ -188,3 +188,24 @@ def test_help_runs(flag):
     )
     assert completed.returncode == 0
     assert "--models-root" in completed.stdout
+
+
+def test_a_single_file_can_be_a_root(tmp_path):
+    """`--registry` accepts a file, so `--workflows-root` must too, or the set silently empties."""
+    wf = _write(tmp_path / "one-workflow.json", '{"ckpt_name": "wan 2.2.safetensors"}')
+    found = report.collect_references(wf, ("*.json",), {"wan 2.2.safetensors"})
+    assert found == {"wan 2.2.safetensors"}
+
+
+def test_a_vanishing_weight_file_does_not_abort_the_walk(tmp_path):
+    """A file removed between the listing and the stat must be skipped, not raise."""
+    models = tmp_path / "models"
+    gone = _write(models / "gone.safetensors", "x" * 4)
+    _write(models / "stays.safetensors", "x" * 6)
+    gone.unlink()
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "stays.safetensors"
+    ]

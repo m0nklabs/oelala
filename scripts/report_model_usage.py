@@ -50,12 +50,17 @@ def _iter_weight_files(root: Path):
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in WEIGHT_SUFFIXES:
             continue
-        if path.is_symlink():
-            target = path.resolve()
-            size = target.stat().st_size if target.exists() else 0
-            yield path, size, True, str(target)
-        else:
-            yield path, path.stat().st_size, False, None
+        try:
+            if path.is_symlink():
+                target = path.resolve()
+                size = target.stat().st_size if target.exists() else 0
+                yield path, size, True, str(target)
+            else:
+                yield path, path.stat().st_size, False, None
+        except OSError:
+            # Removed, renamed or unreadable between the walk and the stat: skip it rather than
+            # abort the whole report on a live tree that is being pruned while we read it.
+            continue
 
 
 def _read_text(path: Path) -> str:
@@ -77,7 +82,15 @@ def _warn_missing(root: Path, label: str) -> None:
 
 
 def iter_texts(root: Path, patterns) -> list[Path]:
-    """Every file of the given patterns under ``root`` (missing root tolerated)."""
+    """Every file of the given patterns under ``root``.
+
+    A *file* is accepted as a root too, the same way ``--registry`` takes one: passing a single
+    workflow JSON used to yield an empty reference set with no warning, which pushes every weight
+    towards the prune list.
+    """
+    root = Path(root)
+    if root.is_file():
+        return [root]
     if not root.is_dir():
         return []
     found: list[Path] = []
