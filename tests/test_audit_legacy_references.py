@@ -6,6 +6,8 @@ make it trustworthy — it finds what is there, it ignores what cannot matter, a
 usable gate (0 clean, 1 references found).
 """
 
+import os
+import json as _json
 import subprocess
 import sys
 from pathlib import Path
@@ -47,8 +49,8 @@ def test_scan_file_skips_binary(tmp_path):
 
 def test_scan_tree_skips_vendor_and_model_directories(tmp_path):
     _write(tmp_path / "keep" / "a.conf", NEEDLE)
-    _write(tmp_path / "models" / "b.conf", NEEDLE)          # skipped by name
-    _write(tmp_path / "node_modules" / "c.conf", NEEDLE)     # skipped by name
+    _write(tmp_path / "models" / "b.conf", NEEDLE)  # skipped by name
+    _write(tmp_path / "node_modules" / "c.conf", NEEDLE)  # skipped by name
     hits = audit.scan_tree(tmp_path, NEEDLE)
     assert [Path(h["file"]).parent.name for h in hits] == ["keep"]
 
@@ -70,7 +72,9 @@ def test_scan_units_covers_the_service_suffixes(tmp_path):
 
 def test_scan_cron_covers_directories_and_the_crontab(tmp_path):
     _write(tmp_path / "cron.d" / "job", f"* * * * * cd {NEEDLE} && run\n")
-    hits = audit.scan_cron([tmp_path / "cron.d"], [f"0 4 * * * {NEEDLE}/run.sh"], NEEDLE)
+    hits = audit.scan_cron(
+        [tmp_path / "cron.d"], [f"0 4 * * * {NEEDLE}/run.sh"], NEEDLE
+    )
     assert len(hits) == 2
     assert any(h["file"] == "crontab" for h in hits)
 
@@ -108,7 +112,9 @@ def test_scan_repos_uses_git_grep(tmp_path):
 def _run_cli(*args):
     return subprocess.run(
         [sys.executable, str(SCRIPTS_DIR / "audit_legacy_references.py"), *args],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
 
 
@@ -116,9 +122,15 @@ def test_cli_exits_zero_when_clean(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
     completed = _run_cli(
-        "--path", str(tmp_path / "nothing-here"),
-        "--units-dir", str(empty), "--cron-dir", str(empty),
-        "--proc-root", str(empty), "--no-crontab",
+        "--path",
+        str(tmp_path / "nothing-here"),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "safe to remove" in completed.stdout
@@ -128,9 +140,15 @@ def test_cli_exits_one_and_lists_the_reference(tmp_path):
     units = tmp_path / "units"
     _write(units / "svc.service", f"WorkingDirectory={tmp_path}/old/src\n")
     completed = _run_cli(
-        "--path", str(tmp_path / "old"),
-        "--units-dir", str(units), "--cron-dir", str(tmp_path / "none"),
-        "--proc-root", str(tmp_path / "none"), "--no-crontab",
+        "--path",
+        str(tmp_path / "old"),
+        "--units-dir",
+        str(units),
+        "--cron-dir",
+        str(tmp_path / "none"),
+        "--proc-root",
+        str(tmp_path / "none"),
+        "--no-crontab",
     )
     assert completed.returncode == 1
     assert "do NOT delete" in completed.stdout
@@ -143,9 +161,16 @@ def test_cli_json_mode_is_parseable(tmp_path):
     units = tmp_path / "units"
     _write(units / "svc.service", f"X={tmp_path}/old\n")
     completed = _run_cli(
-        "--path", str(tmp_path / "old"),
-        "--units-dir", str(units), "--cron-dir", str(tmp_path / "none"),
-        "--proc-root", str(tmp_path / "none"), "--no-crontab", "--json",
+        "--path",
+        str(tmp_path / "old"),
+        "--units-dir",
+        str(units),
+        "--cron-dir",
+        str(tmp_path / "none"),
+        "--proc-root",
+        str(tmp_path / "none"),
+        "--no-crontab",
+        "--json",
     )
     payload = _json.loads(completed.stdout)
     assert payload["total"] >= 1
@@ -199,11 +224,99 @@ def test_explicit_units_dir_replaces_the_host_defaults(tmp_path):
     empty.mkdir()
 
     completed = _run_cli(
-        "--path", str(tmp_path / "nothing"),
-        "--units-dir", str(empty), "--cron-dir", str(empty),
-        "--proc-root", str(empty), "--no-crontab", "--json",
+        "--path",
+        str(tmp_path / "nothing"),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--json",
     )
     import json as _json
 
     payload = _json.loads(completed.stdout)
     assert payload["units"] == [], "the host's unit dirs leaked into a scoped scan"
+
+
+def test_the_default_cron_roots_include_the_system_crontab():
+    """Scanning only cron *directories* misses /etc/crontab, where admin jobs live."""
+    assert "/etc/crontab" in audit.DEFAULT_CRON_ROOTS
+
+
+def test_a_file_in_the_cron_roots_is_scanned(tmp_path):
+    """/etc/crontab is the system crontab *file*; scanning only directories missed it."""
+    crontab = _write(tmp_path / "crontab", f"0 4 * * * cd {NEEDLE} && run\n")
+    hits = audit.scan_cron([crontab], [], NEEDLE)
+    assert len(hits) == 1
+    assert hits[0]["file"].endswith("crontab")
+
+
+def test_checkout_under_a_dot_directory_is_found(tmp_path):
+    """`.local/src/tool` is a normal place for a checkout; the walk must not prune it."""
+    deep = tmp_path / ".local" / "src" / "tool"
+    deep.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(deep)], check=True)
+    _write(deep / "notes.md", f"{NEEDLE}\n")
+    subprocess.run(["git", "-C", str(deep), "add", "."], check=True)
+
+    assert [p for p in audit.find_repos(tmp_path) if p == deep], (
+        "dot-directory checkout missed"
+    )
+
+
+def test_a_fifo_does_not_hang_the_scan(tmp_path):
+    """Opening a FIFO with no writer blocks forever; only regular files may be read."""
+    fifo = tmp_path / "pipe.conf"
+    os.mkfifo(fifo)
+    assert audit.scan_file(fifo, NEEDLE) == []
+
+
+def test_repo_hits_keep_their_line_number(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / "notes.md", "first line\nsecond line\n" + f"{NEEDLE}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+    assert hits and hits[0]["line"] == 3, hits
+    assert NEEDLE in hits[0]["text"]
+
+
+def test_unscanned_roots_are_reported_as_not_scanned(tmp_path):
+    """An empty list would read as "checked, clean" — the one thing a gate must not fake."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "nothing"),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+    )
+    assert "NOT SCANNED" in completed.stdout
+    assert completed.returncode == 0
+
+    payload = _json.loads(
+        _run_cli(
+            "--path",
+            str(tmp_path / "nothing"),
+            "--units-dir",
+            str(empty),
+            "--cron-dir",
+            str(empty),
+            "--proc-root",
+            str(empty),
+            "--no-crontab",
+            "--json",
+        ).stdout
+    )
+    assert payload["repos"] is None, "an unscanned root must not look like an empty one"
+    assert payload["dotfiles"] is None

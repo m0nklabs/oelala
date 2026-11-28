@@ -22,20 +22,77 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
 SKIP_DIR_NAMES = {
-    ".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache",
-    "models", "checkpoints", "loras", "venvs", ".cache", ".local", ".npm-global",
-    ".npm-global-dshtest", "ComfyUI", "site-packages", "dist", "build", ".next",
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    "models",
+    "checkpoints",
+    "loras",
+    "venvs",
+    ".cache",
+    ".local",
+    ".npm-global",
+    ".npm-global-dshtest",
+    "ComfyUI",
+    "site-packages",
+    "dist",
+    "build",
+    ".next",
+}
+
+#: Where a host keeps its unit files and its cron jobs. /etc/crontab is the *system* crontab
+#: file rather than a directory, and distro/admin jobs usually live there — a scan that only
+#: walked the cron directories missed it.
+DEFAULT_UNIT_DIRS = ("/etc/systemd/system", "~/.config/systemd/user")
+DEFAULT_CRON_ROOTS = (
+    "/etc/crontab",
+    "/etc/cron.d",
+    "/etc/cron.daily",
+    "/etc/cron.hourly",
+)
+
+#: Only what is expensive and can never contain a checkout of its own.
+REPO_SEARCH_SKIP = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "site-packages",
 }
 
 TEXT_SUFFIXES = {
-    ".service", ".timer", ".socket", ".target", ".conf", ".sh", ".bash", ".py", ".js", ".jsx",
-    ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".env", ".md", ".txt", "",
+    ".service",
+    ".timer",
+    ".socket",
+    ".target",
+    ".conf",
+    ".sh",
+    ".bash",
+    ".py",
+    ".js",
+    ".jsx",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".env",
+    ".md",
+    ".txt",
+    "",
 }
 
 
@@ -55,8 +112,17 @@ MAX_SCAN_BYTES = 2 * 1024 * 1024
 
 
 def scan_file(path: Path, needle: str) -> list[dict]:
-    """Return every line of ``path`` that mentions ``needle``."""
+    """Return every line of ``path`` that mentions ``needle``.
+
+    Only regular files are read: opening a FIFO with no writer blocks forever, and a
+    device node would never end.
+    """
     hits: list[dict] = []
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return hits
+    except OSError:
+        return hits
     try:
         if path.stat().st_size > MAX_SCAN_BYTES:
             return hits
@@ -114,10 +180,14 @@ def scan_units(dirs, needle: str) -> list[dict]:
 
 
 def scan_cron(dirs, crontab_lines, needle: str) -> list[dict]:
-    """Scan cron directories plus the current user's crontab lines."""
+    """Scan cron roots (directories *or* files such as /etc/crontab) and the user crontab."""
     hits: list[dict] = []
-    for directory in dirs:
-        hits.extend(scan_tree(Path(directory).expanduser(), needle))
+    for entry in dirs:
+        path = Path(entry).expanduser()
+        if path.is_file():
+            hits.extend(scan_file(path, needle))
+        else:
+            hits.extend(scan_tree(path, needle))
     for number, line in enumerate(crontab_lines, start=1):
         if needle in line:
             hits.append({"file": "crontab", "line": number, "text": line.strip()[:200]})
@@ -145,11 +215,22 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
             hits.append({"file": f"{root}/{entry.name}/cwd", "line": 0, "text": cwd})
             continue
         try:
-            cmdline = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode(errors="ignore")
+            cmdline = (
+                (entry / "cmdline")
+                .read_bytes()
+                .replace(b"\x00", b" ")
+                .decode(errors="ignore")
+            )
         except OSError:
             continue
         if needle in cmdline:
-            hits.append({"file": f"{root}/{entry.name}/cmdline", "line": 0, "text": cmdline.strip()[:200]})
+            hits.append(
+                {
+                    "file": f"{root}/{entry.name}/cmdline",
+                    "line": 0,
+                    "text": cmdline.strip()[:200],
+                }
+            )
     return hits
 
 
@@ -163,15 +244,17 @@ def find_repos(repos_root: Path, exclude: Path | None = None) -> list[Path]:
     root = Path(repos_root)
     if not root.is_dir():
         return found
+    # Deliberately narrower than SKIP_DIR_NAMES: pruning ".local"/".cache" here hid real
+    # checkouts, and a repository is cheap to find compared to missing one entirely.
     for dirpath, dirnames, _ in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
+        dirnames[:] = [d for d in dirnames if d not in REPO_SEARCH_SKIP]
         current = Path(dirpath)
         if exclude and (current == exclude or exclude in current.parents):
             dirnames[:] = []
             continue
         if ".git" in os.listdir(current) if _can_list(current) else False:
             found.append(current)
-            dirnames[:] = []          # do not descend into a checkout's own submodules
+            dirnames[:] = []  # do not descend into a checkout's own submodules
     return found
 
 
@@ -183,7 +266,9 @@ def _can_list(path: Path) -> bool:
         return False
 
 
-def scan_repos(repos_root: Path, needle: str, exclude: Path | None = None) -> list[dict]:
+def scan_repos(
+    repos_root: Path, needle: str, exclude: Path | None = None
+) -> list[dict]:
     """Scan every git checkout under ``repos_root`` (tracked files only, via ``git grep``).
 
     Failures are recorded as findings rather than skipped: ``git grep`` exits 1 on
@@ -194,26 +279,55 @@ def scan_repos(repos_root: Path, needle: str, exclude: Path | None = None) -> li
     for candidate in find_repos(repos_root, exclude=exclude):
         try:
             completed = subprocess.run(
-                ["git", "-C", str(candidate), "grep", "-I", "--line-number", "--fixed-strings", needle],
-                capture_output=True, text=True, timeout=120,
+                [
+                    "git",
+                    "-C",
+                    str(candidate),
+                    "grep",
+                    "-I",
+                    "--line-number",
+                    "--fixed-strings",
+                    needle,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            hits.append({
-                "file": f"{candidate.name}/<unaudited>", "line": 0,
-                "text": f"git grep failed ({exc.__class__.__name__}); repository not audited",
-            })
+            hits.append(
+                {
+                    "file": f"{candidate.name}/<unaudited>",
+                    "line": 0,
+                    "text": f"git grep failed ({exc.__class__.__name__}); repository not audited",
+                }
+            )
             continue
         if completed.returncode == 1:
-            continue                      # searched, no match — genuinely clean
+            continue  # searched, no match — genuinely clean
         if completed.returncode > 1:
-            hits.append({
-                "file": f"{candidate.name}/<unaudited>", "line": 0,
-                "text": f"git grep exited {completed.returncode}; repository not audited",
-            })
+            hits.append(
+                {
+                    "file": f"{candidate.name}/<unaudited>",
+                    "line": 0,
+                    "text": f"git grep exited {completed.returncode}; repository not audited",
+                }
+            )
             continue
         for line in completed.stdout.splitlines():
-            location, _, text = line.partition(":")
-            hits.append({"file": f"{candidate.name}/{location}", "line": 0, "text": text.strip()[:200]})
+            # git grep --line-number emits "path:lineno:match"; the number is worth keeping.
+            parts = line.split(":", 2)
+            if len(parts) == 3:
+                location, lineno, text = parts
+                number = int(lineno) if lineno.isdigit() else 0
+            else:
+                location, number, text = parts[0], 0, ""
+            hits.append(
+                {
+                    "file": f"{candidate.name}/{location}",
+                    "line": number,
+                    "text": text.strip()[:200],
+                }
+            )
     return hits
 
 
@@ -227,27 +341,50 @@ def collect(args) -> dict:
         "units": scan_units(args.units_dir, needle),
         "cron": scan_cron(args.cron_dir, args.crontab_lines, needle),
         "processes": scan_processes(Path(args.proc_root), needle),
+        # None means "not scanned" — reporting it as an empty list would read as "checked,
+        # clean", which is the one mistake a deletion gate must never make.
         "repos": scan_repos(Path(args.repos_root).expanduser(), needle, exclude=root)
-        if args.repos_root else [],
+        if args.repos_root
+        else None,
         "dotfiles": scan_tree(Path(args.home).expanduser(), needle, exclude=root)
-        if args.home else [],
+        if args.home
+        else None,
     }
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--path", required=True, help="the absolute path that must disappear")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--path", required=True, help="the absolute path that must disappear"
+    )
     # No list defaults here: with action="append", argparse appends to the default, so a
     # caller scoping the scan would silently ALSO scan the host's real unit directories.
-    parser.add_argument("--units-dir", action="append", default=None,
-                        help="systemd unit directories (repeatable; default: the host's)")
-    parser.add_argument("--cron-dir", action="append", default=None,
-                        help="cron directories (repeatable; default: the host's)")
+    parser.add_argument(
+        "--units-dir",
+        action="append",
+        default=None,
+        help="systemd unit directories (repeatable; default: the host's)",
+    )
+    parser.add_argument(
+        "--cron-dir",
+        action="append",
+        default=None,
+        help="cron directories (repeatable; default: the host's)",
+    )
     parser.add_argument("--proc-root", default="/proc", help="process table root")
-    parser.add_argument("--repos-root", default=None, help="scan git checkouts under this directory")
-    parser.add_argument("--home", default=None, help="scan dotfiles/configs under this directory")
-    parser.add_argument("--no-crontab", action="store_true",
-                        help="skip the current user's crontab (keeps a scan hermetic in tests)")
+    parser.add_argument(
+        "--repos-root", default=None, help="scan git checkouts under this directory"
+    )
+    parser.add_argument(
+        "--home", default=None, help="scan dotfiles/configs under this directory"
+    )
+    parser.add_argument(
+        "--no-crontab",
+        action="store_true",
+        help="skip the current user's crontab (keeps a scan hermetic in tests)",
+    )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
@@ -257,7 +394,14 @@ def main(argv=None) -> int:
     if args.units_dir is None:
         args.units_dir = ["/etc/systemd/system", "~/.config/systemd/user"]
     if args.cron_dir is None:
-        args.cron_dir = ["/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly"]
+        # /etc/crontab is the *system* crontab file, not a directory, and it is where
+        # distro- and admin-level jobs usually live.
+        args.cron_dir = [
+            "/etc/crontab",
+            "/etc/cron.d",
+            "/etc/cron.daily",
+            "/etc/cron.hourly",
+        ]
 
     if args.no_crontab:
         args.crontab_lines = []
@@ -270,11 +414,19 @@ def main(argv=None) -> int:
             args.crontab_lines = []
 
     report = collect(args)
-    categories = {k: v for k, v in report.items() if k != "needle" and isinstance(v, list)}
-    total = sum(len(v) for v in categories.values())
+    categories = {
+        k: v
+        for k, v in report.items()
+        if k != "needle" and (isinstance(v, list) or v is None)
+    }
+    total = sum(len(v) for v in categories.values() if v)
 
     if args.json:
-        print(json.dumps({"needle": report["needle"], "total": total, **categories}, indent=2))
+        print(
+            json.dumps(
+                {"needle": report["needle"], "total": total, **categories}, indent=2
+            )
+        )
         return 1 if total else 0
 
     print(f"looking for references to: {report['needle']}\n")
@@ -286,6 +438,11 @@ def main(argv=None) -> int:
         "dotfiles": "home config files",
     }
     for key, hits in categories.items():
+        if hits is None:
+            print(
+                f"{labels.get(key, key):<24} NOT SCANNED (pass --repos-root / --home)"
+            )
+            continue
         print(f"{labels.get(key, key):<24} {len(hits) if hits else 'none'}")
         for hit in hits[:10]:
             print(f"    {hit['file']}:{hit['line']}  {hit['text']}")
@@ -293,7 +450,9 @@ def main(argv=None) -> int:
     if total:
         print(f"{total} reference(s) found — do NOT delete the path yet.")
         return 1
-    print("no references found — the path is safe to remove (from this host's perspective).")
+    print(
+        "no references found — the path is safe to remove (from this host's perspective)."
+    )
     return 0
 
 
