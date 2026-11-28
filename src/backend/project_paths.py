@@ -24,6 +24,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+
 def _override(env_var: str, default: Path) -> Path:
     """Return ``$env_var`` when it is set, else ``default``.
 
@@ -41,7 +42,9 @@ def _override(env_var: str, default: Path) -> Path:
         logger.warning(
             "%s=%r is not an absolute path; falling back to %s. A relative root would make "
             "every derived path depend on the service's working directory.",
-            env_var, raw, default,
+            env_var,
+            raw,
+            default,
         )
         return default
     return candidate
