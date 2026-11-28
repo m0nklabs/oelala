@@ -6,11 +6,17 @@ import AutoPlayVideo from '../AutoPlayVideo'
 let observerCallback
 
 let observerCount = 0
+let lastObserverOptions
 
 class MockIntersectionObserver {
-  constructor(callback) {
+  // Mirrors the real constructor signature: the component passes options, and
+  // the mock must accept them (and keep them, for assertions) rather than
+  // trailing them.
+  constructor(callback, options = {}) {
     observerCount += 1
     observerCallback = callback
+    this.options = options
+    lastObserverOptions = options
     this.observe = vi.fn()
     this.disconnect = vi.fn()
     this.unobserve = vi.fn()
@@ -32,6 +38,7 @@ beforeEach(() => {
   global.IntersectionObserver = MockIntersectionObserver
   observerCallback = undefined
   observerCount = 0
+  lastObserverOptions = undefined
 })
 
 afterEach(() => {
@@ -40,6 +47,12 @@ afterEach(() => {
 })
 
 describe('AutoPlayVideo', () => {
+  it('defaults to playing exactly when the clip is visible (rootMargin 0)', () => {
+    render(<AutoPlayVideo src="blob:clip" />)
+    expect(lastObserverOptions.rootMargin).toBe('0px')
+    expect(lastObserverOptions.threshold).toBe(0.01)
+  })
+
   it('starts paused and downloads nothing before it is seen', () => {
     render(<AutoPlayVideo src="blob:clip" />)
     expect(mediaEl().getAttribute('preload')).toBe('none')
