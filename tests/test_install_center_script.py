@@ -39,9 +39,7 @@ def run(*args, cwd=None):
     )
 
 
-pytestmark = pytest.mark.skipif(
-    not SCRIPT.is_file(), reason="installer script missing"
-)
+pytestmark = pytest.mark.skipif(not SCRIPT.is_file(), reason="installer script missing")
 
 
 def test_script_parses():
@@ -113,8 +111,19 @@ def _make_source_repo(path: Path) -> Path:
     (path / "README.md").write_text("source repo\n")
     subprocess.run(["git", "-C", str(path), "add", "."], check=True)
     subprocess.run(
-        ["git", "-C", str(path), "-c", "user.email=t@t.invalid", "-c", "user.name=t",
-         "commit", "-q", "-m", "init"],
+        [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.email=t@t.invalid",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
         check=True,
     )
     return path
@@ -144,16 +153,30 @@ def test_dirty_clone_is_refused_not_reset(tmp_path):
     """The runbook promises a clone with local changes is never touched."""
     source = _make_source_repo(tmp_path / "source")
     center = tmp_path / "center"
-    first = run("--center", str(center), "--repo", str(source), "--apply",
-                "--skip-backend", "--skip-frontend")
+    first = run(
+        "--center",
+        str(center),
+        "--repo",
+        str(source),
+        "--apply",
+        "--skip-backend",
+        "--skip-frontend",
+    )
     assert first.returncode == 0, first.stderr
 
     clone = center / "oelala-prd"
     dirty = clone / "LOCAL-WORK.txt"
     dirty.write_text("uncommitted\n")
 
-    second = run("--center", str(center), "--repo", str(source), "--apply",
-                 "--skip-backend", "--skip-frontend")
+    second = run(
+        "--center",
+        str(center),
+        "--repo",
+        str(source),
+        "--apply",
+        "--skip-backend",
+        "--skip-frontend",
+    )
     assert second.returncode == 0, second.stderr
     assert "has local changes" in second.stderr
     assert dirty.exists(), "the installer must not touch a dirty clone"
@@ -163,12 +186,54 @@ def test_existing_env_is_never_overwritten(tmp_path):
     """The runbook promises `.env` is seeded only when absent."""
     source = _make_source_repo(tmp_path / "source")
     center = tmp_path / "center"
-    assert run("--center", str(center), "--repo", str(source), "--apply",
-               "--skip-backend", "--skip-frontend").returncode == 0
+    assert (
+        run(
+            "--center",
+            str(center),
+            "--repo",
+            str(source),
+            "--apply",
+            "--skip-backend",
+            "--skip-frontend",
+        ).returncode
+        == 0
+    )
 
     env_file = center / "oelala-prd" / ".env"
     env_file.write_text("SUPABASE_URL=https://real.test.invalid\n")
 
-    assert run("--center", str(center), "--repo", str(source), "--apply",
-               "--skip-backend", "--skip-frontend").returncode == 0
+    assert (
+        run(
+            "--center",
+            str(center),
+            "--repo",
+            str(source),
+            "--apply",
+            "--skip-backend",
+            "--skip-frontend",
+        ).returncode
+        == 0
+    )
     assert env_file.read_text() == "SUPABASE_URL=https://real.test.invalid\n"
+
+
+def test_relative_center_does_not_hang(tmp_path):
+    """A relative --center from a non-checkout cwd used to spin forever in the ancestor walk.
+
+    `dirname .` returns `.`, so the preflight loop never advanced. The run must finish; the
+    timeout is the assertion.
+    """
+    workdir = tmp_path / "plain"
+    workdir.mkdir()
+
+    completed = subprocess.run(
+        [str(SCRIPT), "--center", "rel-center"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=workdir,
+    )
+
+    assert "preflight" in completed.stdout
+    assert completed.returncode in (0, 3), completed.returncode
+    assert not (workdir / "rel-center").exists(), "a dry run must not create anything"

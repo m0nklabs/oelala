@@ -106,15 +106,20 @@ preflight() {
     warn "${CENTER} is itself a git checkout; pick a plain directory"
     missing=1
   fi
-  local probe
+  local probe previous
   probe=$(cd "${CENTER}" 2>/dev/null && pwd || dirname "${CENTER}")
+  [ "${probe#/}" = "$probe" ] && probe="$(pwd)/${probe}"   # relative → absolute, always
   while [ -n "$probe" ] && [ "$probe" != "/" ]; do
     if [ -e "${probe}/.git" ]; then
       warn "${CENTER} lives inside the checkout at ${probe}; pick a directory outside it"
       missing=1
       break
     fi
+    previous="$probe"
     probe=$(dirname "$probe")
+    # dirname of a relative path can return itself; never spin on it
+    [ "$probe" = "$previous" ] && break
+    [ "${probe#/}" = "$probe" ] && break
   done
   [ "$missing" -eq 0 ] || exit 3
   log "   ok (center: ${CENTER})"
