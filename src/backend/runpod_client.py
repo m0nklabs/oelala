@@ -55,6 +55,24 @@ RUNPOD_GRAPHQL = "https://api.runpod.io/graphql"
 
 
 # Job status mapping from RunPod → internal
+def _endpoint_rejection(resp: httpx.Response, endpoint_id: str, action: str) -> RuntimeError:
+    """Build a RuntimeError that carries RunPod's own words.
+
+    RunPod answers a rejection in the body, not in the status line — a paused endpoint
+    returns 409 with ``{"detail": "Endpoint is paused (max_workers=0)..."}``. Raising a
+    bare ``raise_for_status()`` hides exactly the part an operator needs, which is how a
+    paused endpoint first looked like a generic 500.
+    """
+    try:
+        detail = resp.json().get("detail", "")
+    except Exception:  # noqa: BLE001 - the body may be empty or not JSON at all
+        detail = (resp.text or "").strip()[:300]
+    return RuntimeError(
+        f"RunPod endpoint {endpoint_id} rejected the {action} "
+        f"(HTTP {resp.status_code}): {detail or resp.reason_phrase}"
+    )
+
+
 class RunPodJobStatus(str, Enum):
     IN_QUEUE = "IN_QUEUE"
     IN_PROGRESS = "IN_PROGRESS"
@@ -345,7 +363,8 @@ class RunPodClient:
         debug_log(f"Submitting workflow to {url}")
 
         resp = await self.http.post(url, json=payload)
-        resp.raise_for_status()
+        if resp.is_error:
+            raise _endpoint_rejection(resp, ep_id, "submission")
         data = resp.json()
 
         job = RunPodJob(
@@ -396,7 +415,8 @@ class RunPodClient:
         debug_log(f"Submitting sync workflow to {url} (timeout={timeout}s)")
 
         resp = await self.http.post(url, json=payload, timeout=timeout)
-        resp.raise_for_status()
+        if resp.is_error:
+            raise _endpoint_rejection(resp, ep_id, "sync submission")
         data = resp.json()
 
         status = data.get("status", "IN_QUEUE")
