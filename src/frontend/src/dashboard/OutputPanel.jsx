@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { getMediaUrl } from '../config'
+import AutoPlayVideo from '../components/AutoPlayVideo'
 import { useVideoHistory } from './useVideoHistory'
 import { Download, ExternalLink, History, Film, X, Clock } from 'lucide-react'
 
@@ -36,12 +37,14 @@ export default function OutputPanel({ output, refreshToken, onSelectHistoryVideo
             onMouseEnter={() => setShowDuration(true)}
             onMouseLeave={() => setShowDuration(false)}
           >
-            <video
+            <AutoPlayVideo
               className="media-preview"
               controls
+              // This is the "here is your fresh result" surface: keep the sound
+              // the panel had before. Browsers may refuse audible autoplay; the
+              // rejected play() is swallowed and the controls remain usable.
+              muted={false}
               src={output.url}
-              autoPlay
-              loop
               onLoadedMetadata={(e) => setVideoDuration(e.target.duration)}
             />
             {showDuration && videoDuration && (
