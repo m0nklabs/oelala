@@ -33,6 +33,22 @@ def test_tokens_are_extracted_from_any_file_type(tmp_path):
     assert "krea2_turbo_int8_convrot.safetensors" in report._tokens_in(code)
 
 
+def test_filenames_with_spaces_are_recovered(tmp_path):
+    """A whitespace split turned "wan 2.2.safetensors" into "2.2.safetensors".
+
+    The real file then matched nothing and landed in "referenced nowhere" — the
+    dangerous direction, because that bucket is the prune list.
+    """
+    wf = _write(tmp_path / "wf.json", '{"ckpt_name": "wan 2.2.safetensors"}')
+    assert "wan 2.2.safetensors" in report._tokens_in(wf)
+
+    models = tmp_path / "models"
+    _write(models / "wan 2.2.safetensors", "x" * 5)
+    result = report.classify([models], report.collect_references(tmp_path, ("*.json",)), set())
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == ["wan 2.2.safetensors"]
+    assert result["unreferenced"] == []
+
+
 def test_paths_in_text_yield_the_basename(tmp_path):
     """Workflows store paths, not bare names; the basename is what matches a model file."""
     wf = _write(tmp_path / "wf.json", '"models/diffusion_models/krea2_turbo.safetensors"')
@@ -100,6 +116,28 @@ def test_cli_json_output_is_machine_readable(tmp_path):
     payload = json.loads(completed.stdout)
     assert payload["bytes"]["none"] == 4
     assert [Path(e["path"]).name for e in payload["unreferenced"]] == ["orphan.ckpt"]
+
+
+def test_missing_explicit_root_warns_on_stderr(tmp_path):
+    """A typo in --code-root would under-count references; say so instead of shrugging."""
+    models = tmp_path / "models"
+    _write(models / "maybe.ckpt", "x" * 3)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable, str(SCRIPTS_DIR / "report_model_usage.py"),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(tmp_path / "typo-does-not-exist"),
+            "--registry", str(tmp_path / "none"),
+        ],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert completed.returncode == 0
+    assert "does not exist" in completed.stderr
+    assert "more weights will look unreferenced" in completed.stderr
 
 
 @pytest.mark.parametrize("flag", ["--help"])

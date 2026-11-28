@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -58,18 +59,46 @@ def _iter_weight_files(root: Path):
             yield path, path.stat().st_size, False, None
 
 
+#: A quoted string, which is how a workflow or adapter normally names a file. Quoting is what
+#: makes a filename with a space ("wan 2.2.safetensors") recoverable at all.
+_QUOTED = re.compile(r"""[\"']([^\"'\n]{1,200})[\"']""")
+
+
 def _tokens_in(path: Path) -> set[str]:
-    """Weight filenames named in one file (textual scan, any file type)."""
+    """Weight filenames named in one file (textual scan, any file type).
+
+    Two passes, because one is not enough: quoted strings first (they preserve spaces in a
+    filename), then bare whitespace tokens (unquoted names). Splitting on whitespace alone
+    turned ``"wan 2.2.safetensors"`` into ``2.2.safetensors`` — the real file then matched
+    nothing and landed in "referenced nowhere", which is the dangerous direction: it inflates
+    the prune list.
+    """
     found: set[str] = set()
     try:
         text = path.read_text(errors="ignore")
     except OSError:
         return found
-    for token in text.replace('"', " ").replace("/", " ").replace("\\", " ").split():
-        name = token.strip(",;:[]{}()'")
+
+    for match in _QUOTED.finditer(text):
+        candidate = match.group(1).strip()
+        if Path(candidate).suffix.lower() in WEIGHT_SUFFIXES:
+            found.add(Path(candidate).name)
+
+    for token in text.replace('"', " ").replace("'", " ").replace("/", " ").replace("\\", " ").split():
+        name = token.strip(",;:[]{}()")
         if Path(name).suffix.lower() in WEIGHT_SUFFIXES:
             found.add(Path(name).name)
     return found
+
+
+def _warn_missing(root: Path, label: str) -> None:
+    """An explicitly requested root that does not exist would silently under-count."""
+    if not Path(root).exists():
+        print(
+            f"warning: {label} {root} does not exist — references from it are not counted, "
+            "so more weights will look unreferenced than really are",
+            file=sys.stderr,
+        )
 
 
 def collect_references(root: Path, patterns=("*.json",)) -> set[str]:
@@ -157,6 +186,16 @@ def main(argv=None) -> int:
     checkout = Path(__file__).resolve().parent.parent
     code_root = Path(args.code_root) if args.code_root else checkout / "src" / "backend"
     registry_roots = [Path(r) for r in (args.registry or [checkout / "docs"])]
+
+    if args.workflows_root:
+        _warn_missing(workflows_root, "--workflows-root")
+    if args.code_root:
+        _warn_missing(code_root, "--code-root")
+    for registry in registry_roots if args.registry else []:
+        _warn_missing(registry, "--registry")
+    if args.models_root:
+        for root in model_roots:
+            _warn_missing(root, "--models-root")
 
     by_workflow = collect_references(workflows_root, ("*.json",))
     by_code = collect_references(code_root, ("*.py",))
