@@ -49,7 +49,9 @@ export default function AutoPlayVideo({
   // nothing else resumes the deferred load.
   const [needsMetadataLoad, setNeedsMetadataLoad] = useState(false)
   const userPausedRef = useRef(false)
-  const programmaticPauseRef = useRef(false)
+  // Counted, not flagged: the browser delivers the `pause` event asynchronously, so a
+  // flag set around node.pause() is already cleared by the time the handler runs.
+  const pendingProgrammaticPausesRef = useRef(0)
 
   // Raising preload on an element that already deferred its load does not reliably restart
   // the resource-selection algorithm, so a reduced-motion user (who never triggers play())
@@ -108,9 +110,8 @@ export default function AutoPlayVideo({
           const played = node.play()
           if (played && typeof played.catch === 'function') played.catch(() => {})
         } else if (!node.paused) {
-          programmaticPauseRef.current = true
+          pendingProgrammaticPausesRef.current += 1
           node.pause()
-          programmaticPauseRef.current = false
         }
       },
       { rootMargin, threshold }
@@ -120,9 +121,8 @@ export default function AutoPlayVideo({
     return () => {
       observer.disconnect()
       if (!node.paused) {
-        programmaticPauseRef.current = true
+        pendingProgrammaticPausesRef.current += 1
         node.pause()
-        programmaticPauseRef.current = false
       }
     }
     // `src` is in the deps on purpose: when the same player is reused for a new
@@ -135,7 +135,13 @@ export default function AutoPlayVideo({
   // A pause the user made with the controls must not be overridden when the clip scrolls back
   // into view; our own pause (leaving the viewport) must not count as a user pause.
   const handlePause = () => {
-    if (!programmaticPauseRef.current) userPausedRef.current = true
+    // One pending programmatic pause is consumed by the event it caused; anything else is
+    // the user pressing pause.
+    if (pendingProgrammaticPausesRef.current > 0) {
+      pendingProgrammaticPausesRef.current -= 1
+      return
+    }
+    userPausedRef.current = true
   }
   const handlePlay = () => {
     userPausedRef.current = false

@@ -170,6 +170,21 @@ describe('AutoPlayVideo', () => {
     delete window.matchMedia
   })
 
+  it('does not treat our own async pause event as a user pause', () => {
+    // The browser delivers `pause` asynchronously, so the event lands after the component
+    // has scrolled the clip out. It must not latch the clip as user-paused, or a grid clip
+    // freezes forever after its first scroll-out.
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(1)
+
+    act(() => observerCallback([{ isIntersecting: false }]))
+    act(() => { fireEvent.pause(mediaEl()) })     // the late event our own pause() caused
+    act(() => observerCallback([{ isIntersecting: true }]))
+
+    expect(mediaEl().play).toHaveBeenCalledTimes(2)
+  })
+
   it('still fetches the metadata under reduced motion, so the frame is not blank', () => {
     // play() is what normally resumes a deferred load; without it the element must be
     // asked explicitly, or a reduced-motion user sees an empty box with no duration.
