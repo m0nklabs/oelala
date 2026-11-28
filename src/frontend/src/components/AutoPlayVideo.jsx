@@ -75,7 +75,12 @@ export default function AutoPlayVideo({
       observer.disconnect()
       if (!node.paused) node.pause()
     }
-  }, [rootMargin, threshold])
+    // `src` is in the deps on purpose: when the same player is reused for a new
+    // result (Output Panel keeps one panel per tool), React patches the existing
+    // element's src and no intersection *change* happens, so the fresh clip would
+    // sit paused. Re-observing fires the observer's initial callback, which
+    // reports the element's current visibility and therefore starts playback.
+  }, [src, rootMargin, threshold])
 
   return (
     <video

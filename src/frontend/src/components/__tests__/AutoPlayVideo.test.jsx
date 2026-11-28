@@ -5,8 +5,11 @@ import AutoPlayVideo from '../AutoPlayVideo'
 
 let observerCallback
 
+let observerCount = 0
+
 class MockIntersectionObserver {
   constructor(callback) {
+    observerCount += 1
     observerCallback = callback
     this.observe = vi.fn()
     this.disconnect = vi.fn()
@@ -28,6 +31,7 @@ beforeEach(() => {
   })
   global.IntersectionObserver = MockIntersectionObserver
   observerCallback = undefined
+  observerCount = 0
 })
 
 afterEach(() => {
@@ -61,6 +65,19 @@ describe('AutoPlayVideo', () => {
     act(() => observerCallback([{ isIntersecting: true }]))
     act(() => observerCallback([{ isIntersecting: false }]))
     act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-observes when a new source replaces the current clip', () => {
+    // Output Panel reuses one player per tool: a finished job swaps `src` in place,
+    // which produces no intersection change. Re-observing must restart playback.
+    const { rerender } = render(<AutoPlayVideo src="blob:first" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(1)
+
+    rerender(<AutoPlayVideo src="blob:second" />)
+    expect(observerCount).toBe(2)                       // fresh observer for the new clip
+    act(() => observerCallback([{ isIntersecting: true }]))   // its initial callback
     expect(mediaEl().play).toHaveBeenCalledTimes(2)
   })
 
