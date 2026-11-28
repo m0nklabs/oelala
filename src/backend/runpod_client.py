@@ -55,6 +55,50 @@ RUNPOD_GRAPHQL = "https://api.runpod.io/graphql"
 
 
 # Job status mapping from RunPod → internal
+class EndpointRejected(RuntimeError):
+    """A RunPod endpoint refused a submission.
+
+    A named type so callers can distinguish "the endpoint said no" (paused, throttled,
+    misconfigured) from a transport failure — including when the old behaviour was an
+    ``httpx.HTTPStatusError`` from ``raise_for_status()``.
+    """
+
+
+def _rejection_hint(resp: httpx.Response) -> str:
+    """RunPod's own words, in order of usefulness.
+
+    ``detail`` is what a paused or throttled endpoint returns, but a proxy in front of it may
+    answer with ``{"error": ...}`` instead, and a non-JSON body still has text worth showing.
+    Only when none of that yields anything does the caller fall back to the reason phrase.
+    """
+    try:
+        payload = resp.json()
+    except Exception:  # noqa: BLE001 - the body may be empty or not JSON at all
+        return (resp.text or "").strip()[:300]
+    if isinstance(payload, dict):
+        for key in ("detail", "error", "message"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:300]
+    return (resp.text or "").strip()[:300]
+
+
+def _endpoint_rejection(
+    resp: httpx.Response, endpoint_id: str, action: str
+) -> EndpointRejected:
+    """Build a RuntimeError that carries RunPod's own words.
+
+    RunPod answers a rejection in the body, not in the status line — a paused endpoint
+    returns 409 with ``{"detail": "Endpoint is paused (max_workers=0)..."}``. Raising a
+    bare ``raise_for_status()`` hides exactly the part an operator needs, which is how a
+    paused endpoint first looked like a generic 500.
+    """
+    return EndpointRejected(
+        f"RunPod endpoint {endpoint_id} rejected the {action} "
+        f"(HTTP {resp.status_code}): {_rejection_hint(resp) or resp.reason_phrase}"
+    )
+
+
 class RunPodJobStatus(str, Enum):
     IN_QUEUE = "IN_QUEUE"
     IN_PROGRESS = "IN_PROGRESS"
@@ -345,7 +389,8 @@ class RunPodClient:
         debug_log(f"Submitting workflow to {url}")
 
         resp = await self.http.post(url, json=payload)
-        resp.raise_for_status()
+        if resp.is_error:
+            raise _endpoint_rejection(resp, ep_id, "submission")
         data = resp.json()
 
         job = RunPodJob(
@@ -396,7 +441,8 @@ class RunPodClient:
         debug_log(f"Submitting sync workflow to {url} (timeout={timeout}s)")
 
         resp = await self.http.post(url, json=payload, timeout=timeout)
-        resp.raise_for_status()
+        if resp.is_error:
+            raise _endpoint_rejection(resp, ep_id, "sync submission")
         data = resp.json()
 
         status = data.get("status", "IN_QUEUE")
