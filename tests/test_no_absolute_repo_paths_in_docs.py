@@ -13,7 +13,6 @@ any home directory.
 import re
 from pathlib import Path
 
-import pytest
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 REPO_NAME = CHECKOUT.name
