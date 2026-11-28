@@ -117,6 +117,22 @@ Each is a one-off helper that assumed the checkout layout; none is reachable fro
 | `scratch/` | **no code reference at all** (every grep hit is prose) | not applicable | nothing — it is human/debug scratch, i.e. debris for [#288] |
 | `media/` | broken symlink, so nothing resolves | helper exists but points at the dead link | documents/media URLs 404 |
 
+### The wider sweep
+
+The ticket asks for all of `src/`, not just `src/backend/*.py`. Measured with
+`git grep` over tracked files:
+
+| scope | host-path literals |
+|---|---|
+| `src/backend/*.py` | 4 (`app.py` ×2, `generation/lora_utils.py`, `lora_scanner.py`) |
+| `src/storage/models.py` | 1 |
+| the rest of `src/` | 0 |
+| outside `src/` | committed **ComfyUI workflow exports**: `ComfyUI/user/default/workflows/*.json` carry absolute host paths (58 in one file alone), plus one changelog fragment |
+
+The backend total is therefore 5, not 4, and the largest concentration is not Python code at all:
+workflow exports saved straight from a running ComfyUI. Those are data, not source, but they are
+committed and they name a machine.
+
 ## Symlinks
 
 Measured 2026-11-28 in the production checkout. Targets are placeholders — host values live in the
@@ -141,7 +157,7 @@ Measured 2026-11-28, and the numbers reconcile as follows — read this before t
  1   key read through a module constant   (ADMIN_DISK_ROOTS, see below)
  5   calls whose key comes from a variable (RunPod endpoint vars in runpod_defaults.py)
  3   keys that appear only inside another read's default
-     (HF_LORA_TOKEN, OLLAMA_BASE, OLLAMA_MODEL)
+     (GUARDIAN_BASE, OLLAMA_BASE, OLLAMA_MODEL)
  n   the COMPUTE_NODE_{index}_* schema — open-ended by design (compute_backends.py builds the
      name from a counter), so it cannot be enumerated and is documented as a schema, not rows
 ```
@@ -228,6 +244,12 @@ inventory must grep for the *pattern* and for module-level key constants, not ju
 |---|---|---|
 | `ADMIN_DISK_ROOTS` | 1 (`project_paths.py`) | empty — comma-separated `name=path` pairs for the admin disk panel |
 
+The five variable-key reads are all in `runpod_defaults.py`: a per-model defaults table
+(`RUNPOD_ENDPOINT_DEFAULTS`) whose entries name their own variables —
+`RUNPOD_LTX23_ENDPOINT_ID`, `RUNPOD_MINIMAX_H3_ENDPOINT_ID` and the generic
+`RUNPOD_ENDPOINT_ID` fallback — read through `self.endpoint_env_vars` / `self.template_env_var`.
+They are documented there rather than in the table because their names live in data, not in a call.
+
 Three observations the inventory makes obvious:
 
 - only a handful carry a documented default in `.env.example`; the rest are discovered by grep;
@@ -250,13 +272,6 @@ to a directory, and it is the one [#284] has to repoint; `EnvironmentFile` carri
 
 Three of the four therefore point *into* the checkout through `WorkingDirectory`, and the backend
 additionally loads its `.env` from there. That is the complete list a cutover has to rewrite.
-
-## Service wiring
-
-All four production units point into the checkout: the backend runs with its working directory in
-`src/backend` and its environment file in the checkout root, the frontend unit builds and previews
-from `src/frontend`, and ComfyUI's unit runs from `<CHECKOUT>/ComfyUI`. Deploying therefore means
-"mutate the checkout and restart", with no boundary between code and runtime.
 
 ## Target layout
 
@@ -290,7 +305,8 @@ it is (immutable, shared by three units); it is runtime, not part of the layout.
 pytest tests/test_no_hardcoded_host_paths.py
 
 # /tmp runtime directories, which the ratchet cannot see
-grep -rnE '["'"'"']/tmp/[A-Za-z0-9_.-]+' src/backend --include='*.py'
+# the trailing component is optional: a bare "/tmp" must match too
+grep -rnE '["'"'"']/tmp(/[A-Za-z0-9_.-]+)?' src/backend --include='*.py'
 
 # what the seam resolves to (run from src/backend, or set PYTHONPATH)
 (cd src/backend && python -c "import project_paths as p; print(p.data_dir(), p.comfyui_dir())")
