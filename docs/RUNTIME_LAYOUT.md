@@ -83,7 +83,117 @@ logs/              2
 workflows/         2
 ```
 
-`workflows/` staying in the repo is deliberate — they are versioned inputs, not runtime state.
+The same sweep over `scripts/` finds **29** further literals, concentrated in the one-off tools
+(`misc/rename_qwen.py` 6, `generate_sfw_batch.py` 4, `upload_with_dates.py` 2,
+`minio-backup-mirror.sh` 2, `check_db_state.py` 2, …). They are scripts rather than service code, so
+they do not break production, but they carry the same "read the source to learn where things live"
+cost and get the same treatment in [#283].
+
+### Per-directory verdicts
+
+| directory | who writes it | configurable | when it is missing |
+|---|---|---|---|
+| `data/` | `app.py` — `cloud_jobs.json`, `generation_stats.json` via `paths.data_dir()` | helper exists, override in [#282] | **no mkdir at startup**; the state write fails |
+| `logs/` | `app.py` — `logs/cloud/` via `paths.logs_dir()`, plus a per-run log dir | helper exists, override in [#282] | created on demand (`mkdir(parents=True, exist_ok=True)`) |
+| `upload/` (uploads) | `app.py:717` — hardcoded `/tmp` | **no** — bypasses `project_paths` entirely | created (`mkdir(exist_ok=True)`) but on volatile storage |
+| `generated/` | `app.py:718` — hardcoded `/tmp`; the MinIO path is separate | **no** — same bypass | created, again on volatile storage |
+| `ComfyUI/output` | ComfyUI itself; the backend reads it via `paths.comfyui_output_dir()` | helper exists, override in [#282] | ComfyUI creates it |
+| `ComfyUI/models` | nobody at runtime — read-only model lookups via `paths.comfyui_loras_dir()` | helper exists, override in [#282] | workflows fail to load the model |
+| `workflows/` | nobody at runtime — read-only via `workflow_loader.WORKFLOW_DIR` | repo-relative by design | import-time default |
+| `scratch/` | **no code reference at all** (every grep hit is prose) | not applicable | nothing — it is human/debug scratch, i.e. debris for [#288] |
+| `media/` | broken symlink, so nothing resolves | helper exists but points at the dead link | documents/media URLs 404 |
+
+## Symlinks
+
+Measured 2026-11-28 in the production checkout. Targets are placeholders — host values live in the
+deployment config, not in this repository:
+
+| symlink | target | verdict |
+|---|---|---|
+| `media` | `<RUNTIME>` outside the checkout | **broken**: the target no longer exists, so `media/generated` resolves to nothing — debris, not configuration |
+| `external/HunyuanVideo/.venv` | the shared GPU venv | functional while that tool is used |
+| `external/wan2.2/.venv` | `<VENVS>/_archive/<date>/…` | **broken**: the archived virtualenv it points at is gone |
+| `ComfyUI/input/*` (15+) | back into `ComfyUI/custom_nodes/…/civitai/` | functional but circular — inside the runtime, moved as a unit with ComfyUI |
+
+Both broken links are resolved by deleting them rather than by recreating the paths they expect
+([#288]); recreating a path to satisfy a symlink would resurrect exactly the debris this epic removes.
+
+## Environment variables
+
+61 unique keys are read through `os.getenv` in `src/backend`, 139 call sites in total. The table is
+generated from the source, so [#282] can use it as its inventory rather than re-reading the code:
+
+| variable | sites | default in code |
+|---|---|---|
+| `AUTH_ALLOW_UNVERIFIED_JWT` | 1 | "1" |
+| `BACKEND_PUBLIC_URL` | 1 | "https://api.oelala.xyz" |
+| `CIVITAI_API_TOKEN` | 1 | — |
+| `CLOUD_JOB_MAX_AGE` | 1 | "7200" |
+| `CLOUD_POLL_INTERVAL` | 1 | "10" |
+| `COMFYUI_BASE_URL` | 4 | "http://localhost:8188" |
+| `COMPUTE_BACKENDS_JSON` | 1 | str(_BACKENDS_FILE |
+| `CREDITS_ENABLED` | 1 | "1" |
+| `DEBUG` | 4 | "" / "0" |
+| `EMAIL_FROM` | 1 | "Oelala <noreply@oelala.xyz>" |
+| `FACE_LORA_BASE_MODEL` | 2 | "stabilityai/stable-diffusion-xl-base-1.0" / DEFAULT_BASE_MODEL_REF |
+| `FRONTEND_URL` | 1 | "http://localhost:5174" |
+| `GUARDIAN_API_KEY` | 3 | "" |
+| `GUARDIAN_BASE_URL` | 4 | "http://localhost:11434" / os.getenv("GUARDIAN_BASE", os.getenv("OLLAMA_BAS |
+| `GUARDIAN_MODEL` | 4 | os.getenv("OLLAMA_MODEL", "" |
+| `H3_PROMPT_MODEL` | 1 | "Huihui-Qwen3.5-9B-abliterated" |
+| `HF_LORA_TOKEN` | 1 | "" |
+| `HF_TOKEN` | 2 | — |
+| `HUGGINGFACE_TOKEN` | 2 | — |
+| `LOCAL_COMPLETED_CACHE_TTL` | 1 | "600" |
+| `LOCAL_JOB_POLL_INTERVAL` | 1 | "3" |
+| `LORA_DIR` | 1 | str(_CHECKOUT_ROOT / "ComfyUI" / "models" / "lor |
+| `LORA_HF_FLAT_MIRROR_REPO` | 1 | "" |
+| `LORA_HF_MIRROR_REPO` | 1 | "" |
+| `LORA_HF_MIRROR_TOKEN` | 1 | os.getenv("HF_LORA_TOKEN", "" |
+| `LORA_PUBLIC_EXCLUSIONS` | 1 | "" |
+| `LORA_SOURCE_INDEX` | 1 | "" |
+| `LORA_SSD_DIR` | 1 | deployment path (the SSD LoRA root) |
+| `MINIO_ENDPOINT` | 1 | — |
+| `OELALA_ADMIN_BYPASS` | 1 | "0" |
+| `OELALA_DEBUG` | 15 | "0" |
+| `OELALA_ENV_FILE` | 2 | — |
+| `OELALA_WORKFLOWS_DIR` | 1 | str(Path(__file__ |
+| `RESEND_API_KEY` | 1 | "" |
+| `RUNPOD_API_KEY` | 2 | "" / "fallback-lora-key" |
+| `RUNPOD_DEBUG` | 1 | "false" |
+| `RUNPOD_ENDPOINT_ID` | 2 | "" |
+| `RUNPOD_ENDPOINT_IDS` | 1 | "" |
+| `RUNPOD_I2I_ENDPOINT_ID` | 3 | — |
+| `RUNPOD_LTX23_ENDPOINT_ID` | 3 | — |
+| `RUNPOD_MINIMAX_H3_ENDPOINT_ID` | 3 | — |
+| `RUNPOD_QUEUE_TIMEOUT_SECONDS` | 1 | "300" |
+| `SENTRY_DSN` | 1 | "" |
+| `SENTRY_ENVIRONMENT` | 2 | "production" / 'production' |
+| `SENTRY_PROFILES_SAMPLE_RATE` | 1 | "0.1" |
+| `SENTRY_TRACES_SAMPLE_RATE` | 1 | "0.2" |
+| `SITE_URL` | 2 | "http://localhost:5174" / "https://oelala.xyz" |
+| `SMTP_HOST` | 1 | "" |
+| `SMTP_PASS` | 1 | "" |
+| `SMTP_PORT` | 1 | "587" |
+| `SMTP_USER` | 1 | "" |
+| `STORAGE_URL` | 1 | "http://localhost:9000" |
+| `STRIPE_SECRET_KEY` | 3 | "" |
+| `STRIPE_WEBHOOK_SECRET` | 2 | "" |
+| `SUPABASE_ANON_KEY` | 2 | "" |
+| `SUPABASE_JWT_SECRET` | 1 | "" |
+| `SUPABASE_SERVICE_KEY` | 10 | "" / — |
+| `SUPABASE_URL` | 12 | "" / "https://nsbjwhxdkxnyggtuxjjp.supabase.co" / — |
+| `VISION_MODEL` | 1 | "Huihui-gemma-4-26B-A4B-it-abliterated" |
+| `WEBHOOK_DEBUG` | 1 | "false" |
+| `YT_DLP_PATH` | 1 | — |
+
+Three observations the inventory makes obvious:
+
+- only a handful carry a documented default in `.env.example`; the rest are discovered by grep;
+- several pairs mean the same thing and should be reconciled in [#282]
+  (`HF_TOKEN` / `HUGGINGFACE_TOKEN` / `HF_LORA_TOKEN`, `DEBUG` / `OELALA_DEBUG`);
+- no key is *required*: an unset value silently falls back, which is how a misconfigured deployment
+  starts successfully and fails on first use.
 
 ## Service wiring
 
@@ -118,12 +228,16 @@ it is (immutable, shared by three units); it is runtime, not part of the layout.
 ## How to verify
 
 ```bash
-# no host paths in the backend (the ratchet, with its /tmp blind spot closed)
+# the ratchet: no host paths in the backend or the committed template.
+# NOTE: its pattern covers home|mnt|srv|opt|data|var|usr/local — /tmp is NOT caught,
+# which is why the /tmp literals below survive it. Closing that gap is [#283].
 pytest tests/test_no_hardcoded_host_paths.py
+
+# /tmp runtime directories, which the ratchet cannot see
 grep -rnE '["'"'"']/tmp/[A-Za-z0-9_.-]+' src/backend --include='*.py'
 
-# nothing resolves inside the checkout once data roots are configured
-python -c "import project_paths as p; print(p.data_dir(), p.comfyui_dir())"
+# what the seam resolves to (run from src/backend, or set PYTHONPATH)
+(cd src/backend && python -c "import project_paths as p; print(p.data_dir(), p.comfyui_dir())")
 ```
 
 ## Follow-ups
