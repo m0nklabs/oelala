@@ -12,7 +12,11 @@
 #   ./deploy/install-center.sh                       # show the plan for $HOME/oelala-center
 #   ./deploy/install-center.sh --center /path --apply # do it
 #
-set -euo pipefail
+set -eEuo pipefail
+
+# A failing step must not surface as the child tool's own status (128 for git, 1 for pip, ...)
+# when the usage text documents 0/2/3: map it to one code the operator can switch on.
+trap 'status=$?; printf "\nFAILED: a step exited %s — see the message above\n" "$status" >&2; exit 4' ERR
 
 CENTER="${HOME}/oelala-center"
 REPO_URL="https://github.com/m0nklabs/oelala.git"
@@ -40,7 +44,8 @@ Usage: install-center.sh [options]
   --apply            actually make the changes (default: print the plan and stop)
   -h, --help         this text
 
-Exit codes: 0 success (or plan printed), 2 usage error, 3 failed preflight.
+Exit codes: 0 success (or plan printed), 2 usage error, 3 failed preflight,
+            4 a step failed at runtime (the child tool's message is above this line).
 EOF
 }
 

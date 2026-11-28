@@ -33,13 +33,26 @@ without touching a byte of user data.
 
 ## Install
 
+The order below matters: preflight refuses a `--venv` that does not exist yet, and the center
+itself is created by the installer, so the virtualenv cannot be in place before the first run.
+
 ```bash
 # 1. read the plan first — without --apply nothing is created, fetched or installed
 ./deploy/install-center.sh --center <CENTER>
 
-# 2. do it
+# 2. create the layout and the code clone (no dependencies yet)
+./deploy/install-center.sh --center <CENTER> --skip-backend --apply
+
+# 3. put a virtualenv at <CENTER>/oelala-gpuvenv (see "The GPU venv" below): copy the shared
+#    one, or create a fresh one. Nothing is installed into it yet.
+
+# 4. install the dependencies into it, and build the frontend
 ./deploy/install-center.sh --center <CENTER> --venv <CENTER>/oelala-gpuvenv --apply
 ```
+
+Re-running any of those is safe: every step reports what it skipped. If you would rather not split
+the run, `--venv` may be omitted entirely — the dependency step is then skipped and you install into
+the venv yourself.
 
 What each step does, and what it skips when already done:
 
@@ -51,8 +64,11 @@ What each step does, and what it skips when already done:
 | frontend | `npm ci` then `npm run build` — the build is what the frontend unit serves |
 | configuration | copies `.env.example` to `.env` **only if `.env` is absent**; never overwrites |
 
-Useful flags: `--skip-code`, `--skip-backend`, `--skip-frontend`, `--repo`, `--branch`. Exit codes:
-`0` success (or plan printed), `2` usage error, `3` failed preflight.
+Useful flags: `--skip-code`, `--skip-backend`, `--skip-frontend`, `--repo`, `--branch`.
+
+Exit codes: `0` success (or plan printed), `2` usage error, `3` failed preflight, **`4` a step
+failed while running** (the child tool's own message is above the summary line; its status is
+preserved in the text, not in the exit code).
 
 ## The GPU venv
 
@@ -104,7 +120,11 @@ service account and takes `MINIO_VOLUMES` from its environment file.
 # 1. code
 git -C <CENTER>/oelala-prd pull --ff-only
 
-# 2. dependencies — only when a requirements file or the lockfile changed
+# 2. dependencies — only when a requirements file or the lockfile changed.
+#    Both files: the installer installs requirements.txt AND requirements-web.txt, so a deploy
+#    that skips the second one leaves web dependencies stale (or half-downgraded on rollback).
+[ -f <CENTER>/oelala-prd/requirements-web.txt ] \
+  && <CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements-web.txt
 <CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements.txt
 npm --prefix <CENTER>/oelala-prd/src/frontend ci
 
@@ -125,7 +145,10 @@ Every deploy is a fast-forward of a clone, so rollback is a checkout plus a rest
 
 ```bash
 git -C <CENTER>/oelala-prd reset --hard <PREVIOUS_SHA>
-<CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements.txt   # if deps moved
+# if deps moved — both files, as in the deploy step
+[ -f <CENTER>/oelala-prd/requirements-web.txt ] \
+  && <CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements-web.txt
+<CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements.txt
 npm --prefix <CENTER>/oelala-prd/src/frontend ci && npm --prefix <CENTER>/oelala-prd/src/frontend run build
 systemctl restart oelala-backend oelala-frontend
 ```

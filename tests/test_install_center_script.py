@@ -237,3 +237,19 @@ def test_relative_center_does_not_hang(tmp_path):
     assert "preflight" in completed.stdout
     assert completed.returncode in (0, 3), completed.returncode
     assert not (workdir / "rel-center").exists(), "a dry run must not create anything"
+
+
+def test_a_failing_step_reports_the_documented_exit_code(tmp_path):
+    """A child tool's own status (128 for git) must not leak as the script's exit code."""
+    center = tmp_path / "center"
+    result = run(
+        "--center",
+        str(center),
+        "--repo",
+        str(tmp_path / "does-not-exist.git"),
+        "--apply",
+        "--skip-backend",
+        "--skip-frontend",
+    )
+    assert result.returncode == 4, f"expected 4, got {result.returncode}"
+    assert "FAILED: a step exited" in result.stderr
