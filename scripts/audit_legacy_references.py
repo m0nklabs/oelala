@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import stat
 import subprocess
@@ -61,6 +62,11 @@ DEFAULT_CRON_ROOTS = (
     "/etc/cron.daily",
     "/etc/cron.hourly",
 )
+
+#: This script names the path on its own command line, so a scan would always report itself
+#: (and the shell that started it) as a live reference. Ignoring it is not a blind spot: it ends
+#: when the audit ends.
+SELF_EXCLUDE = "audit_legacy_references.py"
 
 #: Only what is expensive and can never contain a checkout of its own.
 REPO_SEARCH_SKIP = {
@@ -111,6 +117,16 @@ def _is_probably_text(path: Path) -> bool:
 MAX_SCAN_BYTES = 2 * 1024 * 1024
 
 
+def _matches(text: str, needle: str) -> bool:
+    """True when ``needle`` appears as a path, not as a prefix of a longer name.
+
+    A plain substring test makes ``/srv/old`` match ``/srv/old-loop`` — which, on a real host,
+    turned a sibling working directory into eight phantom "references". The needle must not be
+    followed by a path-continuation character.
+    """
+    return re.search(re.escape(needle) + r"(?![A-Za-z0-9_.\-])", text) is not None
+
+
 def scan_file(path: Path, needle: str) -> list[dict]:
     """Return every line of ``path`` that mentions ``needle``.
 
@@ -135,7 +151,7 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     except OSError:
         return hits
     for number, line in enumerate(text.splitlines(), start=1):
-        if needle in line:
+        if _matches(line, needle):
             hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
     return hits
 
@@ -189,7 +205,7 @@ def scan_cron(dirs, crontab_lines, needle: str) -> list[dict]:
         else:
             hits.extend(scan_tree(path, needle))
     for number, line in enumerate(crontab_lines, start=1):
-        if needle in line:
+        if _matches(line, needle):
             hits.append({"file": "crontab", "line": number, "text": line.strip()[:200]})
     return hits
 
@@ -211,7 +227,7 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
             cwd = os.readlink(entry / "cwd")
         except OSError:
             cwd = ""
-        if needle in cwd:
+        if _matches(cwd, needle):
             hits.append({"file": f"{root}/{entry.name}/cwd", "line": 0, "text": cwd})
             continue
         try:
@@ -223,7 +239,9 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
             )
         except OSError:
             continue
-        if needle in cmdline:
+        if SELF_EXCLUDE in cmdline:
+            continue
+        if _matches(cmdline, needle):
             hits.append(
                 {
                     "file": f"{root}/{entry.name}/cmdline",

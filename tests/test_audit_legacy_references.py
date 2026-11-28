@@ -34,6 +34,14 @@ def test_scan_file_finds_the_needle(tmp_path):
     assert hits[0]["line"] == 1
 
 
+def test_a_sibling_directory_is_not_a_reference(tmp_path):
+    """`/srv/old-loop` is not a reference to `/srv/old` — a prefix match said it was."""
+    assert not audit._matches("/srv/old-loop/src", "/srv/old")
+    assert not audit._matches("/srv/older", "/srv/old")
+    assert audit._matches("/srv/old/src/backend", "/srv/old")
+    assert audit._matches('WorkingDirectory="/srv/old"', "/srv/old")
+
+
 def test_scan_file_ignores_oversized_files(tmp_path, monkeypatch):
     """A 26 GB model must not be read to look for a string; the cap keeps the audit fast."""
     monkeypatch.setattr(audit, "MAX_SCAN_BYTES", 10)
@@ -95,6 +103,20 @@ def test_scan_processes_reads_cwd_and_cmdline(tmp_path):
     hits = audit.scan_processes(proc, NEEDLE)
 
     assert {h["file"] for h in hits} == {f"{proc}/111/cwd", f"{proc}/222/cmdline"}
+
+
+def test_the_audit_does_not_report_its_own_process(tmp_path):
+    """The script names the path on its own command line; that is not a reference."""
+    proc = tmp_path / "proc"
+    mine = proc / "4242"
+    mine.mkdir(parents=True)
+    (mine / "cmdline").write_bytes(
+        f"python\x00/home/x/{audit.SELF_EXCLUDE}\x00{NEEDLE}\x00".encode()
+    )
+
+    hits = audit.scan_processes(proc, NEEDLE)
+
+    assert hits == []
 
 
 def test_scan_repos_uses_git_grep(tmp_path):
