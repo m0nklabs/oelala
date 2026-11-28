@@ -25,12 +25,16 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
-def test_tokens_are_extracted_from_any_file_type(tmp_path):
-    wf = _write(tmp_path / "wf.json", '{"1": {"inputs": {"ckpt_name": "wan_q6.gguf"}}}')
-    assert "wan_q6.gguf" in report._tokens_in(wf)
+def test_a_known_filename_is_found_in_any_file_type(tmp_path):
+    """The real path: known filenames are substring-tested against the file text."""
+    candidates = {"wan_q6.gguf", "krea2_turbo_int8_convrot.safetensors"}
+    _write(tmp_path / "wf.json", '{"1": {"inputs": {"ckpt_name": "wan_q6.gguf"}}}')
+    _write(tmp_path / "adapter.py", 'MODEL = "krea2_turbo_int8_convrot.safetensors"')
 
-    code = _write(tmp_path / "adapter.py", 'MODEL = "krea2_turbo_int8_convrot.safetensors"')
-    assert "krea2_turbo_int8_convrot.safetensors" in report._tokens_in(code)
+    assert (
+        report.collect_references(tmp_path, ("*.json", "*.py"), candidates)
+        == candidates
+    )
 
 
 def test_filenames_with_spaces_are_recovered(tmp_path):
@@ -39,20 +43,41 @@ def test_filenames_with_spaces_are_recovered(tmp_path):
     The real file then matched nothing and landed in "referenced nowhere" — the
     dangerous direction, because that bucket is the prune list.
     """
-    wf = _write(tmp_path / "wf.json", '{"ckpt_name": "wan 2.2.safetensors"}')
-    assert "wan 2.2.safetensors" in report._tokens_in(wf)
+    _write(tmp_path / "wf.json", '{"ckpt_name": "wan 2.2.safetensors"}')
 
     models = tmp_path / "models"
     _write(models / "wan 2.2.safetensors", "x" * 5)
-    result = report.classify([models], report.collect_references(tmp_path, ("*.json",)), set())
-    assert [Path(e["path"]).name for e in result["by_workflow"]] == ["wan 2.2.safetensors"]
+    candidates = {"wan 2.2.safetensors"}
+    result = report.classify(
+        [models], report.collect_references(tmp_path, ("*.json",), candidates), set()
+    )
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == [
+        "wan 2.2.safetensors"
+    ]
     assert result["unreferenced"] == []
 
 
-def test_paths_in_text_yield_the_basename(tmp_path):
-    """Workflows store paths, not bare names; the basename is what matches a model file."""
-    wf = _write(tmp_path / "wf.json", '"models/diffusion_models/krea2_turbo.safetensors"')
-    assert "krea2_turbo.safetensors" in report._tokens_in(wf)
+def test_an_apostrophe_before_the_filename_does_not_hide_it(tmp_path):
+    """A minified workflow can hold a prompt like "a person's hat" on the same line.
+
+    Quote-pairing tokenisation shifted on that apostrophe and pushed a live space-named weight
+    onto the prune list; a substring match has no pairing to shift.
+    """
+    _write(
+        tmp_path / "wf.json",
+        '{"prompt": "a person\'s hat", "ckpt_name": "wan 2.2.safetensors"}',
+    )
+    found = report.collect_references(tmp_path, ("*.json",), {"wan 2.2.safetensors"})
+    assert found == {"wan 2.2.safetensors"}
+
+
+def test_workflow_paths_still_match_a_known_filename(tmp_path):
+    """Workflows store paths, not bare names; a substring test still finds the file."""
+    _write(tmp_path / "wf.json", '"models/diffusion_models/krea2_turbo.safetensors"')
+    found = report.collect_references(
+        tmp_path, ("*.json",), {"krea2_turbo.safetensors"}
+    )
+    assert found == {"krea2_turbo.safetensors"}
 
 
 def test_collect_references_walks_nested_roots(tmp_path):
@@ -71,7 +96,9 @@ def test_classify_separates_workflow_code_and_unreferenced(tmp_path):
 
     result = report.classify([models], {"by_workflow.safetensors"}, {"by_code.gguf"})
 
-    assert [Path(e["path"]).name for e in result["by_workflow"]] == ["by_workflow.safetensors"]
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == [
+        "by_workflow.safetensors"
+    ]
     assert [Path(e["path"]).name for e in result["by_code"]] == ["by_code.gguf"]
     assert [Path(e["path"]).name for e in result["unreferenced"]] == ["orphan.ckpt"]
     assert result["bytes"]["none"] == 10
@@ -102,10 +129,14 @@ def test_cli_json_output_is_machine_readable(tmp_path):
         [
             sys.executable,
             str(SCRIPTS_DIR / "report_model_usage.py"),
-            "--models-root", str(models),
-            "--workflows-root", str(workflows),
-            "--code-root", str(tmp_path),          # no code references
-            "--registry", str(tmp_path / "none"),
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(tmp_path),  # no code references
+            "--registry",
+            str(tmp_path / "none"),
             "--json",
         ],
         capture_output=True,
@@ -127,13 +158,20 @@ def test_missing_explicit_root_warns_on_stderr(tmp_path):
 
     completed = subprocess.run(
         [
-            sys.executable, str(SCRIPTS_DIR / "report_model_usage.py"),
-            "--models-root", str(models),
-            "--workflows-root", str(workflows),
-            "--code-root", str(tmp_path / "typo-does-not-exist"),
-            "--registry", str(tmp_path / "none"),
+            sys.executable,
+            str(SCRIPTS_DIR / "report_model_usage.py"),
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(tmp_path / "typo-does-not-exist"),
+            "--registry",
+            str(tmp_path / "none"),
         ],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
     assert completed.returncode == 0
     assert "does not exist" in completed.stderr
@@ -144,7 +182,9 @@ def test_missing_explicit_root_warns_on_stderr(tmp_path):
 def test_help_runs(flag):
     completed = subprocess.run(
         [sys.executable, str(SCRIPTS_DIR / "report_model_usage.py"), flag],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert completed.returncode == 0
     assert "--models-root" in completed.stdout

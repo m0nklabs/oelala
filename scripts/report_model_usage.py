@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -59,40 +58,16 @@ def _iter_weight_files(root: Path):
             yield path, path.stat().st_size, False, None
 
 
-#: A quoted string, which is how a workflow or adapter normally names a file. Quoting is what
-#: makes a filename with a space ("wan 2.2.safetensors") recoverable at all.
-_QUOTED = re.compile(r"""[\"']([^\"'\n]{1,200})[\"']""")
-
-
-def _tokens_in(path: Path) -> set[str]:
-    """Weight filenames named in one file (textual scan, any file type).
-
-    Two passes, because one is not enough: quoted strings first (they preserve spaces in a
-    filename), then bare whitespace tokens (unquoted names). Splitting on whitespace alone
-    turned ``"wan 2.2.safetensors"`` into ``2.2.safetensors`` — the real file then matched
-    nothing and landed in "referenced nowhere", which is the dangerous direction: it inflates
-    the prune list.
-    """
-    found: set[str] = set()
+def _read_text(path: Path) -> str:
     try:
-        text = path.read_text(errors="ignore")
+        return path.read_text(errors="ignore")
     except OSError:
-        return found
-
-    for match in _QUOTED.finditer(text):
-        candidate = match.group(1).strip()
-        if Path(candidate).suffix.lower() in WEIGHT_SUFFIXES:
-            found.add(Path(candidate).name)
-
-    for token in text.replace('"', " ").replace("'", " ").replace("/", " ").replace("\\", " ").split():
-        name = token.strip(",;:[]{}()")
-        if Path(name).suffix.lower() in WEIGHT_SUFFIXES:
-            found.add(Path(name).name)
-    return found
+        return ""
 
 
 def _warn_missing(root: Path, label: str) -> None:
-    """An explicitly requested root that does not exist would silently under-count."""
+    """A root that does not exist silently under-counts, which pushes weights onto the
+    prune list. That is true for a default root as much as for an explicitly passed one."""
     if not Path(root).exists():
         print(
             f"warning: {label} {root} does not exist — references from it are not counted, "
@@ -101,21 +76,56 @@ def _warn_missing(root: Path, label: str) -> None:
         )
 
 
-def collect_references(root: Path, patterns=("*.json",)) -> set[str]:
-    """Weight filenames mentioned anywhere under ``root``.
+def iter_texts(root: Path, patterns) -> list[Path]:
+    """Every file of the given patterns under ``root`` (missing root tolerated)."""
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    for pattern in patterns:
+        found.extend(sorted(root.rglob(pattern)))
+    return found
 
-    Scanning workflows alone is not enough and the difference is not academic: a 12 GB
-    diffusion model referenced only by an adapter's Python code looked unreferenced until
-    the code root was scanned too. Callers therefore pass every root that can name a model
-    — workflows, backend source, and the registry documents.
+
+def collect_references(root: Path, patterns=("*.json",), candidates=None) -> set[str]:
+    """Which known weight filenames appear anywhere under ``root``.
+
+    The match is a plain substring search of each *known filename* against the file text, not
+    a regex over quote-delimited tokens. That inversion is deliberate: tokenising paired quotes
+    breaks on a stray apostrophe (``"a person's hat"`` before a filename on a minified JSON
+    line), and the broken result puts a live weight on the prune list. Substring matching has no
+    such failure mode for names with spaces, apostrophes or unicode.
+
+    ``candidates`` defaults to None, meaning "tokenise instead" — used only when the caller has
+    no file inventory yet.
     """
     referenced: set[str] = set()
-    if not root.is_dir():
-        return referenced
-    for pattern in patterns:
-        for path in sorted(root.rglob(pattern)):
-            referenced |= _tokens_in(path)
+    for path in iter_texts(root, patterns):
+        text = _read_text(path)
+        if candidates is None:
+            referenced |= _tokens_in(text)
+        elif text:
+            referenced |= {name for name in candidates if name in text}
     return referenced
+
+
+def _tokens_in(text: str) -> set[str]:
+    """Fallback tokenisation when no candidate list is available.
+
+    Only used by the tests and by a caller without an inventory; the real code path uses the
+    substring match above, which cannot mis-pair quotes.
+    """
+    found: set[str] = set()
+    for token in (
+        text.replace('"', " ")
+        .replace("'", " ")
+        .replace("/", " ")
+        .replace("\\", " ")
+        .split()
+    ):
+        name = token.strip(",;:[]{}()")
+        if Path(name).suffix.lower() in WEIGHT_SUFFIXES:
+            found.add(Path(name).name)
+    return found
 
 
 def classify(model_roots, by_workflow: set[str], by_code: set[str]) -> dict:
@@ -151,34 +161,56 @@ def classify(model_roots, by_workflow: set[str], by_code: set[str]) -> dict:
 
 
 def _gb(num: int) -> str:
-    return f"{num / 1024 ** 3:.1f} GB"
+    return f"{num / 1024**3:.1f} GB"
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--models-root", action="append", default=None,
-                        help="model root to scan; repeatable (default: the ComfyUI models directory)")
-    parser.add_argument("--workflows-root", default=None,
-                        help="workflow JSON root (default: the checkout's workflows directory)")
-    parser.add_argument("--code-root", default=None,
-                        help="source root also scanned for model names (default: src/backend)")
-    parser.add_argument("--registry", action="append", default=None,
-                        help="extra file or directory that names models (repeatable; "
-                             "defaults to docs/, which holds the catalog and LoRA registry)")
-    parser.add_argument("--top", type=int, default=15, help="how many unreferenced files to list")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--models-root",
+        action="append",
+        default=None,
+        help="model root to scan; repeatable (default: the ComfyUI models directory)",
+    )
+    parser.add_argument(
+        "--workflows-root",
+        default=None,
+        help="workflow JSON root (default: the checkout's workflows directory)",
+    )
+    parser.add_argument(
+        "--code-root",
+        default=None,
+        help="source root also scanned for model names (default: src/backend)",
+    )
+    parser.add_argument(
+        "--registry",
+        action="append",
+        default=None,
+        help="extra file or directory that names models (repeatable; "
+        "defaults to docs/, which holds the catalog and LoRA registry)",
+    )
+    parser.add_argument(
+        "--top", type=int, default=15, help="how many unreferenced files to list"
+    )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
     if args.models_root:
         model_roots = [Path(p) for p in args.models_root]
     else:
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "backend"))
+        sys.path.insert(
+            0, str(Path(__file__).resolve().parent.parent / "src" / "backend")
+        )
         import project_paths as paths  # noqa: PLC0415 - only needed for the default roots
 
         model_roots = [paths.comfyui_dir() / "models"]
     workflows_root = Path(args.workflows_root) if args.workflows_root else None
     if workflows_root is None:
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "backend"))
+        sys.path.insert(
+            0, str(Path(__file__).resolve().parent.parent / "src" / "backend")
+        )
         import project_paths as paths  # noqa: PLC0415
 
         workflows_root = paths.workflows_dir()
@@ -187,23 +219,39 @@ def main(argv=None) -> int:
     code_root = Path(args.code_root) if args.code_root else checkout / "src" / "backend"
     registry_roots = [Path(r) for r in (args.registry or [checkout / "docs"])]
 
-    if args.workflows_root:
-        _warn_missing(workflows_root, "--workflows-root")
-    if args.code_root:
-        _warn_missing(code_root, "--code-root")
-    for registry in registry_roots if args.registry else []:
-        _warn_missing(registry, "--registry")
-    if args.models_root:
-        for root in model_roots:
-            _warn_missing(root, "--models-root")
+    # Applies to defaults too: a missing root empties the reference set and pushes every
+    # weight towards "referenced nowhere", which is the dangerous direction either way.
+    _warn_missing(
+        workflows_root,
+        "--workflows-root" if args.workflows_root else "default workflows root",
+    )
+    _warn_missing(code_root, "--code-root" if args.code_root else "default code root")
+    for registry in registry_roots:
+        _warn_missing(
+            registry, "--registry" if args.registry else "default registry root"
+        )
+    for root in model_roots:
+        _warn_missing(
+            root, "--models-root" if args.models_root else "default models root"
+        )
 
-    by_workflow = collect_references(workflows_root, ("*.json",))
-    by_code = collect_references(code_root, ("*.py",))
+    # The inventory first: every weight file we know about is a candidate, so the searches
+    # below are exact substring tests of those names.
+    candidates = {
+        path.name
+        for root in model_roots
+        for path, _size, _link, _target in _iter_weight_files(Path(root))
+    }
+    by_workflow = collect_references(workflows_root, ("*.json",), candidates)
+    by_code = collect_references(code_root, ("*.py",), candidates)
     for registry in registry_roots:
         if registry.is_dir():
-            by_code |= collect_references(registry, ("*.yaml", "*.yml", "*.md"))
+            by_code |= collect_references(
+                registry, ("*.yaml", "*.yml", "*.md"), candidates
+            )
         elif registry.is_file():
-            by_code |= _tokens_in(registry)
+            text = _read_text(registry)
+            by_code |= {name for name in candidates if name in text}
     report = classify(model_roots, by_workflow, by_code)
 
     if args.json:
@@ -215,19 +263,31 @@ def main(argv=None) -> int:
     print(f"registries        : {', '.join(str(r) for r in registry_roots)}")
     print(f"model roots       : {', '.join(str(r) for r in model_roots)}")
     print(f"total weight size : {_gb(report['total_bytes'])}")
-    print(f"  referenced by a workflow : {_gb(report['bytes']['workflow'])} "
-          f"({len(report['by_workflow'])} files)")
-    print(f"  referenced only by code  : {_gb(report['bytes']['code'])} "
-          f"({len(report['by_code'])} files)")
-    print(f"  referenced nowhere       : {_gb(report['bytes']['none'])} "
-          f"({len(report['unreferenced'])} files)")
+    print(
+        f"  referenced by a workflow : {_gb(report['bytes']['workflow'])} "
+        f"({len(report['by_workflow'])} files)"
+    )
+    print(
+        f"  referenced only by code  : {_gb(report['bytes']['code'])} "
+        f"({len(report['by_code'])} files)"
+    )
+    print(
+        f"  referenced nowhere       : {_gb(report['bytes']['none'])} "
+        f"({len(report['unreferenced'])} files)"
+    )
     if report["symlinked"]:
         outside = sum(e["size"] for e in report["symlinked"])
-        print(f"  symlinked elsewhere      : {len(report['symlinked'])} entries, "
-              f"{_gb(outside)} that lives on another mount (deleting the link frees nothing)")
+        print(
+            f"  symlinked elsewhere      : {len(report['symlinked'])} entries, "
+            f"{_gb(outside)} that lives on another mount (deleting the link frees nothing)"
+        )
     if report["unreferenced"]:
-        print(f"\nlargest unreferenced (review, do not delete blindly) — top {args.top}:")
-        for entry in sorted(report["unreferenced"], key=lambda e: -e["size"])[: args.top]:
+        print(
+            f"\nlargest unreferenced (review, do not delete blindly) — top {args.top}:"
+        )
+        for entry in sorted(report["unreferenced"], key=lambda e: -e["size"])[
+            : args.top
+        ]:
             print(f"  {_gb(entry['size']):>10}  {entry['path']}")
     return 0
 
