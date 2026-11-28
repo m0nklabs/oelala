@@ -108,6 +108,28 @@ def test_relative_override_warns_only_once(clean_env, caplog):
     assert len(warnings) == 1, f"expected one warning, got {len(warnings)}"
 
 
+@pytest.mark.parametrize(
+    "env_var,helper",
+    [
+        ("OELALA_UPLOAD_DIR", project_paths.uploads_dir),
+        ("OELALA_GENERATED_DIR", project_paths.generated_dir),
+        ("OELALA_TOOLKIT_DIR", project_paths.toolkit_dir),
+    ],
+)
+def test_runtime_dir_overrides_move_the_path(clean_env, tmp_path, env_var, helper):
+    """The three paths that kept production data on volatile /tmp and the checkout."""
+    target = tmp_path / env_var.lower()
+    clean_env.setenv(env_var, str(target))
+    assert helper() == target
+
+
+def test_runtime_dirs_keep_their_historic_defaults(clean_env):
+    """Unset must reproduce the old behaviour exactly, or this is not a safe refactor."""
+    assert project_paths.uploads_dir() == Path("/tmp/oelala_uploads")
+    assert project_paths.generated_dir() == Path("/tmp/oelala_generated")
+    assert project_paths.toolkit_dir() == CHECKOUT / "external" / "ai-toolkit"
+
+
 def test_home_relative_override_is_expanded(clean_env):
     clean_env.setenv("OELALA_DATA_DIR", "~/oelala-data")
     assert project_paths.data_dir() == Path("~/oelala-data").expanduser()

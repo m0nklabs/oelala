@@ -714,8 +714,10 @@ from src.backend.generation.v2_api import router as v2_generation_router
 app.include_router(v2_generation_router)  # V2 generation at /v2/*
 
 # Create directories
-UPLOAD_DIR = Path("/tmp/oelala_uploads")
-OUTPUT_DIR = Path("/tmp/oelala_generated")
+# Both go through project_paths so a deployment can point them at persistent storage; the
+# defaults are the historical /tmp locations (OELALA_UPLOAD_DIR / OELALA_GENERATED_DIR).
+UPLOAD_DIR = paths.uploads_dir()
+OUTPUT_DIR = paths.generated_dir()
 FRONTEND_DIR = paths.frontend_dir()
 COMFYUI_OUTPUT_DIR = paths.comfyui_output_dir()
 UPLOAD_DIR.mkdir(exist_ok=True)

@@ -124,6 +124,33 @@ def comfyui_loras_dir() -> Path:
     return _override("COMFYUI_LORAS_DIR", comfyui_dir() / "models" / "loras")
 
 
+def uploads_dir() -> Path:
+    """Where user uploads are written.
+
+    Override: ``OELALA_UPLOAD_DIR``. Unset keeps the historical location, which is volatile — a
+    reboot or a tmpfiles sweep removes user data — so a real deployment should set it.
+    """
+    return _override("OELALA_UPLOAD_DIR", Path("/tmp/oelala_uploads"))
+
+
+def generated_dir() -> Path:
+    """Where generated media is written locally.
+
+    Override: ``OELALA_GENERATED_DIR``. Same caveat as :func:`uploads_dir`: the default is
+    volatile storage, kept for compatibility only.
+    """
+    return _override("OELALA_GENERATED_DIR", Path("/tmp/oelala_generated"))
+
+
+def toolkit_dir() -> Path:
+    """The third-party training toolkit (ai-toolkit) used for face LoRA jobs.
+
+    Override: ``OELALA_TOOLKIT_DIR``. The default stays inside the checkout, which is why 8.8 GB
+    of tooling currently cannot leave it.
+    """
+    return _override("OELALA_TOOLKIT_DIR", CHECKOUT_ROOT / "external" / "ai-toolkit")
+
+
 def media_generated_dir() -> Path:
     """Generated media on local storage.
 

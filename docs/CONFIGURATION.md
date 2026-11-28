@@ -19,7 +19,7 @@ deployment's `.env`.
 
 ## Runtime layout keys
 
-Eight optional keys decide where the backend reads and writes. **Unset, every path resolves inside
+Eleven optional keys decide where the backend reads and writes. **Unset, every path resolves inside
 the checkout** — the historical behaviour — so an existing deployment keeps working untouched.
 Setting them is what makes a clone faithful and `git status` a deployment signal again.
 
@@ -33,6 +33,9 @@ Setting them is what makes a clone faithful and `git status` a deployment signal
 | `COMFYUI_DIR` | `<checkout>/ComfyUI` | local ComfyUI installation |
 | `COMFYUI_OUTPUT_DIR` | `<COMFYUI_DIR>/output` | ComfyUI's output directory |
 | `COMFYUI_LORAS_DIR` | `<COMFYUI_DIR>/models/loras` | LoRA models for local workflows |
+| `OELALA_UPLOAD_DIR` | `/tmp/oelala_uploads` | user uploads — **volatile**, set this in a real deployment |
+| `OELALA_GENERATED_DIR` | `/tmp/oelala_generated` | locally generated media — same caveat |
+| `OELALA_TOOLKIT_DIR` | `<checkout>/external/ai-toolkit` | the training toolkit used by face-LoRA jobs (8.8 GB) |
 
 Semantics, all covered by `tests/test_project_paths.py`:
 
