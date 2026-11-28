@@ -462,8 +462,11 @@ class GenerationRouter:
             deduct_credits_fn: async fn(user, amount, job_id, description) -> bool
             progress_callback: Optional WebSocket progress callback
         """
-        # Set user_id on request for adapter to use in storage paths
-        req = req.model_copy(update={"user_id": user.id})
+        # Set user_id on request for adapter to use in storage paths.
+        # user may be None when the caller wires no auth dependency (tests,
+        # anonymous-allowed surfaces) — keep those paths working.
+        if user is not None:
+            req = req.model_copy(update={"user_id": user.id})
 
         # 1. Resolve adapter
         adapter = self.resolve_adapter(req)

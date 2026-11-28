@@ -88,7 +88,19 @@ def mock_supabase():
         manager.get_balance = mock_get_balance
 
         mock.return_value = manager
+
+        # Install the mock as the credits singleton: api_v1 binds
+        # ``get_credit_manager`` at import time, so patching the factory name
+        # does not help when another test module already created the real
+        # manager (module-import-order dependent). Seeding the singleton slot
+        # makes the endpoint use the mock regardless of import order.
+        import credits as _credits
+
+        _credits._credit_manager = manager
+
         yield manager
+
+        _credits._credit_manager = None
 
 
 @pytest.fixture

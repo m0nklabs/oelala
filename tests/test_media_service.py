@@ -236,3 +236,94 @@ class TestTierRetention:
         # Should be ~90 days in the future
         delta = (expires - now).days
         assert 89 <= delta <= 91
+
+
+class TestIdempotentUpload:
+    """Retried uploads must target the same storage path and row.
+
+    Observed 2026-10-23: a cloud job's completion upload was retried every
+    poll cycle while a storage node was down, and each retry generated a new
+    wall-clock storage path — 299 duplicate rows for one video.
+    """
+
+    def test_idempotency_key_makes_path_deterministic(self):
+        service = MediaService()
+        name1 = service._generate_storage_path(
+            "user-abc", "clip.mp4", "video", idempotency_key="job-1"
+        )
+        name2 = service._generate_storage_path(
+            "user-abc", "clip.mp4", "video", idempotency_key="job-1"
+        )
+        assert name1 == name2
+        assert name1 == "users/user-abc/videos/job-1_clip.mp4"
+
+    @pytest.mark.asyncio
+    async def test_upload_sends_ignore_duplicates(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+
+        mock_storage = MagicMock()
+        mock_storage.put.return_value = {"hash": "abc123"}
+        service._storage_client = mock_storage
+
+        mock_http = AsyncMock()
+        tier_resp = MagicMock()
+        tier_resp.status_code = 200
+        tier_resp.json.return_value = [{"tier": "free"}]
+        insert_resp = MagicMock()
+        insert_resp.status_code = 201
+        insert_resp.json.return_value = [
+            {"id": "record-1", "created_at": "2026-01-01T00:00:00Z"}
+        ]
+        mock_http.get = AsyncMock(return_value=tier_resp)
+        mock_http.post = AsyncMock(return_value=insert_resp)
+        service._http_client = mock_http
+
+        await service.upload(
+            user_id="user-abc",
+            file_data=b"video bytes",
+            filename="test.mp4",
+            mime_type="video/mp4",
+            idempotency_key="job-1",
+        )
+
+        _, kwargs = mock_http.post.call_args
+        assert kwargs["params"] == {"on_conflict": "user_id,storage_path"}
+        assert "resolution=ignore-duplicates" in kwargs["headers"]["Prefer"]
+        assert "return=representation" in kwargs["headers"]["Prefer"]
+
+    @pytest.mark.asyncio
+    async def test_delete_media_record_by_path(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_http = AsyncMock()
+        delete_resp = MagicMock()
+        delete_resp.status_code = 204
+        mock_http.delete = AsyncMock(return_value=delete_resp)
+        service._http_client = mock_http
+
+        result = await service.delete_media_record_by_path(
+            "user-abc", "users/user-abc/videos/test.mp4"
+        )
+
+        assert result is True
+        mock_http.delete.assert_called_once_with(
+            "https://test.supabase.co/rest/v1/user_media",
+            params={
+                "user_id": "eq.user-abc",
+                "storage_path": "eq.users/user-abc/videos/test.mp4",
+            },
+            headers=service._supabase_headers(),
+        )
+
+    @pytest.mark.asyncio
+    async def test_delete_media_record_by_path_without_supabase(self):
+        service = MediaService()
+        result = await service.delete_media_record_by_path(
+            "user-abc", "users/user-abc/videos/test.mp4"
+        )
+        assert result is False

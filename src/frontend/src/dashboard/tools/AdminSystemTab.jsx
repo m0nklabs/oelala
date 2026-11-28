@@ -28,7 +28,6 @@ export default function AdminSystemTab() {
   const [aiSettings, setAiSettings] = useState(null)
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false)
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false)
-  const [editedPromptSystem, setEditedPromptSystem] = useState('')
   const [editedOllamaModel, setEditedOllamaModel] = useState('')
 
   const [refreshing, setRefreshing] = useState(false)
@@ -86,7 +85,6 @@ export default function AdminSystemTab() {
       if (res.ok) {
         const data = await res.json()
         setAiSettings(data)
-        setEditedPromptSystem(data.prompt_system || '')
         setEditedOllamaModel(data.ollama_model || '')
       }
     } catch (err) {
@@ -105,7 +103,6 @@ export default function AdminSystemTab() {
       const res = await apiFetch('/api/admin/ai-settings', {
         method: 'POST',
         body: JSON.stringify({
-          prompt_system: editedPromptSystem,
           ollama_model: editedOllamaModel,
         })
       })
@@ -137,7 +134,6 @@ export default function AdminSystemTab() {
       if (res.ok) {
         const data = await res.json()
         setAiSettings(data.settings)
-        setEditedPromptSystem(data.settings.prompt_system)
         setEditedOllamaModel(data.settings.ollama_model)
         alert('AI settings reset to defaults!')
       }
@@ -267,9 +263,7 @@ export default function AdminSystemTab() {
               aiSettings={aiSettings}
               aiSettingsLoading={aiSettingsLoading}
               aiSettingsSaving={aiSettingsSaving}
-              editedPromptSystem={editedPromptSystem}
               editedOllamaModel={editedOllamaModel}
-              onPromptSystemChange={setEditedPromptSystem}
               onOllamaModelChange={setEditedOllamaModel}
               onSave={saveAiSettings}
               onReset={resetAiSettings}
@@ -674,9 +668,7 @@ function AISettingsTab({
   aiSettings,
   aiSettingsLoading,
   aiSettingsSaving,
-  editedPromptSystem,
   editedOllamaModel,
-  onPromptSystemChange,
   onOllamaModelChange,
   onSave,
   onReset,
@@ -689,10 +681,7 @@ function AISettingsTab({
     )
   }
 
-  const hasChanges = aiSettings && (
-    editedPromptSystem !== aiSettings.prompt_system ||
-    editedOllamaModel !== aiSettings.ollama_model
-  )
+  const hasChanges = aiSettings && editedOllamaModel !== aiSettings.ollama_model
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -725,34 +714,15 @@ function AISettingsTab({
         </p>
       </section>
 
-      {/* System Prompt Editor */}
+      {/* System prompts moved to the dedicated Prompts tab */}
       <section style={{ background: 'var(--bg-card)', borderRadius: '8px', padding: '1.5rem' }}>
         <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          📝 Prompt Enhancement System Prompt
+          📝 System Prompts
         </h3>
-        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
-          This is the system prompt sent to the LLM when users click the ✨ enhance button.
+        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+          System prompts are now managed in the Prompts tab of the Admin panel —
+          add, edit and reset prompts for the prompt generator, H3 skills and more.
         </p>
-        <textarea
-          value={editedPromptSystem}
-          onChange={(e) => onPromptSystemChange(e.target.value)}
-          rows={15}
-          style={{
-            width: '100%',
-            padding: '1rem',
-            background: 'var(--bg-input)',
-            border: '1px solid var(--border-color)',
-            borderRadius: '6px',
-            color: 'var(--text-primary)',
-            fontSize: '0.85rem',
-            fontFamily: 'monospace',
-            lineHeight: 1.6,
-            resize: 'vertical',
-          }}
-        />
-        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-          {editedPromptSystem.length} characters
-        </div>
       </section>
 
       {/* Action Buttons */}

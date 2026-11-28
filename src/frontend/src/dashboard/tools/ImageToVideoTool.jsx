@@ -2153,7 +2153,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                   <InfoTooltip text="Community-finetunes staan als mirror op HuggingFace en worden door de cloud-worker on-demand geladen. Turbo-varianten hebben de distillatie ingebakken (4/8 stappen); non-turbo varianten hebben volle stappen nodig." />
                 </label>
                 {modelMode === 'minimax_h3' ? (
-                  <div className="grok-toggle-group">
+                  <div className="grok-toggle-group vertical">
                     {H3_VARIANTS.map((v) => (
                       <button
                         key={v.value}
@@ -2364,8 +2364,10 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
         )}
 
 
-        {/* Advanced Settings for LTX-2.3 — single-stage LoRA */}
-        {modelMode === 'ltx2' && (
+        {/* Advanced Settings — LTX-2.3 sampling + single-stage LoRA stack for
+            LTX-2.3 and MiniMax-H3. H3: Steps/Seed only (sampling preset governs
+            the steps for turbo variants, and H3 has no CFG). */}
+        {(modelMode === 'ltx2' || isH3Mode(modelMode)) && (
           <div style={{
             backgroundColor: 'var(--bg-tertiary)',
             padding: '16px',
@@ -2382,7 +2384,9 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>⚡ LTX-2.3 Settings</span>
+                <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                  {modelMode === 'ltx2' ? '⚡ LTX-2.3 Settings' : '⚙️ Advanced Settings'}
+                </span>
               </div>
               <span style={{ opacity: 0.5, fontSize: '0.8rem' }}>{showAdvanced ? '▼' : '▶'}</span>
             </div>
@@ -2394,10 +2398,12 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                     <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '4px' }}>Steps</label>
                     <input className="form-input" type="number" value={steps} onChange={(e) => setSteps(parseInt(e.target.value) || 8)} min="1" max="30" style={{ width: '100%' }} />
                   </div>
+                  {modelMode === 'ltx2' && (
                   <div style={{ flex: 1 }}>
                     <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '4px' }}>CFG</label>
                     <input className="form-input" type="number" value={cfg} onChange={(e) => setCfg(parseFloat(e.target.value) || 1.0)} min="1" max="20" step="0.5" style={{ width: '100%' }} />
                   </div>
+                  )}
                   <div style={{ flex: 1 }}>
                     <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '4px' }}>Seed</label>
                     <div style={{ display: 'flex', gap: '4px' }}>
@@ -2407,7 +2413,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                   </div>
                 </div>
 
-                {/* LoRA Settings for LTX-2.3 */}
+                {/* LoRA Settings — single-stage (LTX-2.3 + MiniMax-H3) */}
                 <div style={{
                   marginTop: '4px',
                   paddingTop: '12px',

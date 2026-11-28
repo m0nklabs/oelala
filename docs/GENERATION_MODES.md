@@ -101,9 +101,9 @@ text-encoder past in 16GB VRAM
 | Fluxed Up (NSFW) | `fluxedUpFluxNSFW_51FP8.safetensors` | Flux (diffusion) | ~12GB |
 | Persephone (NSFW) | `persephoneFluxNSFWSFW_11FP8.safetensors` | Flux (diffusion) | ~12GB |
 
-**Krea 2 notes**: text encoder = Qwen3-VL-4B (`qwen3vl_4b_bf16.safetensors`, CLIPLoader type `krea2`), VAE = `qwen_image_vae.safetensors`, CFG 1.0, 8 steps, euler/simple. ComfyUI ≥ 0.27 (INT8 ConvRot fix; v0.33.x tested). License: Krea 2 Community License.
+**Krea 2 notes**: text encoder = Qwen3-VL-4B (`qwen3vl_4b_bf16.safetensors`, CLIPLoader type `krea2`), VAE = `qwen_image_vae.safetensors`, CFG 1.0, 8 steps, euler/simple. ComfyUI ≥ 0.27 (INT8 ConvRot fix; v0.33.x tested). License: Krea 2 Community License. **I2I (reference edit, verified 2026-10-25)**: `krea2-local-i2i` adapter — `TextEncodeQwenImageEditPlus` (≤3 ref images) + `FluxKontextMultiReferenceLatentMethod(index_timestep_zero)`, full denoise (compositie komt uit ref-latents), official style-reference LoRA auto @1.0 (zonder: mozaïek-artefacten). ~87s cold / ~12s warm @1024².
 
-**Flux 2 notes**: GGUF UNet verdeeld over beide GPU's via DisTorch2 (`cuda:1,8gb;cuda:0,4gb;cpu,*`), text encoder = Mistral3-small FP8 (`mistral_3_small_flux2_fp8.safetensors`, CLIPLoader type `flux2`, device=cpu), VAE = `flux2-vae.safetensors`. Geen negatieve prompt (guidance i.p.v. CFG). Getest: 1024×1024 ~297s. License: FLUX [dev] Non-Commercial.
+**Flux 2 notes**: GGUF UNet verdeeld over beide GPU's via DisTorch2 (`cuda:0,8gb;cuda:1,4gb;cpu,*`, compute device `cuda:0`), text encoder = Mistral3-small FP8 (`mistral_3_small_flux2_fp8.safetensors`, CLIPLoader type `flux2`, device=cpu), VAE = `flux2-vae.safetensors`. Geen negatieve prompt (guidance i.p.v. CFG). Getest: 1024×1024 ~297s. License: FLUX [dev] Non-Commercial.
 
 ---
 

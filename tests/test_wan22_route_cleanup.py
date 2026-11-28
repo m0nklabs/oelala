@@ -28,6 +28,25 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src", "backend"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+
+def _iter_app_route_paths(routes):
+    """Yield every route path, flattening FastAPI's route wrappers.
+
+    FastAPI >= 0.147 wraps ``include_router`` output in an ``_IncludedRouter``
+    object without a ``.path`` attribute; its registered paths live in the
+    ``effective_route_contexts()`` entries. Older versions expose plain ``Route``
+    objects. This keeps the assertions working on both.
+    """
+    for route in routes:
+        path = getattr(route, "path", None)
+        if path:
+            yield path
+        elif hasattr(route, "effective_route_contexts"):
+            for ctx in route.effective_route_contexts():
+                ctx_path = getattr(ctx, "path", None)
+                if ctx_path:
+                    yield ctx_path
+
 # NOTE: the app imports the generation package as ``src.backend.generation.*``.
 # Importing it as ``generation.*`` would create a second copy of the package
 # with its own module globals (and its own pydantic classes), so the v1 compat
@@ -182,7 +201,7 @@ class TestRetiredWan22Routes:
 
     def test_retired_routes_are_registered_not_removed(self, no_startup_client):
         """A bare 404 would be a worse experience than an explicit 400."""
-        registered = {route.path for route in no_startup_client.app.routes}
+        registered = set(_iter_app_route_paths(no_startup_client.app.routes))
         for path in RETIRED_WAN22_ROUTES:
             assert path in registered, f"{path} disappeared from the v1 surface"
 
@@ -197,7 +216,7 @@ class TestRemovedWanInventoryRoute:
     """
 
     def test_unet_models_route_is_gone(self, no_startup_client):
-        registered = {route.path for route in no_startup_client.app.routes}
+        registered = set(_iter_app_route_paths(no_startup_client.app.routes))
         assert "/unet-models" not in registered
         assert no_startup_client.get("/unet-models").status_code == 404
 

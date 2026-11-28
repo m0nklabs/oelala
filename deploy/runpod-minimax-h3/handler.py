@@ -179,6 +179,24 @@ MINIMAX_H3_MODELS = [
         "description": "DaSiWa Hybrid v2 int8 non-turbo (full step count; model_variant='dasiwa')",
         "startup_required": False,
     },
+    {
+        "filename": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "hf_path": "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "target_dir": "diffusion_models",
+        "size_gb": 20.97,
+        "description": "MiniMax-H3 REF2VA diffusion model (int8+convrot, reference-to-video: ref images/videos/audio)",
+        "startup_required": False,
+    },
+    {
+        "filename": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "hf_path": "loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+        "target_dir": "loras",
+        "size_gb": 1.96,
+        "description": "MiniMax-H3 REF2V turbo distill 4-step (R2V quality_mode='draft')",
+        "startup_required": False,
+    },
 ]
 
 PUBLIC_MODEL_FILENAMES = {model["filename"] for model in MINIMAX_H3_MODELS}
@@ -641,6 +659,46 @@ def save_input_images(images: Dict[str, str]) -> Dict[str, str]:
     return saved
 
 
+def save_input_videos(videos: Dict[str, str]) -> Dict[str, str]:
+    """
+    Save base64-encoded input videos to ComfyUI's input directory.
+    Returns mapping of original name → saved filename.
+    Container sniffed from magic bytes (mp4 / webm / mov), default mp4.
+    """
+    saved = {}
+    input_dir = Path(COMFYUI_PATH) / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
+
+    for name, b64data in videos.items():
+        try:
+            # Strip data URI prefix if present
+            if "," in b64data:
+                b64data = b64data.split(",", 1)[1]
+            # Strip whitespace/newlines and fix padding (avoid "Incorrect padding")
+            b64data = "".join(b64data.split())
+            missing = (-len(b64data)) % 4
+            if missing:
+                b64data = b64data + ("=" * missing)
+
+            video_bytes = base64.b64decode(b64data)
+            ext = ".mp4"
+            if video_bytes[:4] == b"\x1aE\xdf\xa3":
+                ext = ".webm"
+            elif video_bytes[4:8] == b"ftyp":
+                brand = video_bytes[8:12]
+                ext = ".mov" if brand in (b"qt  ", b"heic") else ".mp4"
+
+            safe_name = f"input_{uuid.uuid4().hex[:8]}{ext}"
+            save_path = input_dir / safe_name
+            save_path.write_bytes(video_bytes)
+            saved[name] = safe_name
+            logger.info(f"💾 Saved input video: {safe_name} ({len(video_bytes)} bytes)")
+        except Exception as e:
+            logger.error(f"❌ Failed to save video '{name}': {e}")
+
+    return saved
+
+
 def download_loras(lora_downloads: List[Dict[str, Any]]) -> bool:
     """Download LoRA files from backend URL for cloud jobs.
 
@@ -921,15 +979,22 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
         if not start_comfyui():
             return _fail("Failed to start ComfyUI")
 
-        # 5. Save input images
+        # 5. Save input images and videos
+        videos = job_input.get("videos", {})
+        saved_media: Dict[str, str] = {}
         if images:
-            saved_images = save_input_images(images)
-            # Replace image references in workflow
+            saved_media.update(save_input_images(images))
+        if videos:
+            saved_media.update(save_input_videos(videos))
+        if saved_media:
+            # Replace media references in workflow
             workflow_str = json.dumps(workflow)
-            for orig_name, saved_name in saved_images.items():
+            for orig_name, saved_name in saved_media.items():
                 workflow_str = workflow_str.replace(orig_name, saved_name)
             workflow = json.loads(workflow_str)
-            log_lines.append(f"Saved {len(saved_images)} input image(s)")
+            log_lines.append(
+                f"Saved {len(images)} input image(s), {len(videos)} input video(s)"
+            )
 
         # 6. Download LoRAs
         if lora_downloads:

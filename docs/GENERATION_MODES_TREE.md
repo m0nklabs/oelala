@@ -130,6 +130,42 @@ Windows-PC) with **LTX-2.3** (cloud) as the alternative.
 
 ---
 
+## 🔁 Reference-to-Video (R2V — character swap)
+
+```
+R2V Generation Modes
+│
+└── 📦 minimax_h3 (ref2va weights — separate checkpoint from FL2VA!)
+    │   "MiniMax-H3 REF2VA 22B (reference-to-video + audio)"
+    │   Inputs: 1 source video (frames + its soundtrack) + up to 4 reference images
+    │   Use: character swap ("Subject 1 from the video is replaced by the
+    │   person in Picture 1"), motion/restyle transfers — camera, framing,
+    │   choreography and timing are preserved frame for frame.
+    │
+    ├── ☁️ Cloud (RunPod 80GB+) — minimax-h3-cloud-r2v
+    │   ├── minimax_h3_ref2va_pruned_int8_convrot.safetensors   [20.97GB]
+    │   └── qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+    │
+    ├── 🪟 Local (Windows-PC ComfyUI) — minimax-h3-local-r2v
+    │   ├── minimax_h3_ref2va_pruned_int8_convrot.safetensors
+    │   └── qwen3vl_32b_minimax_h3_int8_convrot.safetensors
+    │
+    └── ✨ Quality modes
+        ├── draft   → ref2v turbo 4-step distill (minimax_h3_ref2v_turbo_4step_v0.1)
+        └── full    → base res_multistep 20 steps (no 8-step ref2v distill exists)
+
+Core nodes: MiniMaxH3ReferenceToVideo (ref_images/ref_videos/ref_video_audios
+autogrow inputs) + LoadVideo/GetVideoComponents. The source video's soundtrack
+conditions the generated audio. Community node workflow reference:
+github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler (latent upscaler for
+cheap 0.2MP drafts — not yet integrated).
+
+ETHICS/LICENCE: R2V character swap = deepfake capability. Same policy as the
+face-swap LoRAs: never put swap-capable assets on the public HF mirror, never
+swap real people without consent; see scripts/lora_public_exclusions.txt.
+
+---
+
 ## 🎥 Text-to-Video (T2V)
 
 ```
@@ -740,11 +776,26 @@ Image-to-Text Modes
 ```
 Image-to-Image Modes
 │
+├── ⚡ KREA 2 TURBO I2I (reference edit — verified 2026-10-25)
+│   │   "Krea 2 Turbo reference-latent edit — full denoise, composition from refs"
+│   │   Adapter: krea2-local-i2i (Operation.TRANSFORM, ≤3 input images)
+│   │   1024×1024 @ 8 steps: ~87s cold / ~12s warm (models resident on 5060 Ti)
+│   │   LLM-VRAM arbitrage via queue_prompt (guardian unload; auto-reload)
+│   │
+│   └── krea2_turbo_int8_convrot.safetensors
+│       ├── Text encode: TextEncodeQwenImageEditPlus (refs → Qwen3-VL + VAE ref latents)
+│       ├── Reference method: FluxKontextMultiReferenceLatentMethod(index_timestep_zero)
+│       ├── Sampler: SamplerCustomAdvanced, CFGGuider 1.0, euler/simple, 8 steps
+│       ├── LoRA: krea2/krea2_style_reference.safetensors @1.0 AUTO-attached
+│       │   (without it: blocky mosaic artifacts; ≤0.45: composition drifts)
+│       └── Prompting: "keep the scene, change X" preserves composition;
+│           "replace/remove everything" allows full scene transplant
+│
 ├── 📦 img2img_sdxl
 │   │   "SDXL Image-to-Image"
-│   │   Status: 🔨 IN DEVELOPMENT
+│   │   Status: ✅ WORKING (local-i2i-transform: denoise + face options)
 │   │
-│   ├── 📂 Workflow: workflows/ImageToImage/
+│   ├── 📂 Workflow: built by adapters/local/i2i_transform.py
 │   └── 🧠 Uses T2I checkpoints with denoise control
 │
 └── 📦 controlnet

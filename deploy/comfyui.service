@@ -8,6 +8,8 @@ Type=simple
 User=flip
 WorkingDirectory=/home/flip/oelala/ComfyUI
 ExecStart=/home/flip/venvs/gpu/bin/python main.py --listen 0.0.0.0 --port 8188 --enable-manager
+# NOTE: do not add --default-device here; main.py rewrites CUDA_VISIBLE_DEVICES
+# from raw indices when it is set, wiping the UUID pin above.
 Restart=always
 RestartSec=10
 StandardOutput=journal
@@ -31,7 +33,12 @@ OOMScoreAdjust=300
 # ── Environment ────────────────────────────────────────────────────
 Environment=PATH=/home/flip/venvs/gpu/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PYTHONUNBUFFERED=1
-Environment=CUDA_VISIBLE_DEVICES=0,1
+Environment=CUDA_VISIBLE_DEVICES=GPU-d7034f73-6baf-8727-cacd-975f53de70ac,GPU-90e13f28-c001-c740-e848-110c3f713f16
+# Pin by UUID, not index: enumeration order flipped between boots without it.
+# cuda:0 = RTX 5060 Ti 16GB (primary compute AND comfy default device),
+# cuda:1 = RTX 3060 12GB (donor). Plain workflows (krea2, sdxl, qwen) and
+# hand-written MCP-agent workflows land on the 5060 Ti automatically;
+# DisTorch2 workflows use their explicit cuda:0/cuda:1 allocation strings.
 # Limit CPU thread pools to 24 (leaves 2 cores free for OS / other services)
 Environment=OMP_NUM_THREADS=24
 Environment=MKL_NUM_THREADS=24

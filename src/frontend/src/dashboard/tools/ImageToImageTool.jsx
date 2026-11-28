@@ -384,7 +384,18 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
           cfg: cfg,
         }
 
-        if (mode === 'transform') {
+        if (mode === 'transform' && engine === 'krea2') {
+          // ── Krea 2 reference edit (local) ──
+          reqPayload.adapter_hint = 'krea2-local-i2i'
+          reqPayload.prompt = prompt || 'enhance this image, keep everything the same'
+          // Distilled 8-step model: fixed sampling, full-denoise reference edit
+          reqPayload.steps = 8
+          reqPayload.cfg = 1.0
+
+          if (DEBUG) console.debug('🖼️ Krea 2 i2i edit:', { steps: 8 })
+          await generate(reqPayload)
+
+        } else if (mode === 'transform') {
           // ── Transform mode ──
           reqPayload.adapter_hint = engine === 'cloud' ? 'cloud-i2i-transform' : 'local-i2i-transform'
           reqPayload.prompt = prompt || 'high quality, detailed'
@@ -534,6 +545,14 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
               <span className="mode-hint">SDXL with Face Preserve</span>
             </button>
             <button
+              onClick={() => setEngine('krea2')}
+              className={`mode-btn ${engine === 'krea2' ? 'active' : ''}`}
+            >
+              <Zap size={14} />
+              Krea 2 Turbo
+              <span className="mode-hint">Local · Reference Edit</span>
+            </button>
+            <button
               onClick={() => setEngine('cloud')}
               className={`mode-btn ${engine === 'cloud' ? 'active' : ''}`}
             >
@@ -545,6 +564,11 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
           {engine === 'cloud' && (
             <div className="text-xs text-blue-400 bg-blue-900/20 p-2 rounded-md border border-blue-800/50">
               ⚡ Cloud engine runs on RunPod I2I worker. It skips face-detailer pipelines for faster generation.
+            </div>
+          )}
+          {engine === 'krea2' && (
+            <div className="text-xs text-purple-400 bg-purple-900/20 p-2 rounded-md border border-purple-800/50">
+              ⚡ Krea 2 reference edit: the source image guides composition. Full-denoise — describe the change you want, not a strength. The official style-reference LoRA is applied automatically.
             </div>
           )}
         </div>
@@ -573,6 +597,7 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
           />
         </div>
 
+        {engine !== 'krea2' && (
         <div className="form-group">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <label className="grok-section-label" style={{ marginBottom: 0 }}>Denoise Strength <InfoTooltip text="How much freedom the AI has to change the original image. Low values (0.1-0.3) make subtle tweaks, high values (0.7-1.0) can completely reimagine the image from your prompt." /></label>
@@ -598,7 +623,9 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
             {denoise >= 0.8 && '💡 Near-complete regeneration from prompt'}
           </div>
         </div>
+        )}
 
+        {engine !== 'krea2' && (
         <div className="form-group">
           <label className="grok-section-label">Model <InfoTooltip text="The checkpoint model determines the base art style and capabilities. SDXL models offer high quality with more control, while Flux models are faster." /></label>
           <select className="form-select" value={checkpoint} onChange={(e) => setCheckpoint(e.target.value)}>
@@ -607,9 +634,11 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
             ))}
           </select>
         </div>
+        )}
       </div>
 
       {/* Quality Preset Card */}
+      {engine !== 'krea2' && (
       <div className="grok-card">
         <div className="grok-card-header">
           <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -632,6 +661,7 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
           ))}
         </div>
       </div>
+      )}
 
       {/* Face Processing Card - Only shown in Local Engine */}
       {engine === 'local' && (

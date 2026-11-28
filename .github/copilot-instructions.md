@@ -176,15 +176,15 @@ The SSD at `/mnt/ssd/` is used **exclusively for large model files** due to disk
 
 ## Python / GPU Virtual Environments
 
-- **Canonical GPU venv**: Use `/home/flip/venvs/gpu` (a symlink) as the single canonical environment for GPU/ML work on this server.
+- **Canonical GPU venv — PRODUCTION-CRITICAL**: `/home/flip/venvs/gpu` (a symlink to `torch-sm120`, ±14 GB) is the single canonical environment for GPU/ML work on this server AND the shared runtime for the `oelala-backend`, `comfyui` and other production services (their systemd `ExecStart` resolves through it). Deleting it takes ALL of them down with a 203/EXEC crash-loop (this actually happened 2026-10-13).
+- **Deletion is FORBIDDEN without explicit operator approval**: never delete, move or "archive" this venv or the `gpu` symlink as part of a cleanup, refactor or deprecation pass — even when it looks unused or stale. `/home/flip/venvs` is `chattr +i` protected (removal requires `sudo chattr -i` first, which is itself the operator-approval checkpoint). A rebuild (pinned `requirements.txt`, ~14 GB of wheels) takes hours — losing it is expensive.
 - **Do not create per-project GPU venvs**: Avoid new heavyweight `.venv` folders for GPU stacks inside projects; prefer the canonical venv.
-- **Archiving old venvs**: When deprecating GPU venvs, move them to `/home/flip/venvs/_archive/YYYY-MM-DD/` and replace the original path with a symlink so scripts keep working.
 
 ## GPU Configuration & DisTorch2
 
-- **Hardware**: RTX 5060 Ti 16GB (cuda:1) + RTX 3060 12GB (cuda:0) = 28GB total VRAM
-- **GPU ordering pinned**: `CUDA_DEVICE_ORDER=PCI_BUS_ID` set system-wide (`/etc/environment`), nvidia-smi and PyTorch indices are identical
-- **DisTorch2 Allocation**: `cuda:0,10gb;cuda:1,15gb;cpu,*` (OPTIMAL - puts 3060 first!)
+- **Hardware**: RTX 5060 Ti 16GB (cuda:0) + RTX 3060 12GB (cuda:1) = 28GB total VRAM
+- **GPU ordering pinned by UUID** in `deploy/comfyui.service` (`CUDA_VISIBLE_DEVICES=GPU-d7034f73-…,GPU-90e13f28-…`): index/PCI pins flipped between boots, UUIDs do not. cuda:0 = 5060 Ti = **comfy default device**; cuda:1 = 3060 (donor).
+- **Flux 2 DisTorch2 Allocation**: `cuda:0,8gb;cuda:1,4gb;cpu,*` (compute device `cuda:0`)
 - **Model Inventory**: See `docs/COMFYUI_INVENTORY.md` for complete list of available models and VRAM limits
 - **DisTorch2 Guide**: See `docs/DISTORCH2_MULTI_GPU_SETTINGS.md` for comprehensive configuration
 - **DisTorch2 Nodes** for multi-GPU video generation:
@@ -350,20 +350,20 @@ The server uses **DisTorch2** for multi-GPU model distribution across both GPUs:
 
 | Index | GPU | VRAM | Role |
 |-------|-----|------|------|
-| cuda:0 | RTX 3060 | 12GB | Secondary (donor) |
-| cuda:1 | RTX 5060 Ti | 16GB | Primary (compute) |
+| cuda:0 | RTX 5060 Ti | 16GB | Primary (compute, comfy default device) |
+| cuda:1 | RTX 3060 | 12GB | Secondary (donor) |
 | Total | - | **28GB** | |
 
 ### DisTorch2 Allocation String
 ```
-cuda:0,10gb;cuda:1,15gb;cpu,*
+cuda:0,8gb;cuda:1,4gb;cpu,*
 ```
-- cuda:0 = 3060 (FIRST - receives 97% of model weights)
-- cuda:1 = 5060 Ti (compute device, 15GB free for activations)
-- cpu,* = safety fallback (rarely needed)
+- cuda:0 = 5060 Ti (compute device, 8GB weights + activations)
+- cuda:1 = 3060 (4GB of weights)
+- cpu,* = remainder streamed on demand
 - Used in UnetLoaderGGUFAdvancedDisTorch2MultiGPU, VAELoaderDisTorch2MultiGPU, CLIPLoaderDisTorch2MultiGPU
 
-**⚠️ ORDER MATTERS!** First device in string gets model first. Put 3060 first!
+**⚠️ ORDER MATTERS!** First device in string gets model first. 5060 Ti (cuda:0) first — it is also the comfy default device, so plain workflows land there automatically.
 
 ### Video Generation Limits (retired family — historical record)
 
@@ -393,7 +393,7 @@ cuda:0,10gb;cuda:1,15gb;cpu,*
 
 ### When modifying video workflows:
 1. Always use DisTorch2 loader nodes for local multi-GPU workflows
-2. Use allocation: `cuda:0,10gb;cuda:1,15gb;cpu,*` (3060 FIRST!)
+2. Use allocation: `cuda:0,8gb;cuda:1,4gb;cpu,*` (5060 Ti = cuda:0 = compute device)
 3. Include `expert_mode_allocations` on ALL loader nodes
 4. Test with target resolution before production
 5. Check ComfyUI logs for distribution: `[MultiGPU DisTorch V2]`

@@ -345,7 +345,18 @@ class RunPodClient:
         debug_log(f"Submitting workflow to {url}")
 
         resp = await self.http.post(url, json=payload)
-        resp.raise_for_status()
+        if resp.is_error:
+            # RunPod answers rejections with a JSON body (e.g. a paused
+            # endpoint: 409 "Endpoint is paused (max_workers=0)..."). Surface
+            # that detail instead of a bare status line.
+            try:
+                detail = resp.json().get("detail", "")
+            except Exception:  # noqa: BLE001 - body may be empty or non-JSON
+                detail = (resp.text or "").strip()[:300]
+            raise RuntimeError(
+                f"RunPod endpoint {ep_id} rejected the submission "
+                f"(HTTP {resp.status_code}): {detail or resp.reason_phrase}"
+            )
         data = resp.json()
 
         job = RunPodJob(

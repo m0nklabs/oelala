@@ -15,7 +15,7 @@ source of truth.
 
 - **Backend** — Python 3 + FastAPI in `src/backend/` (entry `app.py`, port 7998). Orchestration in
   `comfyui_client.py`, `runpod_client.py`, `job_queue.py`. Deps pinned in `requirements.txt`
-  (torch 2.12, transformers 5.8).
+  (torch 2.14.0+cu130, transformers 5.17). The backend also needs fastapi/uvicorn/web deps — see docs/HANDOFF.md 2026-10-19.
 - **Frontend** — React 18 + Vite 7, **JSX only** (67 `.jsx`, 0 `.tsx`) in `src/frontend/src/`
   (port 5174). Supabase, Sentry, Recharts. Always use `apiFetch()` from `utils/api.ts`, never raw `fetch()`.
 - **Execution / compute** — modular *compute backends*, each a configurable source that can run
@@ -25,8 +25,9 @@ source of truth.
   extensible enum: `comfyui` (any hosted/desktop ComfyUI reachable by `base_url`) and `runpod`
   (serverless container submitted via the RunPod client):
   - **ai-kvm2 local ComfyUI** — `localhost:8188` (default client, workflows in `workflows/`,
-    models in `ComfyUI/models/`), DisTorch2 multi-GPU alloc `cuda:0,10gb;cuda:1,15gb;cpu,*` with
-    **RTX 3060 first**. Managed by systemd `comfyui`; **`always_on`** (monifuse must not idle-stop it).
+    models in `ComfyUI/models/`), DisTorch2 multi-GPU alloc `cuda:0,8gb;cuda:1,4gb;cpu,*` with
+    **RTX 5060 Ti first** (cuda:0 = 5060 Ti 16GB = comfy default device; cuda:1 = 3060; pinned
+    by UUID in `deploy/comfyui.service`). Managed by systemd `comfyui`; **`always_on`** (monifuse must not idle-stop it).
   - **Second ComfyUI server** (e.g. a Windows-PC) — hosts local MiniMax-H3; resolved purely through
     the inventory like any other `comfyui` backend (no bespoke `get_windows_comfyui_client`).
   - **RunPod cloud** — headless = a container with an ephemeral ComfyUI server (LTX-2.3,
@@ -59,7 +60,11 @@ source of truth.
    generation runs. LoRA metadata lives in `docs/lora_registry.yaml`.
 10. **Tests**: run relevant lint/tests before claiming fixed; add/extend tests for changed behavior.
     GPU-affecting work adds tests under `tests/gpu/`.
-11. **GPU venv**: use canonical `/home/flip/venvs/gpu` (symlink); don't create heavy project `.venv`s.
+11. **GPU venv — PRODUCTION-CRITICAL**: `/home/flip/venvs/gpu` (symlink to `torch-sm120`, ±7.4 GB)
+    is a shared runtime: `oelala-backend`, `oelala-frontend` (uvicorn deps) and `comfyui` all
+    ExecStart from it. Deleting it takes ALL three services down (203/EXEC crash-loop).
+    NEVER delete, move or recreate it outside an explicit operator-approved rebuild task;
+    `/home/flip/venvs` is `chattr +i` protected. Don't create heavy project `.venv`s.
 12. **Scope**: smallest correct change; follow existing patterns; don't reformat unrelated files.
 13. **Loop device / debug code**: add debug logging with emoji prefixes (🐛🔍⚠️❌✅) and timestamps
     on every log line.

@@ -4,17 +4,18 @@ import { apiFetch } from '../../api'
 import {
   Users, Search, Coins, Shield, Crown,
   ChevronDown, ChevronUp,
-  TrendingUp, Server, Activity, Flag, Cpu
+  TrendingUp, Server, Activity, Flag, Cpu, ScrollText
 } from 'lucide-react'
 import AdminSystemTab from './AdminSystemTab'
 import AdminAnalyticsTab from './AdminAnalyticsTab'
 import AdminModerationTab from './AdminModerationTab'
 import AdminStorageNodesTab from './AdminStorageNodesTab'
 import AdminComputeTab from './AdminComputeTab'
+import AdminPromptsTab from './AdminPromptsTab'
 
 export default function AdminPanel() {
   const { session, isAdmin } = useAuth()
-  const [activeMainTab, setActiveMainTab] = useState('users')  // 'users', 'system', 'analytics', or 'moderation'
+  const [activeMainTab, setActiveMainTab] = useState('users')  // 'users', 'system', 'analytics', 'moderation', 'storage', 'compute', or 'prompts'
   const [loading, setLoading] = useState(true)
   const [users, setUsers] = useState([])
   const [stats, setStats] = useState(null)
@@ -392,6 +393,26 @@ export default function AdminPanel() {
           <Cpu size={18} />
           Compute
         </button>
+        <button
+          onClick={() => setActiveMainTab('prompts')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            padding: '0.75rem 1.25rem',
+            background: activeMainTab === 'prompts' ? 'var(--accent-color)' : 'transparent',
+            border: 'none',
+            borderRadius: '8px 8px 0 0',
+            color: activeMainTab === 'prompts' ? 'white' : 'var(--text-secondary)',
+            cursor: 'pointer',
+            fontWeight: activeMainTab === 'prompts' ? 600 : 400,
+            fontSize: '1rem',
+            transition: 'all 0.2s',
+          }}
+        >
+          <ScrollText size={18} />
+          Prompts
+        </button>
       </div>
 
       {/* Render tab content */}
@@ -403,6 +424,8 @@ export default function AdminPanel() {
         <AdminModerationTab />
       ) : activeMainTab === 'compute' ? (
         <AdminComputeTab />
+      ) : activeMainTab === 'prompts' ? (
+        <AdminPromptsTab />
       ) : activeMainTab === 'storage' ? (
         <AdminStorageNodesTab />
       ) : (

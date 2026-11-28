@@ -113,6 +113,7 @@ export default function useLLMEnhance() {
    * @param {string|null} params.refine_instruction - Refine instruction (optional)
    * @param {string|null} params.target_model - Target generation model (e.g. 'minimax_h3' → H3 skill)
    * @param {boolean} params.target_i2v - H3 skill: prompt anchors an input image (I2VA)
+   * @param {string|null} params.prompt_key - Key of a custom system prompt (admin prompt overrides)
    * @returns {Promise<Object|null>} Enhanced prompt result or null on failure
    */
   const enhance = useCallback(async (params) => {
@@ -143,6 +144,7 @@ export default function useLLMEnhance() {
           nsfw_intensity: params.nsfw_intensity ?? null,
           target_model: params.target_model ?? null,
           target_i2v: params.target_i2v ?? false,
+          prompt_key: params.prompt_key ?? null,
         }),
         signal: controller.signal,
       })

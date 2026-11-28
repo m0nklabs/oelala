@@ -10,7 +10,10 @@ How to add, test, and document AI generation on oelala.
 - Backend orchestration: `src/backend/comfyui_client.py`, `runpod_client.py`, `job_queue.py`.
 
 ## Multi-GPU (DisTorch2)
-- Allocation string: `cuda:0,10gb;cuda:1,15gb;cpu,*` with **RTX 3060 first** (cuda:0).
+- Device mapping (pinned by UUID in `deploy/comfyui.service`, 2026-10-22):
+  `cuda:0` = RTX 5060 Ti 16GB (**primary compute + comfy default device**),
+  `cuda:1` = RTX 3060 12GB (donor). Plain workflows land on the 5060 Ti.
+- Flux 2 allocation: `cuda:0,8gb;cuda:1,4gb;cpu,*` (compute device `cuda:0`).
 - Use DisTorch2 loader nodes for local multi-GPU workflows:
   `UnetLoaderGGUFAdvancedDisTorch2MultiGPU`, `VAELoaderDisTorch2MultiGPU`, `CLIPLoaderDisTorch2MultiGPU`.
 - Include `expert_mode_allocations` on ALL loader nodes. Check `[MultiGPU DisTorch V2]` in ComfyUI logs.

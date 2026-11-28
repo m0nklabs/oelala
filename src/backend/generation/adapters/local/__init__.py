@@ -7,6 +7,7 @@ from .t2i_flux2 import Flux2LocalT2IAdapter
 from .minimax_h3_t2v import MiniMaxH3LocalT2VAdapter
 from .minimax_h3_i2v import MiniMaxH3LocalI2VAdapter
 from .i2i_transform import I2ITransformAdapter
+from .i2i_krea2 import Krea2LocalI2IAdapter
 from .upscale_image import ImageUpscaleAdapter
 from .upscale_video import VideoUpscaleAdapter
 from .interpolate import InterpolateAdapter
@@ -27,6 +28,7 @@ __all__ = [
     "MiniMaxH3LocalT2VAdapter",
     "MiniMaxH3LocalI2VAdapter",
     "I2ITransformAdapter",
+    "Krea2LocalI2IAdapter",
     "ImageUpscaleAdapter",
     "VideoUpscaleAdapter",
     "InterpolateAdapter",

@@ -153,13 +153,14 @@ Oelala also has non-generation AI flows layered into the backend:
 
 | GPU | VRAM | CUDA | Role |
 |-----|------|------|------|
-| RTX 3060 | 12GB | cuda:0 | donor / weight-heavy device |
-| RTX 5060 Ti | 16GB | cuda:1 | primary compute device |
+| RTX 5060 Ti | 16GB | cuda:0 | primary compute device (comfy default device) |
+| RTX 3060 | 12GB | cuda:1 | donor / weight-heavy device |
 
-Preferred DisTorch2 allocation:
+Pinned by GPU UUID in `deploy/comfyui.service` (enumeration order flipped
+between boots on index-based pins). Flux 2 DisTorch2 allocation:
 
 ```text
-cuda:0,10gb;cuda:1,15gb;cpu,*
+cuda:0,8gb;cuda:1,4gb;cpu,*
 ```
 
 ## Storage Layer

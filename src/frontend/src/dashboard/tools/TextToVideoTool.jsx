@@ -1419,7 +1419,7 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
                   <InfoTooltip text="Community-finetunes staan als mirror op HuggingFace en worden door de cloud-worker on-demand geladen. Turbo-varianten hebben de distillatie ingebakken (4/8 stappen); non-turbo varianten hebben volle stappen nodig." />
                 </label>
                 {modelType === 'minimax_h3' ? (
-                  <div className="grok-toggle-group">
+                  <div className="grok-toggle-group vertical">
                     {H3_VARIANTS.map((v) => (
                       <button
                         key={v.value}

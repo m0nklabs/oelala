@@ -6,7 +6,7 @@
 # Source URLs included so descriptions can be re-checked when publishers
 # release new versions or update usage instructions.
 #
-# Last updated: 2026-09-30
+# Last updated: 2026-10-25
 
 # ─── LTX 2.3 LoRAs ───────────────────────────────────────────────────────────
 
@@ -188,6 +188,57 @@
     bottom-up — all facing camera. Same creator has separate Wan 2.2 I2V
     version.
   last_checked: "2026-04-13"
+
+- filename: "ltx/LTX2.3_reasoning_I2V_V3.safetensors"
+  display_name: "VBVR Video Reasoning v3 (LTX 2.3)"
+  base_model: "ltx"
+  creator: "MisticRain69"
+  version: "v3.0 I2V motion"
+  source_url: "https://civitai.com/models/2497207?modelVersionId=2848299"
+  civitai_model_id: 2497207
+  trigger_words: []
+  trigger_mode: "natural_language"
+  recommended_strength: 1.0
+  strength_range: [0.7, 1.2]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2v"]
+  usage_notes: >
+    Prompt-adherence LoRA (no trigger words). Trained on VBVR "Very Big Video
+    Reasoning" procedurally generated task videos (arXiv:2602.20159) — a
+    literal-execution / minimal-drift nudge, not a style or motion LoRA.
+    Attention-only, rank 32, attention targets incl. audio + audio/video
+    cross-attention. Stacks with motion and concept LoRAs. Use precise,
+    step-by-step prompts (starting state, action, end state); the model
+    follows them more literally than base LTX. Strength 1.5-2.0 raises
+    adherence but produces a choppy "16fps" look. Independent A/B reports
+    (r/StableDiffusion) call the effect subtle but positive. Trained on the
+    Apache-2.0 VBVR-Dataset (unlike the H3 Pro version, which used the
+    CC BY-NC VBVR-Pro data).
+  last_checked: "2026-10-04"
+
+- filename: "ltx/LTX2.3_reasoning_Sulphur-2_I2V_V4.safetensors"
+  display_name: "VBVR Video Reasoning v4 (LTX 2.3 / Sulphur 2)"
+  base_model: "ltx"
+  creator: "MisticRain69"
+  version: "v4.0 motion I2V Sulphur 2"
+  source_url: "https://civitai.com/models/2497207?modelVersionId=3025398"
+  civitai_model_id: 2497207
+  trigger_words: []
+  trigger_mode: "natural_language"
+  recommended_strength: 1.0
+  strength_range: [0.7, 1.2]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2v"]
+  usage_notes: >
+    Same VBVR reasoning lineage as v3, but trained on the Sulphur 2 finetune
+    base (7000 videos, rank raised to 128, attention-only: to_q/to_k/to_v/
+    to_out over 96 blocks). Intended to be run on Sulphur 2 base weights; on
+    plain LTX 2.3 expect a weaker match — prefer v3 for the stock base. The
+    creator pairs it with the Sulphur 2 distilled 1.1 LoRA at strength 0.5 in
+    Wan2GP, which allows up to 50 steps (he uses 10-12).
+  last_checked: "2026-10-04"
 
 # ─── Wan 2.2 LoRAs (dual noise) ──────────────────────────────────────────────
 # Wan 2.2 LoRAs — parked legacy: model retired from Oelala, entries kept for a
@@ -1409,6 +1460,170 @@
   usage_notes: "Vagina anatomy LoRA for MiniMax-H3 FL2VA, single-stage, 20 epochs."
   last_checked: "2026-08-23"
 
+- filename: "minimax-h3/H3_VBVR_Pro_attn_only.safetensors"
+  display_name: "VBVR Video Reasoning Pro (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "MisticRain69"
+  version: "H3 VBVR Pro"
+  source_url: "https://civitai.com/models/2497207?modelVersionId=3306139"
+  civitai_model_id: 2497207
+  trigger_words: []
+  trigger_mode: "natural_language"
+  recommended_strength: 1.0
+  strength_range: [0.5, 1.0]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2v"]
+  usage_notes: >
+    Prompt-adherence LoRA (no trigger words), rank 16, attention-only
+    (qkv_proj + out_proj over the 50 blocks and the 2 token_refiner blocks;
+    no MLP tensors by design). Trained with ai-toolkit on 1000 videos from the
+    VBVR-Pro SFT dataset (step 1001, epoch 1). Creator credits it with a bump
+    in prompt following; nothing independent has tested the H3 version — all
+    public A/B reports are on the LTX builds. Trained for I2V only (the
+    creator states T2V is untested, although the model title claims it).
+    Drop to 0.5 when stacking with a concept LoRA such as H3 Eros Max
+    (tenstrip gives the same stacking guidance, 0.2-0.6).
+    LICENCE CAUTION: MiniMax-H3's Community License excludes the EU, UK, KR
+    and US from its Applicable Territory, and the VBVR-Pro SFT data is
+    CC BY-NC 4.0 (non-commercial). The creator's "sell what you generate"
+    terms cannot grant more than he holds. Do not ship this in a commercial
+    EU product; prefer the LTX 2.3 reasoning LoRAs above for that.
+  last_checked: "2026-10-04"
+
+- filename: "minimax-h3/HMNSFW-AIO-V2.5.safetensors"
+  display_name: "HMNSFW AIO Sex (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "HearmemanAI"
+  version: "V2.5"
+  source_url: "https://civitai.com/models/2834417?modelVersionId=3268303"
+  civitai_model_id: 2834417
+  trigger_words: []
+  trigger_mode: "natural_language"
+  recommended_strength: 0.7
+  strength_range: [0.5, 0.9]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2v", "t2v"]
+  usage_notes: >
+    All-in-one explicit-act LoRA (penetration, handjobs, blowjobs, fingering,
+    dildo riding, cumshots), trained on ~1000 videos over 40+ hours with
+    ai-toolkit (step 10260, epoch 12). Rank 16 and MLP-only: every tensor is
+    mlp.fcN, so it does not touch attention and does not compete with the
+    VBVR reasoning LoRA above — the two stack cleanly on separate weights.
+    Creator's recommended strength is 0.5-0.9, with sampler Euler, scheduler
+    Simple, 12 steps, shift 6 and the H3 turbo LoRA at 0.5. I2V is the strong
+    path; T2V works with occasional bad seeds. Prompts carry the result:
+    reuse the examples from the embedded workflow as anchors.
+    Licence: generated images may be used commercially, but the model itself
+    may not be sold or merged for sale (Civitai allows Image/Rent only).
+  last_checked: "2026-10-04"
+
+- filename: "minimax-h3/Minimax_H3_Unlocked_V2.1.safetensors"
+  display_name: "H3 NSFW Unlocked (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "The_Midnight_Lab"
+  version: "V2.1"
+  source_url: "https://civitai.com/models/2925727?modelVersionId=3413468"
+  civitai_model_id: 2925727
+  trigger_words: []
+  trigger_mode: "none"
+  recommended_strength: 1.0
+  strength_range: [0.6, 1.0]
+  noise_type: "single"
+  paired_with: null
+  modes: ["t2v", "i2v"]
+  usage_notes: >
+    Guardrail-unlock LoRA: removes generation guardrails for fully explicit
+    output with anatomical coherence (breast physics, skin contact) and
+    stable character identity across frames. V2.1 majorly improves T2V —
+    explicit genital and anal details render directly from text prompts
+    without breaking composition. No trigger word. Dual-mode (T2V + I2V).
+    Creator gives no strength guidance; H3 LoRAs in general degrade above
+    ~0.8, so treat 1.0 as the ceiling.
+  last_checked: "2026-10-25"
+
+- filename: "minimax-h3/h3_ref2va_furrycumshot_v1-5_5900.safetensors"
+  display_name: "Furry Cumshot & Cum Physics (MiniMax-H3 ref2va)"
+  base_model: "minimax_h3"
+  creator: "Opossum_"
+  version: "v1.5 (ref2va) - step 5900"
+  source_url: "https://civitai.com/models/2854342?modelVersionId=3242952"
+  civitai_model_id: 2854342
+  trigger_words: []
+  trigger_mode: "natural_language"
+  recommended_strength: 0.7
+  strength_range: [0.5, 0.85]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2v"]
+  usage_notes: >
+    Improves cum rendering on H3: texture, physics and volume (base H3
+    produces a white milk-like fluid even with careful prompting). Trained
+    for H3's ref2va (reference) variant — use via the reference/I2V path.
+    No trigger word: prompt "cum" naturally and specify amount, colour,
+    thickness and volume, because H3 defaults to a large amount. Creator
+    recommends 0.7-0.8 (v1.5 dataset expansion, +2900 steps); above ~0.7
+    motion artifacts may appear (CFG-distilled base). Uses active base
+    preservation and guidance distillation to limit degradation.
+  last_checked: "2026-10-25"
+
+- filename: "minimax-h3/H3_DR34ML4Y_P1.safetensors"
+  display_name: "DR34ML4Y All-In-One NSFW H3 P1 (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "c0ur4ge (DR34MSC4PE)"
+  version: "H3 Preview 1"
+  source_url: "https://civitai.com/models/1811313?modelVersionId=3405852"
+  civitai_model_id: 1811313
+  trigger_words: ["m15510n4ry", "bl0wj0b", "d0ubl3_bj", "d0gg1e", "c0wg1rl"]
+  trigger_mode: "required"
+  trigger_examples:
+    - "m15510n4ry, a woman on her back with legs spread"
+    - "bl0wj0b, a woman performing oral on a man"
+    - "d0gg1e, a woman bent over from behind"
+    - "c0wg1rl, a woman in the reverse cowgirl position"
+    - "d0ubl3_bj, two women performing a double blowjob"
+  recommended_strength: 1.0
+  strength_range: [0.8, 1.2]
+  noise_type: "single"
+  paired_with: null
+  modes: ["t2v", "i2v"]
+  usage_notes: >
+    H3 port of the All-In-One multi-concept LoRA (missionary, blowjob,
+    double blowjob, doggy, cowgirl via trigger words) — EARLY PREVIEW (P1),
+    expect T2V challenges. Prompt in H3 style, NOT with the WAN/LTX example
+    prompts from the same model page. Missionary and cowgirl can mix up
+    unless the prompt states the woman is on her back. Trained mostly on
+    explicit action, so silence in the audio may need explicit prompting.
+    Turbo LoRAs move the latent space away from NSFW concepts — results
+    (especially audio) get worse the more turbo is combined.
+  last_checked: "2026-10-25"
+
+- filename: "minimax-h3/epic_cumshots-MiniMaxH3-ALPHA-CUMSH0T.safetensors"
+  display_name: "Epic Cumshots H3 ALPHA (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "EpicStuffs"
+  version: "H3 ALPHA"
+  source_url: "https://civitai.com/models/2621242?modelVersionId=3202064"
+  civitai_model_id: 2621242
+  trigger_words: ["CUMSH0T"]
+  trigger_mode: "required"
+  recommended_strength: 1.0
+  strength_range: [0.8, 1.2]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2v"]
+  usage_notes: >
+    Highly experimental early cumshot LoRA ("for science"). Trained I2V and
+    confirmed working with the R2V reference model; T2V untested by the
+    creator (expect broken anatomy). Start the positive prompt with the
+    trigger word "CUMSH0T" followed by the scene description. Use strength
+    1.0 — below 1.0 it rolls back to H3's default weak "paint bucket"
+    cumshot. Known issues: very runny semen, bubbly liquid/stroke audio and
+    a general quality drop. Not standalone: meant to stack with other
+    LoRAs or checkpoints (e.g. an Eros-style checkpoint on the LTX side).
+  last_checked: "2026-10-25"
+
 # ─── Krea 2 LoRAs ────────────────────────────────────────────────────────────
 
 - filename: "krea2/snofs_krea_v1_4.safetensors"
@@ -1453,3 +1668,26 @@
     creator. Trained on the full Krea 2 base; our runtime uses the Krea 2
     Turbo INT8 distill, so treat the upper strength range as experimental.
   last_checked: "2026-09-24"
+
+- filename: "krea2/krea2_style_reference.safetensors"
+  display_name: "Krea 2 Style Reference (official)"
+  base_model: "krea2"
+  creator: "ostris"
+  version: "v1"
+  source_url: "https://huggingface.co/ostris/krea2_turbo_style_reference"
+  civitai_model_id: null
+  trigger_words: []
+  trigger_mode: "none"
+  recommended_strength: 1.0
+  strength_range: [0.8, 1.2]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2i"]
+  usage_notes: >
+    Official style/reference LoRA from the Comfy-Org Krea 2 pack (mirror of
+    ostris' krea2_turbo_style_reference, trained against the Turbo distill).
+    The krea2-local-i2i adapter auto-attaches it at strength 1.0: without it
+    the reference-latent edit path produces blocky mosaic-style patches
+    (verified 2026-10-25). Lower strengths (~0.45) dilute composition
+    adherence instead of cleaning output — keep it at 1.0.
+  last_checked: "2026-10-25"

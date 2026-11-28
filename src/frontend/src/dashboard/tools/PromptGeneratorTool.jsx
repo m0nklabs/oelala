@@ -52,7 +52,7 @@ const PROMPTGEN_DEFAULTS = {
 
 export default function PromptGeneratorTool({ onSendToTool }) {
   const { nsfwEnabled } = useNSFW()
-  const { user, requestLogin } = useAuth()
+  const { user, requestLogin, isAdmin } = useAuth()
   const { initial, save: saveSettings, resetDefaults } = useToolSettings('prompt_generator', PROMPTGEN_DEFAULTS)
   const [input, setInput] = useState(initial.input)
   const [style, setStyle] = useState(initial.style)
@@ -71,6 +71,39 @@ export default function PromptGeneratorTool({ onSendToTool }) {
   const [compareResults, setCompareResults] = useState(null)
 
   const targetIsH3 = targetModel === MINIMAX_H3_TARGET
+
+  // Admin-only: custom system prompts from /api/admin/prompts, selectable as an
+  // alternative H3 skill prompt. '' means the built-in H3 prompt (send nothing).
+  const [adminPrompts, setAdminPrompts] = useState([]) // [{ key, name, description }]
+  const [systemPromptKey, setSystemPromptKey] = useState('')
+
+  useEffect(() => {
+    // Fetch only for admins with an H3 target selected. On 403 or any fetch
+    // failure the list stays empty and the selector is silently hidden.
+    if (!isAdmin || !targetIsH3) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const resp = await apiFetch('/api/admin/prompts')
+        if (!resp.ok || cancelled) return
+        const data = await resp.json()
+        const entries = Object.entries(data.prompts || {})
+          .map(([key, p]) => ({ key, name: p?.name || key, description: p?.description || '' }))
+          .sort((a, b) => a.key.localeCompare(b.key))
+        if (!cancelled) setAdminPrompts(entries)
+      } catch {
+        // Silent: the selector stays hidden on any error.
+      }
+    })()
+    return () => { cancelled = true }
+  }, [isAdmin, targetIsH3])
+
+  // Drop a stale selection when the fetched list no longer contains it.
+  useEffect(() => {
+    if (systemPromptKey && adminPrompts.length > 0 && !adminPrompts.some(p => p.key === systemPromptKey)) {
+      setSystemPromptKey('')
+    }
+  }, [adminPrompts, systemPromptKey])
 
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -137,6 +170,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
       ...(nsfwMode && { nsfw_intensity: nsfwIntensity }),
       ...(targetIsH3 && { target_model: MINIMAX_H3_TARGET, target_i2v: h3I2v }),
       ...(targetIsH3 && sceneMode !== 'off' && { scene_mode: sceneMode, randomize: sceneMode === 'random' }),
+      ...(targetIsH3 && systemPromptKey && { prompt_key: systemPromptKey }),
       ...(temperature !== 1.2 && { temperature }),
     })
 
@@ -172,6 +206,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
           target_i2v: targetIsH3 ? h3I2v : false,
           ...(nsfwMode && { nsfw_intensity: nsfwIntensity }),
           ...(targetIsH3 && sceneMode !== 'off' && { scene_mode: sceneMode }),
+          ...(targetIsH3 && systemPromptKey && { prompt_key: systemPromptKey }),
           ...(temperature !== 1.2 && { temperature }),
         }),
       })
@@ -385,6 +420,22 @@ export default function PromptGeneratorTool({ onSendToTool }) {
                 <option value="creative">🧠 model picks — guided by my idea</option>
               </select>
             </label>
+            {isAdmin && adminPrompts.length > 0 && (
+              <label className="checkbox-label" style={{ marginTop: '8px' }}>
+                System prompt
+                <select
+                  value={systemPromptKey}
+                  onChange={(e) => setSystemPromptKey(e.target.value)}
+                  className="form-select"
+                  style={{ marginLeft: '8px', display: 'inline-block', width: 'auto' }}
+                >
+                  <option value="">Built-in H3 prompt (default)</option>
+                  {adminPrompts.map((p) => (
+                    <option key={p.key} value={p.key}>{p.name} ({p.key})</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <p style={{ margin: '6px 0 0', fontSize: '11px', color: 'var(--text-muted, #666)' }}>
               Official H3-Context-IR format: one prompt drives video and its synchronized
               soundtrack (shots, camera moves, soundscape, music). No negative prompt — H3 ignores them.

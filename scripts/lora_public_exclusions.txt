@@ -27,3 +27,26 @@ igbaddie-PN.safetensors
 
 # Trained on an identified adult performer (JAV catalogue code in the name).
 *JAV_*
+
+# Licence-held-back: the VBVR reasoning LoRAs are trained on CC BY-NC 4.0
+# dataset material (Video-Reason/VBVR-Pro-SFT-Video) and sit on a base whose
+# Community License excludes the EU/UK/KR/US from its Applicable Territory
+# (MiniMax H3). The creator's "sell what you generate" terms cannot convey more
+# than he holds, so these stay private. The LTX 2.3 lineage is the license-safe
+# choice for anything commercial. Full position: docs/lora_registry.yaml.
+*H3_VBVR*
+*H3_VBVR_Pro*
+*H3_VBVR_pro*
+*h3_vbvr*
+*VBVR_H3*
+*vBVR_H3*
+*H3_VBVR_*
+*H3-vbvr*
+*H3_VBVR_attn*
+*H3_VBVR_Pro_attn_only*
+*attn_only*
+*_h3_vbvr*
+*minimax-h3-vbvr*
+*H3_VBVR_PRO*
+*H3-VBVR*
+*PRO*

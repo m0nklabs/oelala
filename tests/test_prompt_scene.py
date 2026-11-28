@@ -137,7 +137,11 @@ def test_extraction_parses_a_page(extractor, tmp_path):
 
 def test_h3_skill_carries_the_guards():
     """Regression: the H3 system prompt must keep the sound/anatomy guards."""
-    source = (PROJECT_ROOT / "src" / "backend" / "app.py").read_text(encoding="utf-8")
+    # The H3 prompt lives in the prompt library since the system-prompt
+    # migration (changelog 194), no longer as an app.py constant.
+    source = (PROJECT_ROOT / "src" / "backend" / "prompt_library.py").read_text(
+        encoding="utf-8"
+    )
     assert "SOUND AND BODY GUARDS" in source
     for phrase in (
         "never let wet sound read as chewing",

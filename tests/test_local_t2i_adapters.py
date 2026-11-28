@@ -29,6 +29,7 @@ from generation.adapters.local.t2i_sdxl import SDXLLocalT2IAdapter
 from generation.adapters.local.t2i_flux import FluxLocalT2IAdapter
 from generation.adapters.local.t2i_krea2 import Krea2LocalT2IAdapter
 from generation.adapters.local.t2i_flux2 import Flux2LocalT2IAdapter
+from generation.adapters.local.i2i_krea2 import Krea2LocalI2IAdapter
 
 
 # ── SDXL ────────────────────────────────────────────────────────────
@@ -288,6 +289,167 @@ class TestKrea2LocalT2I:
         assert result.adapter_name == "krea2-local-t2i"
 
 
+# ── Krea 2 I2I (reference-latent edit mode) ────────────────────────
+
+
+class TestKrea2LocalI2I:
+    def test_metadata(self):
+        a = Krea2LocalI2IAdapter()
+        assert a.name == "krea2-local-i2i"
+        assert a.model_family == "krea2"
+        assert Operation.TRANSFORM in a.supported_ops
+        assert Operation.GENERATE not in a.supported_ops
+        assert MediaType.IMAGE in a.input_types
+        assert a.output_type == MediaType.IMAGE
+        assert a.compute == ComputeTarget.LOCAL
+        assert a.lora_format == LoraFormat.SINGLE_STAGE
+
+    def test_constraints(self):
+        c = Krea2LocalI2IAdapter().constraints()
+        assert c.default_steps == 8
+        assert c.default_cfg == 1.0
+        assert c.supports_negative_prompt is False
+        assert c.max_loras == 1
+        assert c.max_input_images == 3
+
+    def test_build_workflow_single_ref(self):
+        a = Krea2LocalI2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.TRANSFORM,
+            target_type=MediaType.IMAGE,
+            prompt="make it winter",
+            input_images=["source.png"],
+        )
+        wf = a.build_workflow(req)
+        # Official edit-model structure: QwenImageEditPlus encode + ref method
+        assert wf["5"]["class_type"] == "TextEncodeQwenImageEditPlus"
+        assert wf["5"]["inputs"]["image1"] == ["6", 0]
+        assert wf["6"]["class_type"] == "LoadImage"
+        assert wf["6"]["inputs"]["image"] == "source.png"
+        assert wf["10"]["class_type"] == "FluxKontextMultiReferenceLatentMethod"
+        assert wf["10"]["inputs"]["reference_latents_method"] == "index_timestep_zero"
+        # Distilled sampling: CFG guider at 1.0, euler/simple, 8 steps
+        assert wf["16"]["class_type"] == "CFGGuider"
+        assert wf["16"]["inputs"]["cfg"] == 1.0
+        assert wf["14"]["inputs"]["steps"] == 8
+        assert wf["14"]["inputs"]["scheduler"] == "simple"
+        assert wf["13"]["inputs"]["sampler_name"] == "euler"
+        # Full denoise; composition comes from the reference latents
+        assert wf["14"]["inputs"]["denoise"] == 1.0
+        # VAE shared between reference encode and decode
+        assert wf["5"]["inputs"]["vae"] == ["4", 0]
+        assert wf["18"]["inputs"]["vae"] == ["4", 0]
+        # Default style LoRA present → UNet routes through it into ModelSamplingFlux
+        assert wf["2"]["inputs"]["model"] == ["9", 0]
+        assert wf["16"]["inputs"]["model"] == ["2", 0]
+
+    def test_build_workflow_three_refs(self):
+        a = Krea2LocalI2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.TRANSFORM,
+            target_type=MediaType.IMAGE,
+            prompt="blend",
+            input_images=["a.png", "b.png", "c.png"],
+        )
+        wf = a.build_workflow(req)
+        assert wf["5"]["inputs"]["image1"] == ["6", 0]
+        assert wf["5"]["inputs"]["image2"] == ["7", 0]
+        assert wf["5"]["inputs"]["image3"] == ["8", 0]
+        assert wf["7"]["inputs"]["image"] == "b.png"
+        assert wf["8"]["inputs"]["image"] == "c.png"
+
+    def test_build_workflow_missing_slots_omitted(self):
+        """Fewer refs than 3 → no empty LoadImage nodes, slots stay absent."""
+        a = Krea2LocalI2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.TRANSFORM,
+            target_type=MediaType.IMAGE,
+            prompt="x",
+            input_images=["a.png"],
+        )
+        wf = a.build_workflow(req)
+        assert "7" not in wf and "8" not in wf
+        assert "image2" not in wf["5"]["inputs"]
+        assert "image3" not in wf["5"]["inputs"]
+
+    def test_build_workflow_default_style_lora(self):
+        """No LoRA selected → official style-reference LoRA auto-attached."""
+        a = Krea2LocalI2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.TRANSFORM,
+            target_type=MediaType.IMAGE,
+            prompt="make it winter",
+            input_images=["source.png"],
+        )
+        wf = a.build_workflow(req)
+        assert wf["9"]["class_type"] == "LoraLoaderModelOnly"
+        assert wf["9"]["inputs"]["lora_name"].endswith(
+            "krea2_style_reference.safetensors"
+        )
+        assert wf["9"]["inputs"]["strength_model"] == 1.0
+        # Chain: UNet → LoRA → ModelSamplingFlux → guider
+        assert wf["9"]["inputs"]["model"] == ["1", 0]
+        assert wf["2"]["inputs"]["model"] == ["9", 0]
+        assert wf["16"]["inputs"]["model"] == ["2", 0]
+
+    def test_build_workflow_explicit_none_skips_default_lora(self):
+        """Explicit 'None' selection = genuinely no LoRA (user override)."""
+        a = Krea2LocalI2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.TRANSFORM,
+            target_type=MediaType.IMAGE,
+            prompt="make it winter",
+            input_images=["source.png"],
+            loras=[LoraStackItem(name="None", strength=1.0)],
+        )
+        wf = a.build_workflow(req)
+        assert "9" not in wf
+        assert wf["2"]["inputs"]["model"] == ["1", 0]
+
+    def test_build_workflow_user_lora_replaces_default(self):
+        a = Krea2LocalI2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.TRANSFORM,
+            target_type=MediaType.IMAGE,
+            prompt="make it winter",
+            input_images=["source.png"],
+            loras=[
+                LoraStackItem(name="krea2/snofs_krea_v1_4.safetensors", strength=0.9)
+            ],
+        )
+        wf = a.build_workflow(req)
+        assert wf["9"]["inputs"]["lora_name"].endswith("snofs_krea_v1_4.safetensors")
+        assert wf["9"]["inputs"]["strength_model"] == 0.9
+
+    @pytest.mark.asyncio
+    async def test_execute_requires_input_image(self):
+        a = Krea2LocalI2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.TRANSFORM,
+            target_type=MediaType.IMAGE,
+            prompt="test",
+        )
+        with pytest.raises(ValueError, match="input image"):
+            await a.execute(req)
+
+    @pytest.mark.asyncio
+    async def test_execute_success(self):
+        mock = MagicMock()
+        mock.queue_prompt.return_value = "krea2-i2i-prompt-id"
+
+        a = Krea2LocalI2IAdapter(comfyui_client_fn=lambda: mock)
+        req = GenerationRequest(
+            operation=Operation.TRANSFORM,
+            target_type=MediaType.IMAGE,
+            prompt="test",
+            input_images=["source.png"],
+        )
+        result = await a.execute(req)
+        assert result.status == "queued_local"
+        assert result.adapter_name == "krea2-local-i2i"
+        assert result.meta["num_reference_images"] == 1
+
+
 # ── Registry integration ────────────────────────────────────────────
 
 
@@ -332,7 +494,7 @@ class TestFlux2LocalT2I:
         assert wf["1"]["class_type"] == "UnetLoaderGGUFDisTorch2MultiGPU"
         assert wf["1"]["inputs"]["unet_name"] == "flux2-dev-Q4_K_M.gguf"
         assert "expert_mode_allocations" in wf["1"]["inputs"]
-        assert "cuda:1" in wf["1"]["inputs"]["expert_mode_allocations"]
+        assert "cuda:0" in wf["1"]["inputs"]["expert_mode_allocations"]
         # CLIPLoader type flux2 with Mistral3 encoder, device cpu
         assert wf["2"]["inputs"]["type"] == "flux2"
         assert wf["2"]["inputs"]["clip_name"] == "mistral_3_small_flux2_fp8.safetensors"

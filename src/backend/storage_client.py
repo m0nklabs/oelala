@@ -102,6 +102,13 @@ class StorageClient:
             access_key=self._access_key,
             secret_key=self._secret_key,
             secure=secure,
+            # Pin the region: with no region set, every presigned_* call makes
+            # a synchronous HTTP region lookup first. That call runs on the
+            # asyncio event loop and blocks the whole backend whenever a
+            # storage node is slow or down (observed 2026-10-23: a 502-ing
+            # storage.oelala.xyz froze the accept loop via urllib3 retry
+            # backoff). MinIO servers accept us-east-1 signatures by default.
+            region="us-east-1",
         )
         self._known_buckets: set[str] = set()
 
@@ -126,6 +133,9 @@ class StorageClient:
                     access_key=self._access_key,
                     secret_key=self._secret_key,
                     secure=public_secure,
+                    # Same reason as the internal client above: presigning must
+                    # never make a synchronous HTTP call.
+                    region="us-east-1",
                 )
             except Exception as e:
                 logger.warning(f"Failed to initialize public Minio client: {e}")

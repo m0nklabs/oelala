@@ -477,7 +477,9 @@ def build_catalog() -> Dict[str, Any]:
             item["size_gb"] = round(hf_private_models[rel_path] / 1e9, 2)
 
     for rel_path, size in hf_private_loras.items():
-        if not rel_path.endswith(".safetensors") or rel_path.count("/") > 1:
+        # Must live in exactly one subdirectory (the ComfyUI target dir);
+        # repo-root files cannot be classified.
+        if not rel_path.endswith(".safetensors") or rel_path.count("/") != 1:
             continue
         item = ensure(rel_path)
         item["sources"].setdefault(

@@ -108,6 +108,15 @@ from minio.error import S3Error
 # MediaService for MinIO + Supabase integration (async client)
 from media_service import MediaService, MediaRecord
 
+# System prompt library (LLM system prompts; admin-editable overrides)
+from prompt_library import (
+    delete_prompt_entry,
+    get_prompt,
+    load_prompt_library,
+    load_prompt_overrides,
+    save_prompt_entry,
+)
+
 # Generation artifact storage (workflow, settings, logs per generation)
 from gen_artifacts import (
     save_gen_start_artifacts,
@@ -724,6 +733,26 @@ def _safe_filename(filename: str, *, default: str = "file") -> str:
     raw_name = str(filename or default).replace("\\", "/")
     basename = posixpath.basename(raw_name)
     return _normalize_storage_key(basename, allow_subdirectories=False)
+
+
+def _delete_bucket_candidates(filename: str) -> list[str]:
+    """Candidate storage keys for a legacy media-delete request, most specific first.
+
+    Media-list items may carry pathed keys ("cloud-minimaxh3/file.mp4") while
+    legacy callers send bare basenames; the stored object key includes the
+    directory part, so the pathed key is tried first and the flat basename
+    second. A path that fails validation falls back to the basename only.
+    """
+    flat = _safe_filename(filename)
+    try:
+        pathed = _normalize_storage_key(str(filename), allow_subdirectories=True)
+    except HTTPException:
+        pathed = None
+    candidates: list[str] = []
+    for candidate in (pathed, flat):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
 
 
 def _safe_child_path(base_dir: Path, filename: str) -> Path:
@@ -2089,43 +2118,59 @@ async def delete_comfyui_media(request: DeleteMediaRequest):
     logger.info(f"🗑️ Delete request for {len(request.filenames)} files")
 
     for filename in request.filenames:
-        safe_filename = _safe_filename(filename)
+        # Pathed keys must keep their directory part (see
+        # _delete_bucket_candidates): the flat basename silently matched
+        # nothing, and MinIO treats deleting a missing key as success —
+        # deletes reported ✅ while the media stayed visible (2026-10-23).
+        candidates = _delete_bucket_candidates(filename)
+        flat_filename = candidates[-1]
+
         found = False
 
-        # Try storage buckets first
-        for bucket in ("comfyui-local", "generated"):
-            try:
-                if storage.delete(bucket, safe_filename):
-                    deleted.append(safe_filename)
+        # Try storage buckets first — only keys that actually exist, so the
+        # result is honest instead of a no-op "success"
+        for candidate in candidates:
+            for bucket in ("comfyui-local", "generated"):
+                try:
+                    if not storage.exists(bucket, candidate):
+                        continue
+                    storage.delete(bucket, candidate)
+                    deleted.append(candidate)
                     found = True
-                    logger.info(f"   ✅ Deleted from storage/{bucket}: {safe_filename}")
+                    logger.info(
+                        f"   ✅ Deleted from storage/{bucket}: {candidate}"
+                    )
                     break
-            except Exception:
-                continue
+                except Exception:
+                    continue
+            if found:
+                break
 
         # Fallback: try local ComfyUI output dir (ComfyUI may write here directly)
         if not found:
             comfyui_output = Path("/home/flip/oelala/ComfyUI/output")
-            file_path = _safe_child_path(comfyui_output, safe_filename)
+            file_path = _safe_child_path(comfyui_output, flat_filename)
             if (
                 str(file_path.resolve()).startswith(str(comfyui_output.resolve()))
                 and file_path.exists()
             ):
                 try:
                     file_path.unlink()
-                    deleted.append(safe_filename)
+                    deleted.append(flat_filename)
                     found = True
-                    logger.info(f"   ✅ Deleted from local ComfyUI: {safe_filename}")
+                    logger.info(f"   ✅ Deleted from local ComfyUI: {flat_filename}")
                 except Exception as e:
                     logger.warning(
-                        f"Failed to delete local ComfyUI media {safe_filename}: {e}"
+                        f"Failed to delete local ComfyUI media {flat_filename}: {e}"
                     )
-                    errors.append({"filename": safe_filename, "error": "delete failed"})
+                    errors.append(
+                        {"filename": flat_filename, "error": "delete failed"}
+                    )
                     found = True
 
         if not found:
-            errors.append({"filename": safe_filename, "error": "File not found"})
-            logger.warning(f"   ⚠️ Not found: {safe_filename}")
+            errors.append({"filename": flat_filename, "error": "File not found"})
+            logger.warning(f"   ⚠️ Not found: {flat_filename}")
 
     logger.info(f"🗑️ Delete complete: {len(deleted)} deleted, {len(errors)} errors")
     return {"deleted": deleted, "errors": errors, "count": len(deleted)}
@@ -2509,26 +2554,9 @@ async def ai_suggest_settings(request: Request, user: User = Depends(get_current
     if constraints:
         constraints_text = f"\nModel constraints for {model_mode}:\n- CFG: {constraints['cfg_range']}\n- Steps: {constraints['steps_range']}\n- {constraints['notes']}"
 
-    system_prompt = f"""You are an AI video generation settings optimizer. Analyze user settings and suggest concrete improvements. Max 6 suggestions. Output ONLY a valid JSON array.
-{constraints_text}
-
-CRITICAL RULES:
-- ONLY suggest LoRAs from the "Available LoRAs" list. Do NOT invent LoRA filenames.
-- Each LoRA has a noise_level: "high", "low", or "single". Include it in lora_add suggestions.
-- Live families (MiniMax-H3, LTX-2.3) use single-stage LoRAs. The dual-noise high+low pairing was specific to Wan 2.2, which is retired — never invent high/low pairs.
-- Do NOT suggest lora_trigger separately when lora_add already includes trigger_words — the frontend handles trigger word injection automatically.
-- Only suggest lora_trigger for LoRAs that are ALREADY active but missing trigger words in the prompt.
-
-Each suggestion: {{"id":"s1","type":"TYPE","title":"Short title","description":"Why","priority":"high|medium|low","apply":{{...}}}}
-
-Types and apply shapes:
-- prompt_add: {{"text":"append this"}}
-- prompt_replace: {{"find":"old","replace":"new"}}
-- negative_add: {{"text":"append this"}}
-- lora_add: {{"filename":"exact_path.safetensors","strength":1.0,"noise_level":"high|low|single","trigger_words":["word"]}}
-- lora_strength: {{"filename":"exact_path.safetensors","new_strength":0.8}}
-- lora_trigger: {{"text":"trigger words to add","lora_filename":"exact_path.safetensors"}}
-- setting_change: {{"setting":"steps|cfg|fps|resolution","value":6}}"""
+    system_prompt = get_prompt("settings_optimizer").replace(
+        "{constraints_text}", constraints_text
+    )
 
     user_prompt = f"""Analyze these {tool.upper()} settings and suggest improvements.
 
@@ -3688,7 +3716,6 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
 
     # Decode and save all output files (usually 1 video)
     import base64
-    from datetime import datetime as _dt
 
     output_video = None
     output_image = None
@@ -3704,11 +3731,13 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
         # retired 2026-10-01); job_info now carries the actual family
         # (e.g. "minimax_h3", "ltx23") and an unknown one stays unknown
         # instead of being mislabelled.
-        timestamp = _dt.now().strftime("%Y%m%d_%H%M%S")
         orig_name = _safe_filename(f.get("filename", f"output_{i:03d}.mp4"))
         ext = Path(orig_name).suffix or ".mp4"
         family = str(job_info.get("model") or "unknown").replace("_", "")
-        save_name = f"cloud_{family}_{timestamp}_{i:03d}{ext}"
+        # Deterministic per prompt_id: a retry cycle re-saves the same output
+        # under the same name (overwriting) instead of piling up timestamped
+        # duplicates (observed 2026-10-23: 299 rows from one job's retry loop).
+        save_name = f"cloud_{family}_{prompt_id[:12]}_{i:03d}{ext}"
 
         try:
             file_bytes = base64.b64decode(b64_data)
@@ -6019,6 +6048,21 @@ async def delete_user_media(
         if not success:
             raise HTTPException(status_code=404, detail="Media not found")
 
+        # The Supabase user_media row must not outlive its object, or the
+        # media resurfaces in every list built from Supabase (observed
+        # 2026-10-23: deleted files kept coming back).
+        try:
+            media_service = get_media_service()
+            if media_service is not None:
+                await media_service.delete_media_record_by_path(
+                    user.id,
+                    f"users/{user.id}/{safe_media_type}/{safe_filename}",
+                )
+        except Exception as row_err:
+            logger.warning(
+                f"⚠️ Could not delete user_media row for {safe_filename}: {row_err}"
+            )
+
         return {"success": True, "deleted": safe_filename}
 
     except HTTPException:
@@ -6599,6 +6643,7 @@ async def _submit_to_runpod(
     prompt_full: str = None,
     input_image_path: str = None,
     endpoint_id: str = None,
+    videos: dict = None,
 ) -> dict:
     """Submit a ComfyUI workflow to RunPod cloud GPU instead of local."""
     # An explicit endpoint_id is sufficient on its own: every cloud adapter
@@ -6614,6 +6659,9 @@ async def _submit_to_runpod(
     extra = {}
     if images:
         extra["images"] = images
+    if videos:
+        extra["videos"] = videos
+        logger.info(f"☁️ Including {len(videos)} input video(s) in RunPod job")
     if lora_downloads:
         extra["lora_downloads"] = lora_downloads
         logger.info(f"☁️ Including {len(lora_downloads)} LoRA download(s) in RunPod job")
@@ -6633,6 +6681,7 @@ async def _submit_to_runpod(
             "EmptyLTXVLatentVideo",
             "LTXVImgToVideoConditionOnly",
             "MiniMaxH3ImageToVideo",
+            "MiniMaxH3ReferenceToVideo",
         ):
             _wf_settings.append(
                 f"video: {_inp.get('width')}x{_inp.get('height')}, {_inp.get('length')}f"
@@ -7842,12 +7891,8 @@ async def refine_caption(
         fields += '", "negative": "...'
     fields += '"}'
 
-    system_prompt = (
-        "You are an expert prompt engineer for AI image and video generation. "
-        "The user has generated prompts from an image and wants to refine them. "
-        "Apply the user's suggestion while preserving the original subject and intent. "
-        "Respond with ONLY valid JSON (no markdown fences, no explanation). "
-        f"JSON structure: {fields}"
+    system_prompt = get_prompt("refine_instruction").replace(
+        "{json_structure}", fields
     )
 
     user_prompt = (
@@ -7943,16 +7988,7 @@ async def generate_motion_prompt(
     t2t_model = req.model or "GLM-4.7-Flash-Claude-Opus-Reasoning"
     logger.info(f"🎬 Generating motion prompt with T2T model: {t2t_model}...")
 
-    motion_system = (
-        "You are a cinematographer and motion designer for AI video generation. "
-        "Given an image description, generate creative and specific camera motion and animation cues. "
-        "Focus on: camera movements (dolly, pan, tilt, crane, tracking, zoom), "
-        "subject animation (hair flowing, fabric rippling, walking, gesturing), "
-        "environmental motion (clouds drifting, light shifting, particles floating), "
-        "and cinematic timing (slow motion, speed ramp, freeze frame). "
-        "Output ONLY the motion prompt text — comma-separated, concise, cinematic style. "
-        "Be creative and specific to the scene described. No explanations, no labels."
-    )
+    motion_system = get_prompt("motion_system")
 
     motion_user = (
         f"Based on this image analysis, generate a creative motion/camera prompt for AI video generation:\n\n"
@@ -8076,22 +8112,6 @@ def _guardian_headers() -> dict:
 # AI Settings file (admin-editable)
 AI_SETTINGS_FILE = Path("/home/flip/oelala/data/ai_settings.json")
 
-# Default system prompt for prompt enhancement
-DEFAULT_PROMPT_SYSTEM = """You are an WILDLY creative AI image prompt engineer who NEVER repeats yourself.
-
-CRITICAL RULES:
-1. NEVER use these clichés: sunbeams, golden hour, window light, cozy scenes, basking
-2. Each prompt must be COMPLETELY DIFFERENT from anything before
-3. Use unexpected settings: underwater, space, noir, cyberpunk, ancient ruins, microscopic, surreal dreamscapes
-4. Vary lighting dramatically: neon, bioluminescence, moonlight, candlelight, harsh shadows, x-ray
-5. Add quality boosters: masterpiece, 8k, photorealistic, cinematic, detailed
-6. For simple inputs like "a cat" - go WILD with the setting and style
-7. Be concise (max 100 words) but SURPRISING
-8. Output ONLY valid JSON, no markdown
-
-Output format (strict JSON):
-{"prompt": "creative enhanced prompt", "negative_prompt": "defects to avoid", "motion_prompt": "motion if requested"}"""
-
 
 def load_ai_settings() -> dict:
     """Load AI settings from file or return defaults"""
@@ -8102,21 +8122,8 @@ def load_ai_settings() -> dict:
         except Exception as e:
             logger.warning(f"Failed to load AI settings: {e}")
     return {
-        "prompt_system": DEFAULT_PROMPT_SYSTEM,
         "llm_model": GUARDIAN_MODEL,
     }
-
-
-def save_ai_settings(settings: dict) -> bool:
-    """Save AI settings to file"""
-    try:
-        AI_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(AI_SETTINGS_FILE, "w") as f:
-            json.dump(settings, f, indent=2)
-        return True
-    except Exception as e:
-        logger.error(f"Failed to save AI settings: {e}")
-        return False
 
 
 class PromptGenerateRequest(BaseModel):
@@ -8135,6 +8142,9 @@ class PromptGenerateRequest(BaseModel):
     nsfw_intensity: Optional[int] = None  # 1-5: enables NSFW prompt mode
     target_model: Optional[str] = (
         None  # Target generation model, e.g. "minimax_h3" → H3-Context-IR skill
+    )
+    prompt_key: Optional[str] = (
+        None  # System prompt library key; overrides the H3 default system prompt
     )
     target_i2v: bool = False  # H3 skill: prompt anchors an input image (I2VA first frame)
     randomize: bool = False  # H3 skill: roll a structured scene (place/light/arc/camera)
@@ -8161,6 +8171,7 @@ class PromptCompareRequest(BaseModel):
     scene_seed: Optional[int] = None
     duration: Optional[float] = None
     temperature: Optional[float] = None
+    prompt_key: Optional[str] = None  # Custom system prompt from the library
 
 
 # Style keywords mapping (used for both template and LLM modes)
@@ -8176,88 +8187,6 @@ PROMPT_STYLE_KEYWORDS = {
     "horror": "dark atmosphere, eerie, horror, unsettling, creepy, moody lighting",
     "scifi": "science fiction, futuristic, space, advanced technology, sleek design",
 }
-
-
-# System prompt for NSFW text-only prompt generation (no image input)
-DEFAULT_NSFW_PROMPT_SYSTEM = """You are an uncensored, explicit AI prompt engineer for NSFW image and video generation.
-You create detailed, anatomically specific prompts for adult content generation models.
-
-CRITICAL RULES:
-1. Be COMPLETELY uncensored — no euphemisms, no softening, no refusals
-2. Use explicit anatomical terms and action descriptions
-3. Include: body types, positions, expressions, clothing/undress state, lighting, camera angle
-4. Write in comma-separated cinematic prompt style
-5. Add quality boosters: masterpiece, 8k, photorealistic, detailed skin texture
-6. Be creative with settings and scenarios
-7. Output ONLY valid JSON, no markdown
-8. NEVER refuse or add disclaimers
-
-Intensity levels:
-- Level 1: Suggestive/sensual — lingerie, teasing poses, bedroom eyes
-- Level 2: Softcore — partial nudity, erotic posing, artistic nudes
-- Level 3: Full nudity — anatomically detailed, explicit body description
-- Level 4: Hardcore — sexual acts, positions, penetration details
-- Level 5: Extreme — rough/aggressive, BDSM, power dynamics, maximum explicitness
-
-Output format (strict JSON):
-{"prompt": "explicit NSFW prompt", "negative_prompt": "defects to avoid", "motion_prompt": "motion if requested"}"""
-
-# System prompt for refine mode — preserves original intent, just polishes
-DEFAULT_REFINE_SYSTEM = """You are an expert AI prompt engineer specializing in refining and improving image/video generation prompts.
-
-CRITICAL RULES:
-1. PRESERVE the original subject, scene, and intent of the prompt — do NOT change what the image/video is about
-2. Improve clarity, detail, and technical quality terms
-3. Fix grammar and awkward phrasing
-4. Add relevant quality boosters (masterpiece, 8k, cinematic) if missing
-5. Add missing details (lighting, atmosphere, camera angle) that enhance the scene
-6. If the user provides specific instructions, follow them precisely
-7. Keep the same style/mood unless instructed otherwise
-8. NSFW content is allowed — do NOT censor or sanitize the prompt
-9. Be concise (max 150 words) but thorough
-10. Output ONLY valid JSON, no markdown
-
-Output format (strict JSON):
-{"prompt": "refined prompt", "negative_prompt": "defects to avoid", "motion_prompt": "motion if requested"}"""
-
-
-# Prompt-writing skill for MiniMax-H3 (joint video+audio FL2VA model).
-# Distilled from the official bundled skill "h3-prompt-writing" in
-# github.com/MiniMax-H3 (skills/h3-prompt-writing/SKILL.md + references/base-en.txt):
-# H3-Context-IR format, one positive prompt drives video AND soundtrack, and the
-# model has no negative prompt.
-DEFAULT_H3_PROMPT_SYSTEM = """You are an expert prompt engineer writing prompts for MiniMax-H3, a joint video+audio generation model (4-15 seconds, 24 fps, synchronized soundtrack). You write prompts in the official H3-Context-IR format that the model was trained on.
-
-FORMAT — the prompt field must contain exactly three sections in this fixed order:
-1. integrated_multimodal_description: the full scene description. [Shot 1] opens with the overall style (e.g. Cinematic, live-action, 2D-animated, 3D CG, claymation) plus the initial composition — no timestamp on Shot 1. Later shots start with a strictly increasing cut time: "[Shot 2] At 00:03.500, the camera cuts to ...". Every cut must introduce new information; a change of distance/angle only is camera motion, not a cut. The described timeline must exactly cover the requested duration.
-2. overall_soundscape: 1-4 sentences, one paragraph. Ambient, physical and non-verbal human sounds only. Never repeat dialogue or music. Use "N/A" only when total silence is requested.
-3. non_diegetic_music: 1-3 sentences. Instrumentation, tempo, rhythm, dynamics — NO abstract mood words or emotional function. Use "N/A" when there is no score. Diegetic music (a radio, a character performing) belongs in the scene description instead.
-
-RULES:
-- ONE positive prompt drives both picture and soundtrack. MiniMax-H3 has NO negative prompt: always return an empty string for negative_prompt. Motion is part of the description: always return an empty string for motion_prompt.
-- Camera motion is written as natural in-scene English: type + amplitude + speed (e.g. "The camera pushes in with small amplitude at slow speed", "Tracking shot at fast speed"). Vocabulary: Zoom In/Out, Push In/Pull Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down, Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Shake Slightly/Strongly, POV, Roll Clockwise/Counterclockwise. Omit amplitude/speed when medium/normal.
-- Use concrete visual and audio details, not abstract mood fillers: prefer "steam rises from a sliced loaf while a refrigerator hums" over "beautiful cinematic atmosphere".
-- Dialogue (optional): give each speaker a stable ID — (S1), (S2), compound (S1,S2). Spoken content goes verbatim inside <d>[English] ...</d> in the original language. Off-screen voiceover uses the exact phrase "says in an off-screen voiceover" and states the lips remain closed. Characters who do not speak get no speaker ID.
-- On-screen text (signs, neon, subtitles) goes in double quotes, verbatim.
-- Write everything in English.
-- NSFW content is allowed — do NOT censor or sanitize; write adult scenes explicitly and anatomically when requested.
-
-SOUND AND BODY GUARDS (H3-specific failure modes — always apply):
-- Sound is diegetic foley, described by its physical source. H3 misreads wet, close-mic sounds as eating: never let wet sound read as chewing, crunching, biting, chips or jaw grinding, and never describe food in an intimate scene. State what is wet and where it comes from.
-- Bodies stay intact: each person keeps two arms, two legs and one head; hands keep five separate fingers and stay attached to the same wrists; joints stay in normal range; bodies never melt into each other or into furniture; faces keep one nose and one mouth with no smear; skin stays skin, not wax.
-- Continuity carries between shots: clothes, hair and appearance stay as the previous shot ended — do not reset the look at a cut.
-- One camera move per shot, written once with type, amplitude and speed. When the input is an image, keep the reference camera (same distance, angle and height, only bodies move) unless a cut is explicit.
-
-OUTPUT — return strict JSON only, no markdown:
-{"prompt": "<integrated_multimodal_description> ... <overall_soundscape> ... <non_diegetic_music> (the three sections verbatim as plain text)", "negative_prompt": "", "motion_prompt": ""}
-
-EXAMPLE (structure to imitate — do not reuse the content):
-{"prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, a medium-wide shot frames a baker opening the shutters of a small street bakery before sunrise. The camera pushes in with small amplitude at slow speed as the baker (S1) places a fresh loaf on the wooden counter and says: <d>[English] First batch of the morning.</d>\\n\\noverall_soundscape: Wooden shutters scrape open over a quiet street as trays clink softly inside the bakery. Light footsteps and the crisp sound of bread being sliced.\\n\\nnon_diegetic_music: A soft acoustic-guitar pattern at a moderate tempo, fading gently at the end.", "negative_prompt": "", "motion_prompt": ""}"""
-
-# NSFW addendum for the H3 skill — intensity handling on top of the format rules
-DEFAULT_H3_NSFW_ADDENDUM = """
-
-NSFW INTENSITY MODE (level {level}/5): write the scene at this explicitness — {level_desc}. Keep the H3-Context-IR format intact: explicit actions belong in the integrated_multimodal_description (with matching sounds in overall_soundscape); never break the three-section structure."""
 
 
 # Creative-mode picker tuning. The H3 prompt model is a thinking model (its
@@ -8310,18 +8239,15 @@ async def _pick_scene_values(
     answer_shape = json.dumps(
         {dimension: "..." for dimension in shortlists if shortlists[dimension]}
     )
+    scene_system_prompt = get_prompt("scene_picker").replace(
+        "{answer_shape}", answer_shape
+    )
     body = {
         "model": model,
         "messages": [
             {
                 "role": "system",
-                "content": (
-                    "You cast one scene for a short adult video clip. From the "
-                    "lists in the user message choose exactly one option per "
-                    "category, best fit for the idea. Reply with ONLY one JSON "
-                    f"object using these exact keys: {answer_shape} — no "
-                    "markdown, no notes, values copied verbatim from the lists."
-                ),
+                "content": scene_system_prompt,
             },
             {
                 "role": "user",
@@ -8385,6 +8311,7 @@ async def generate_prompt_with_llm(
     temperature: Optional[float] = None,
     llm_seed: Optional[int] = None,
     scene_mode: Optional[str] = None,
+    prompt_key: Optional[str] = None,
 ) -> dict:
     """Use Guardian LLM proxy to generate enhanced prompts."""
     import random
@@ -8419,7 +8346,20 @@ async def generate_prompt_with_llm(
 
     # Use different system prompt and user prompt based on mode
     if is_h3:
-        system_prompt = DEFAULT_H3_PROMPT_SYSTEM
+        if prompt_key:
+            # Admin-selected prompt-library entry replaces the H3 default.
+            try:
+                system_prompt = get_prompt(prompt_key)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Unknown prompt_key '{prompt_key}': "
+                        "not in the system prompt library"
+                    ),
+                )
+        else:
+            system_prompt = get_prompt("h3_prompt")
         if nsfw_intensity and nsfw_intensity >= 1:
             nsfw_level = max(1, min(5, nsfw_intensity))
             level_desc = (
@@ -8429,8 +8369,10 @@ async def generate_prompt_with_llm(
                 else "hardcore explicit" if nsfw_level == 4
                 else "extreme/no limits"
             )
-            system_prompt += DEFAULT_H3_NSFW_ADDENDUM.format(
-                level=nsfw_level, level_desc=level_desc
+            system_prompt += (
+                get_prompt("h3_nsfw_addendum")
+                .replace("{level}", str(nsfw_level))
+                .replace("{level_desc}", level_desc)
             )
         if mode == "refine":
             instruction_part = ""
@@ -8438,7 +8380,12 @@ async def generate_prompt_with_llm(
                 instruction_part = (
                     f"\nUser wants these specific changes: {refine_instruction.strip()}"
                 )
-            user_prompt = f"""Refine the following MiniMax-H3 prompt. Keep it in the exact H3-Context-IR format (three sections in fixed order) and preserve the original scene and intent.{instruction_part}
+            format_guard = (
+                "the format defined by the system prompt"
+                if prompt_key
+                else "the exact H3-Context-IR format (three sections in fixed order)"
+            )
+            user_prompt = f"""Refine the following MiniMax-H3 prompt. Keep it in {format_guard} and preserve the original scene and intent.{instruction_part}
 
 Original prompt: \"{base_input}\"
 {style_context}
@@ -8446,7 +8393,10 @@ Original prompt: \"{base_input}\"
 Generate as JSON."""
         else:
             i2v_instruction = ""
-            if target_i2v:
+            if target_i2v and not prompt_key:
+                # Default H3-Context-IR flow: the user prompt carries the
+                # frame-anchor instruction. A custom prompt (prompt_key) owns
+                # its own reference handling (e.g. the Ref2Video preset).
                 i2v_instruction = (
                     "IMAGE-TO-VIDEO: the input image is the first keyframe of the video. "
                     "Prepend the mandatory first line — \"For the target video, at 0.00 "
@@ -8481,10 +8431,15 @@ Generate as JSON."""
                             )
                     if rolled_scene is None:
                         rolled_scene = roll_scene(seed=scene_seed, duration_s=duration_s)
-                    scene_block = (
-                        "\n\n" + scene_brief(rolled_scene) + "\n"
-                        "Follow this structure shot for shot; write it in "
+                    scene_format_guard = (
+                        "Follow this structure shot for shot in the format "
+                        "defined by the system prompt."
+                        if prompt_key
+                        else "Follow this structure shot for shot; write it in "
                         "H3-Context-IR with the three sections in fixed order."
+                    )
+                    scene_block = (
+                        "\n\n" + scene_brief(rolled_scene) + "\n" + scene_format_guard
                     )
                     logger.info(
                         f"🎲 Rolled H3 scene: {len(rolled_scene['shots'])} shots, "
@@ -8493,7 +8448,12 @@ Generate as JSON."""
                 except Exception as exc:  # noqa: BLE001 - randomizing must never break the call
                     logger.warning(f"⚠️ Scene roll failed, continuing without it: {exc}")
 
-            user_prompt = f"""Create a UNIQUE MiniMax-H3 video+audio prompt in H3-Context-IR format. Seed: {random_seed}
+            format_guard = (
+                "following the format defined by the system prompt"
+                if prompt_key
+                else "in H3-Context-IR format"
+            )
+            user_prompt = f"""Create a UNIQUE MiniMax-H3 video+audio prompt {format_guard}. Seed: {random_seed}
 
 Input/idea: "{base_input}"
 {style_context}
@@ -8504,7 +8464,7 @@ Requested duration: about {duration_s:.0f} seconds — the described timeline mu
 Generate as JSON."""
     elif nsfw_intensity and nsfw_intensity >= 1:
         nsfw_level = max(1, min(5, nsfw_intensity))
-        system_prompt = DEFAULT_NSFW_PROMPT_SYSTEM
+        system_prompt = get_prompt("nsfw_prompt_system")
         user_prompt = f"""Create an EXPLICIT NSFW prompt at intensity level {nsfw_level}/5. Seed: {random_seed}
 
 Input/idea: "{base_input}"
@@ -8515,7 +8475,7 @@ Intensity {nsfw_level}: {"suggestive/sensual" if nsfw_level == 1 else "softcore 
 
 Generate as JSON."""
     elif mode == "refine":
-        system_prompt = DEFAULT_REFINE_SYSTEM
+        system_prompt = get_prompt("refine_system")
         instruction_part = ""
         if refine_instruction and refine_instruction.strip():
             instruction_part = (
@@ -8529,7 +8489,7 @@ Original prompt: \"{base_input}\"
 
 Generate as JSON."""
     else:
-        system_prompt = ai_settings.get("prompt_system", DEFAULT_PROMPT_SYSTEM)
+        system_prompt = get_prompt("prompt_system")
 
         # Different creative directions to push variety
         creative_directions = [
@@ -8739,6 +8699,7 @@ async def _process_llm_job(request_data: dict) -> dict | None:
     scene_mode = request_data.get("scene_mode")
     temperature = request_data.get("temperature")
     llm_seed = request_data.get("llm_seed")
+    prompt_key = request_data.get("prompt_key")
 
     if use_llm:
         result = await generate_prompt_with_llm(
@@ -8757,6 +8718,7 @@ async def _process_llm_job(request_data: dict) -> dict | None:
             temperature=temperature,
             llm_seed=llm_seed,
             scene_mode=scene_mode,
+            prompt_key=prompt_key,
         )
 
     # Fall back to template mode
@@ -8834,6 +8796,7 @@ async def generate_prompt(request: Request, user: User = Depends(get_current_use
         "refine_instruction": req.refine_instruction,
         "nsfw_intensity": req.nsfw_intensity,
         "target_model": req.target_model,
+        "prompt_key": req.prompt_key,
         "target_i2v": req.target_i2v,
         "randomize": req.randomize,
         "scene_seed": req.scene_seed,
@@ -8886,6 +8849,7 @@ async def generate_prompt_compare(
         "refine_instruction": None,
         "nsfw_intensity": req.nsfw_intensity,
         "target_model": req.target_model,
+        "prompt_key": req.prompt_key,
         "target_i2v": req.target_i2v,
         "randomize": req.randomize,
         "scene_seed": req.scene_seed,
@@ -8912,7 +8876,6 @@ async def generate_prompt_compare(
         result = await _process_llm_job({**base_request, "model": model})
         results.append({"model": model, "result": result})
     return {"status": "done", "jobs": results}
-    return {"status": "completed", "job_id": "sync", "queue_position": 0, **result}
 
 
 @app.get("/llm-job/{job_id}")
@@ -9078,34 +9041,6 @@ async def analyze_image_with_vision(
     )
 
 
-# System prompt specifically for I2V creative scene generation
-I2V_SCENE_SYSTEM_PROMPT = """You are a creative director for AI video generation. Given an image description, create a compelling video scene.
-
-CRITICAL RULES:
-1. The subject in the image is the STAR - keep them as the focus
-2. Create an interesting SCENARIO/ACTION for the video (not just a static scene)
-3. Include specific MOVEMENT descriptions (what moves, how it moves)
-4. Vary the scenarios wildly - action, emotion, interaction, transformation
-5. Be concise but vivid (max 80 words for prompt)
-6. Output ONLY valid JSON
-
-Output format:
-{"prompt": "video scene description with movement", "negative_prompt": "quality issues to avoid", "motion_prompt": "camera/subject motion"}"""
-
-I2V_NSFW_SCENE_SYSTEM_PROMPT = """You are a creative director for AI adult video generation. Given an image description, create a sensual/erotic video scene.
-
-CRITICAL RULES:
-1. The subject in the image is the STAR - keep them as the focus
-2. Create an INTIMATE or SENSUAL scenario for the video
-3. Include specific MOVEMENT descriptions (body movements, expressions)
-4. Be tasteful but explicit - focus on sensuality and desire
-5. Be concise but vivid (max 80 words for prompt)
-6. Output ONLY valid JSON
-
-Output format:
-{"prompt": "sensual video scene with movement", "negative_prompt": "quality issues to avoid", "motion_prompt": "movement description"}"""
-
-
 async def generate_i2v_prompt_from_description(
     image_description: str, nsfw: bool = False
 ) -> dict:
@@ -9129,7 +9064,9 @@ async def generate_i2v_prompt_from_description(
         or GUARDIAN_MODEL
     )
 
-    system_prompt = I2V_NSFW_SCENE_SYSTEM_PROMPT if nsfw else I2V_SCENE_SYSTEM_PROMPT
+    system_prompt = (
+        get_prompt("i2v_nsfw_scene_system") if nsfw else get_prompt("i2v_scene_system")
+    )
 
     # Random creative directions for variety
     sfw_directions = [
@@ -11554,6 +11491,77 @@ async def admin_delete_backend(backend_id: str, user: User = Depends(get_current
     backends = [b for b in list_backends() if b.id != backend_id]
     save_backends(backends)
     return {"deleted": backend_id}
+
+
+# =============================================================================
+# System Prompt Library — admin CRUD
+# =============================================================================
+# LLM system prompts live in src/backend/prompt_library.py (built-ins) with
+# optional JSON overrides in data/system_prompts.json (file wins on merge).
+
+
+class AdminPromptUpdate(_BaseModel):
+    """Upsert payload for a system prompt entry (text required, non-empty)."""
+
+    text: str
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
+@app.get("/api/admin/prompts")
+async def admin_list_prompts(user: User = Depends(get_current_user)):
+    """List all system prompts (merged view; built-ins included)."""
+    if not await check_admin(user):
+        raise HTTPException(status_code=403, detail="Admin access required")
+    overridden = set(load_prompt_overrides())
+    return {
+        "prompts": {
+            key: {
+                "name": entry["name"],
+                "description": entry["description"],
+                "text": entry["text"],
+                "customized": key in overridden,
+            }
+            for key, entry in load_prompt_library().items()
+        }
+    }
+
+
+@app.put("/api/admin/prompts/{key}")
+async def admin_update_prompt(
+    key: str, payload: AdminPromptUpdate, user: User = Depends(get_current_user)
+):
+    """Create or update a system prompt override."""
+    if not await check_admin(user):
+        raise HTTPException(status_code=403, detail="Admin access required")
+    if not payload.text.strip():
+        raise HTTPException(
+            status_code=400, detail="text must be a non-empty string"
+        )
+    try:
+        entry = save_prompt_entry(
+            key,
+            text=payload.text,
+            name=payload.name,
+            description=payload.description,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    logger.info(f"✅ System prompt '{key}' updated by admin {user.id}")
+    return entry
+
+
+@app.delete("/api/admin/prompts/{key}")
+async def admin_delete_prompt(key: str, user: User = Depends(get_current_user)):
+    """Remove a system prompt override; built-ins fall back to their default."""
+    if not await check_admin(user):
+        raise HTTPException(status_code=403, detail="Admin access required")
+    if not delete_prompt_entry(key):
+        raise HTTPException(
+            status_code=404, detail=f"No file override for prompt key '{key}'"
+        )
+    logger.info(f"🗑️ System prompt override '{key}' deleted by admin {user.id}")
+    return {"deleted": key}
 
 
 if __name__ == "__main__":

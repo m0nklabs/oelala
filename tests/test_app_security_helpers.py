@@ -11,6 +11,7 @@ backend_dir = Path(__file__).parent.parent / "src" / "backend"
 sys.path.insert(0, str(backend_dir))
 
 from app import (  # noqa: E402
+    _delete_bucket_candidates,
     _find_existing_media_path,
     _normalize_storage_key,
     _safe_child_path,
@@ -33,6 +34,24 @@ from app import (  # noqa: E402
 def test_normalize_storage_key_safe_values(value, expected):
     """Safe object keys are preserved."""
     assert _normalize_storage_key(value) == expected
+
+
+def test_delete_bucket_candidates_keeps_pathed_key():
+    """Pathed keys keep their directory part (most specific candidate first)."""
+    assert _delete_bucket_candidates("cloud-minimaxh3/cloud_x_000.mp4") == [
+        "cloud-minimaxh3/cloud_x_000.mp4",
+        "cloud_x_000.mp4",
+    ]
+
+
+def test_delete_bucket_candidates_flat_key_deduplicated():
+    """Bare basenames produce a single candidate (pathed == flat)."""
+    assert _delete_bucket_candidates("plain.mp4") == ["plain.mp4"]
+
+
+def test_delete_bucket_candidates_traversal_falls_back_to_basename():
+    """A path that fails validation degrades to the validated basename."""
+    assert _delete_bucket_candidates("../evil/x.mp4") == ["x.mp4"]
 
 
 @pytest.mark.parametrize(

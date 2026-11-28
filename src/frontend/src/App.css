@@ -965,6 +965,12 @@ body {
   gap: 4px;
 }
 
+/* Vertical stacking for long toggle lists that would clip in one row
+   (MiniMax-H3 model variants: 6 buttons with 2-line labels) */
+.grok-toggle-group.vertical {
+  flex-direction: column;
+}
+
 .grok-toggle-btn {
   flex: 1;
   background: transparent;

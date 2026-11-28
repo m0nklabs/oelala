@@ -9,26 +9,27 @@ meta:
   - HF_LORA_TOKEN
   - LORA_HF_FLAT_MIRROR_REPO
   - LORA_HF_MIRROR_REPO
+  - LORA_HF_MIRROR_TOKEN
   windows_pc_probe: unreachable during generation (marked unverified)
   counts:
-    entries: 219
+    entries: 232
     by_role:
       checkpoint: 7
-      diffusion_model: 12
-      lora: 131
-      other: 45
+      diffusion_model: 14
+      lora: 141
+      other: 46
       text_encoder: 14
       upscaler: 4
       vae: 6
     by_family:
-      flux: 3
+      flux: 4
       flux2: 4
-      krea2: 1
-      ltx23: 18
-      minimax_h3: 13
+      krea2: 2
+      ltx23: 20
+      minimax_h3: 16
       qwen_image_edit: 4
-      sdxl: 20
-      unknown: 117
+      sdxl: 19
+      unknown: 124
       wan22: 18
       wan2_2: 21
 entries:
@@ -427,6 +428,22 @@ entries:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: qwen3vl_4b_fp8_scaled.safetensors
+  role: other
+  target_dir: clip
+  family: unknown
+  base_model: unknown
+  quantization: fp8_scaled
+  size_gb: 5.24
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: t5xxl_fp8_e4m3fn.safetensors
   role: other
   target_dir: clip
@@ -434,38 +451,6 @@ entries:
   base_model: unknown
   quantization: fp8_e4m3fn
   size_gb: 4.89
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: clip-vit-large.safetensors
-  role: other
-  target_dir: clip_vision
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 1.71
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: pytorch_model.bin
-  role: other
-  target_dir: clip_vision
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 1.71
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -535,6 +520,22 @@ entries:
   - 'minimax_h3 adapters: model_variant=dasiwa (non-turbo)'
   notes:
   - DaSiWa Hybrid v2 int8 non-turbo (full step count; model_variant='dasiwa')
+- filename: flux1-dev-fp8.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: flux
+  base_model: FLUX
+  quantization: fp8
+  size_gb: 17.25
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - —
 - filename: fluxedUpFluxNSFW_51FP8.safetensors
   role: diffusion_model
   target_dir: diffusion_models
@@ -668,6 +669,24 @@ entries:
   - 'minimax_h3 adapters: model_variant=official (non-turbo)'
   notes:
   - MiniMax-H3 FL2VA diffusion model (int8+convrot, t2v + i2v keyframes)
+- filename: minimax_h3_ref2va_pruned_int8_convrot.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: int8_convrot
+  size_gb: 20.97
+  sources:
+    hf_upstream:
+      repo: Comfy-Org/MiniMax-H3
+      path: diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  notes:
+  - 'MiniMax-H3 REF2VA diffusion model (int8+convrot, reference-to-video: ref images/videos/audio)'
 - filename: persephoneFluxNSFWSFW_11FP8.safetensors
   role: diffusion_model
   target_dir: diffusion_models
@@ -718,6 +737,23 @@ entries:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: ohwx_lydia.safetensors
+  role: other
+  target_dir: face_loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.09
+  sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: face_loras/ohwx_lydia.safetensors
+  available_on:
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: GFPGANv1.4.pth
   role: other
   target_dir: face_restore
@@ -734,22 +770,6 @@ entries:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
-- filename: ip-adapter-faceid-plusv2_sdxl.bin
-  role: other
-  target_dir: ipadapter
-  family: sdxl
-  base_model: SDXL
-  quantization: unknown
-  size_gb: 1.49
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - —
 - filename: ip-adapter-faceid-plusv2_sdxl_lora.safetensors
   role: other
   target_dir: ipadapter
@@ -1163,6 +1183,38 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: H3_DR34ML4Y_P1.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.59
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: H3_VBVR_Pro_attn_only.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.07
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: HMCumshot_V1.0.safetensors
   role: lora
   target_dir: loras
@@ -1175,6 +1227,25 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: HMNSFW-AIO-V2.5.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.09
+  sources:
+    public_dump:
+      repo: Serenak/chilloutmix
+      path: HMNSFW-AIO-V2.5.safetensors
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+    hf_public_dump: true
   used_by:
   - generation API user loras (no usage metadata)
   notes:
@@ -1291,6 +1362,38 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - —
+- filename: LTX2.3_reasoning_I2V_V3.safetensors
+  role: lora
+  target_dir: loras
+  family: ltx23
+  base_model: LTX-2.3
+  quantization: unknown
+  size_gb: 0.49
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - —
+- filename: LTX2.3_reasoning_Sulphur-2_I2V_V4.safetensors
+  role: lora
+  target_dir: loras
+  family: ltx23
+  base_model: LTX-2.3
+  quantization: unknown
+  size_gb: 0.81
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - —
 - filename: LUT_slider_xxXL_V1.safetensors
   role: lora
   target_dir: loras
@@ -1339,6 +1442,22 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: Minimax_H3_Unlocked_V2.1.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: unknown
+  size_gb: 0.3
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - —
 - filename: NSFW-22-H-e8.safetensors
   role: lora
   target_dir: loras
@@ -2289,6 +2408,25 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: epic_cumshots-MiniMaxH3-ALPHA-CUMSH0T.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.16
+  sources:
+    public_dump:
+      repo: Serenak/chilloutmix
+      path: epic_cumshots-MiniMaxH3-ALPHA-CUMSH0T.safetensors
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+    hf_public_dump: true
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: futanari_urethral_penetration.safetensors
   role: lora
   target_dir: loras
@@ -2296,6 +2434,22 @@ entries:
   base_model: unknown
   quantization: unknown
   size_gb: 0.11
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: h3_ref2va_furrycumshot_v1-5_5900.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.15
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -2401,6 +2555,22 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: krea2_style_reference.safetensors
+  role: lora
+  target_dir: loras
+  family: krea2
+  base_model: Krea 2
+  quantization: unknown
+  size_gb: 0.46
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - —
 - filename: lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank256_bf16.safetensors
   role: lora
   target_dir: loras
@@ -2521,6 +2691,25 @@ entries:
   - minimax_h3 turbo preset 'standard' (8 steps, shift None/None)
   notes:
   - MiniMax-H3 FL2VA turbo LoRA 8-step (standard quality mode)
+- filename: minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: bf16
+  size_gb: 1.96
+  sources:
+    hf_upstream:
+      repo: Comfy-Org/MiniMax-H3
+      path: loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  - generation API user loras (no usage metadata)
+  notes:
+  - MiniMax-H3 REF2V turbo distill 4-step (R2V quality_mode='draft')
 - filename: natural_breasts_v1.safetensors
   role: lora
   target_dir: loras
@@ -3256,6 +3445,40 @@ entries:
     none: local file only, upstream unknown
   available_on:
     local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: JAV_GTJ130_IL_V1.safetensors
+  role: other
+  target_dir: sounding
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.23
+  sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: sounding/JAV_GTJ130_IL_V1.safetensors
+  available_on:
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: JAV_GTJ130_Pony_V1.safetensors
+  role: other
+  target_dir: sounding
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.11
+  sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: sounding/JAV_GTJ130_Pony_V1.safetensors
+  available_on:
     windows_pc_comfyui: unverified
   used_by:
   - —

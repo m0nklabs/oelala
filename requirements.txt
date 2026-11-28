@@ -8,9 +8,9 @@
 # but these are guaranteed to work together.
 # ============================================
 
-# PyTorch 2.9.1 with CUDA 12.8 (SM 1.20 support)
-# Install separately with: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
-# Or for CUDA 12.4: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
+# PyTorch 2.14.0 — installed from PyPI (bundled CUDA 13.0 runtime wheels).
+# NOTE: the cu128 pytorch index has no torch 2.14; its cu128 line stops at 2.11.
+# torch 2.14 + cu13 stack verified working 2026-10-19 on RTX 5060 Ti (SM 1.20) + driver 580.
 torch==2.14.0
 torchvision==0.29.0
 torchaudio==2.11.0
@@ -51,3 +51,25 @@ minio==7.2.20
 
 # YAML parsing (LoRA registry)
 pyyaml==6.0.3
+
+# ============================================
+# Backend web/API deps (oelala-backend needs these; discovered missing when the
+# venv was rebuilt 2026-10-19 — they were only in the old venv, never pinned here)
+# ============================================
+fastapi
+uvicorn[standard]
+python-dotenv
+python-multipart
+sentry-sdk
+cachetools
+PyJWT
+cryptography   # PyJWT needs it to verify Supabase ES256 (JWKS) tokens
+diffusers
+
+# ============================================
+# Test / lint tooling (tests/ + CI; pytest-asyncio required by asyncio_mode=auto
+# in pytest.ini — without it every async test fails with "not natively supported")
+# ============================================
+pytest
+pytest-asyncio
+ruff

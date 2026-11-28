@@ -163,3 +163,60 @@ Not yet verified end-to-end:
 # services (systemd only)
 sudo -n systemctl restart oelala-backend oelala-frontend
 ```
+
+## 2026-10-19 — Outage root-cause + venv protection (dsh agent, ai-kvm2)
+
+- **oelala-backend + comfyui down since 2026-10-13 ~10:52 UTC**: systemd `203/EXEC` — the
+  canonical GPU venv `/home/flip/venvs/gpu` → `torch-sm120` (±14 GB) had been deleted
+  (suspected during the 2026-10-11 disk-cleanup pass; "archiving old venvs" rule allowed it).
+- **Fix applied (docs only)**: AGENTS.md rule 11 + `.github/copilot-instructions.md` mark the
+  venv PRODUCTION-CRITICAL and forbid deletion without explicit operator approval.
+  User-level `~/.dsh/AGENTS.md` (dsh-config-private) now protects `/home/flip/venvs/` machine-wide.
+- **Hard protection**: `/home/flip/venvs` is `chattr +i` (verified: `rm -rf` strandt op
+  Operation not permitted). Rebuild = `chattr -i`, then reinstall pinned `requirements.txt`.
+- **RESOLVED 2026-10-19**: venv rebuilt (Python 3.12, 7.4 GB) — torch 2.14.0+cu130 (2 GPUs OK), all pinned oelala + ComfyUI requirements, plus backend web deps (fastapi, uvicorn[standard], python-dotenv, sentry-sdk, cachetools, PyJWT, diffusers, python-multipart) which were NOT in requirements.txt. `oelala-backend`, `comfyui`, `minio`, `oelala-frontend` all active; `GET /health` → 200; `chattr +i` re-applied to `/home/flip/venvs`. NOTE: torch is now cu130 (PyPI default) — the cu128 index has no torch 2.14; consider adding backend web deps to requirements.txt to make the venv rebuildable from a single file.
+
+### 2026-10-19 follow-up — JWT root cause + loose ends closed (dsh agent)
+
+- **JWT rejections fixed**: root cause was a missing `cryptography` package in the rebuilt
+  venv — PyJWT cannot verify Supabase ES256/JWKS tokens without it, so every request with a
+  token was 401'd (unverified fallback disabled by design). Verified fixed: log now shows
+  `JWT verified via JWKS: user=<uuid>` for real traffic, zero rejections. `SUPABASE_JWT_SECRET`
+  is NOT set in `.env` — HS256 path is intentionally dead, JWKS/ES256 is the only active path.
+- `requirements.txt` now includes the backend web/API deps (fastapi, uvicorn[standard],
+  python-dotenv, python-multipart, sentry-sdk, cachetools, PyJWT, cryptography, diffusers)
+  and pytest/ruff (test tooling). Header comment corrected: torch 2.14.0 comes from PyPI
+  (bundled CUDA 13.0 runtime); the cu128 index has no 2.14 release. Changelog fragment
+  `changelog/20261019-venv-rebuild-and-jwt-fix.md`.
+- **End-to-end verified**: `tests/gpu/test_integration.py` → 11 passed (backend healthy,
+  ComfyUI online, object_info, unet/checkpoint models present). Real GPU render queued
+  directly on ComfyUI (SDXL pony checkpoint, 512×512, 6 steps) → `status: success`,
+  output written to `ComfyUI/output/venv_rebuild_smoke_00001_.png`. Backend-authenticated
+  generation was NOT run (requires a real user token — the operator can confirm from the UI).
+- **Venv size**: rebuilt venv is 7.4 GB vs ~14 GB documented for the old one — narrower set:
+  only pinned requirements + ComfyUI deps + backend web deps + pytest/ruff were installed.
+  No intentional feature loss: everything the services ExecStart with is present; if some
+  optional tooling that lived in the old venv is missing, reinstall it explicitly.
+
+### 2026-10-19 follow-up 2 — JWT root cause + full suite green (dsh agent)
+
+- **JWT rejections ROOT CAUSE**: the rebuilt venv lacked `cryptography` — PyJWT cannot
+  verify Supabase ES256/JWKS tokens without it, so every token request 401'd
+  (`ES256 requires 'cryptography' to be installed.`). Installed + pinned. Verified: log
+  shows `JWT verified via JWKS: user=<uuid>` for real traffic, zero rejections. Note:
+  `SUPABASE_JWT_SECRET` is NOT in `.env` — JWKS/ES256 is the only active verification path.
+- **Test suite fully green now**: 664 passed / 8 skipped / 0 failed (non-GPU). Was 89
+  failing right after the rebuild (missing pytest-asyncio), then 9, then 3:
+  - router.dispatch None-user crash (pre-existing regression fda24f6) — guarded now;
+  - wan22 tests fixed for FastAPI >= 0.147 `_IncludedRouter` shape;
+  - storage presigned tests made hermetic (public MinIO endpoint leak);
+  - test_api_v1 credits mock seeded into the singleton (import-order dependent 500s);
+  - pytest / pytest-asyncio / ruff pinned in requirements.txt (test tooling section).
+- **End-to-end GPU verified**: gpu integration suite 11 passed + a real SDXL render
+  queued directly on ComfyUI → `status: success`, PNG in `ComfyUI/output/`. Backend-auth
+  enforced (401 without token). A fully authenticated generation from the UI remains
+  operator-verifiable.
+- **Venv size**: 7.4 GB rebuilt vs ~14 GB old — narrower package set; only pinned deps +
+  ComfyUI + backend web deps + test tooling. ruff: touched files have identical error
+  counts to HEAD (~1851 pre-existing repo-wide findings untouched).
+- Backend restarted with the router fix; /health → 200.

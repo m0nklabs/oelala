@@ -299,15 +299,24 @@ class MediaService:
         return "video"  # Default to video for unknown
 
     def _generate_storage_path(
-        self, user_id: str, filename: str, media_type: str
+        self,
+        user_id: str,
+        filename: str,
+        media_type: str,
+        idempotency_key: Optional[str] = None,
     ) -> str:
-        """Generate storage path for a file."""
-        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-        safe_filename = Path(filename).name.replace(" ", "_")
+        """Generate storage path for a file.
 
-        # Structure: users/{user_id}/{media_type}s/{timestamp}_{filename}
+        Without *idempotency_key* the path carries a wall-clock timestamp.
+        With one, the path is deterministic — a retried upload targets the
+        same key and row instead of spawning duplicates.
+        """
+        safe_filename = Path(filename).name.replace(" ", "_")
+        unique = idempotency_key or datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+
+        # Structure: users/{user_id}/{media_type}s/{unique}_{filename}
         type_folder = f"{media_type}s"  # videos, images, audios
-        return f"users/{user_id}/{type_folder}/{timestamp}_{safe_filename}"
+        return f"users/{user_id}/{type_folder}/{unique}_{safe_filename}"
 
     async def upload(
         self,
@@ -324,6 +333,7 @@ class MediaService:
         duration_seconds: Optional[float] = None,
         is_nsfw: bool = False,
         user_tier: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> MediaRecord:
         """
         Upload a file to storage and create Supabase metadata record.
@@ -342,6 +352,9 @@ class MediaService:
             duration_seconds: Duration for video/audio
             is_nsfw: Whether content is NSFW
             user_tier: User tier for retention policy (auto-fetched if not provided)
+            idempotency_key: When set, the storage path is derived from this
+                instead of the wall clock, so a retried upload overwrites the
+                same object and row instead of creating duplicates.
 
         Returns:
             MediaRecord with full metadata
@@ -358,7 +371,9 @@ class MediaService:
             mime_type = guessed_type or "application/octet-stream"
 
         media_type = self._detect_media_type(mime_type)
-        storage_path = self._generate_storage_path(user_id, filename, media_type)
+        storage_path = self._generate_storage_path(
+            user_id, filename, media_type, idempotency_key=idempotency_key
+        )
 
         # Get user tier for retention policy if not provided
         if user_tier is None:
@@ -428,11 +443,17 @@ class MediaService:
 
             supabase_resp = await self.http_client.post(
                 f"{self.supabase_url}/rest/v1/user_media",
+                params={"on_conflict": "user_id,storage_path"},
                 json=record_data,
-                headers=self._supabase_headers(),
+                headers={
+                    **self._supabase_headers(),
+                    "Prefer": "return=representation,resolution=ignore-duplicates",
+                },
             )
 
-            if supabase_resp.status_code == 201:
+            # 201 = inserted; 200 with empty body = duplicate ignored via
+            # resolution=ignore-duplicates (idempotent retry)
+            if supabase_resp.status_code in (200, 201):
                 result = supabase_resp.json()
                 if isinstance(result, list) and result:
                     result = result[0]
@@ -562,6 +583,37 @@ class MediaService:
                 headers=self._supabase_headers(),
             )
 
+        return True
+
+    async def delete_media_record_by_path(
+        self, user_id: str, storage_path: str
+    ) -> bool:
+        """
+        Delete the user_media row(s) matching (user_id, storage_path).
+
+        Used after an object was removed from storage, so the metadata row
+        cannot outlive its file and the media keeps resurfacing in lists
+        built from Supabase. Returns True when the delete succeeded
+        (zero matching rows is still a success).
+
+        Args:
+            user_id: Owner's UUID
+            storage_path: Full path, e.g. users/{user_id}/videos/file.mp4
+        """
+        if not (self.supabase_url and self.supabase_key):
+            return False
+
+        resp = await self.http_client.delete(
+            f"{self.supabase_url}/rest/v1/user_media",
+            params={
+                "user_id": f"eq.{user_id}",
+                "storage_path": f"eq.{storage_path}",
+            },
+            headers=self._supabase_headers(),
+        )
+        if resp.status_code not in (200, 204):
+            logger.error(f"❌ Supabase row delete failed: {resp.status_code} {resp.text}")
+            return False
         return True
 
     def generate_signed_url(

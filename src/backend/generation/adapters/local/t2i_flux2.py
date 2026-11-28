@@ -15,7 +15,7 @@ Pipeline (flat workflow):
 Notes:
 - No negative prompt (Flux-family uses guidance, not CFG).
 - Uses Flux2Scheduler + EmptyFlux2LatentImage (FLUX.2-specific nodes).
-- Multi-GPU: UNet split over cuda:0 + cuda:1 with CPU offload via DisTorch2.
+- Multi-GPU: UNet split over cuda:0 (5060 Ti) + cuda:1 (3060) with CPU offload via DisTorch2.
 - Text encoder (Mistral3-small fp8, 18GB) is 2x the size of Flux1's T5 —
   loaded on CPU (plenty of RAM) to leave both GPUs for the 20GB UNet.
 - ComfyUI >= 0.31 + ComfyUI-GGUF + ComfyUI-MultiGPU required.
@@ -53,11 +53,12 @@ FLUX2_RESOLUTIONS = {
 # DisTorch2 allocation: spread part of the 19GB UNet across both GPUs and push
 # the bulk to CPU. Verified working on this box (RTX 3060 12GB + RTX 5060 Ti
 # 16GB = 28GB VRAM): loading the compute card too full (>75%) OOMs.
-#   cuda:1 (16GB): 8GB of UNet + activations (~89% util, ~12GB used)
-#   cuda:0 (12GB): 4GB of UNet
+# Device mapping (pinned by UUID in deploy/comfyui.service since 2026-10-22):
+#   cuda:0 (16GB, RTX 5060 Ti): 8GB of UNet + activations (~89% util, ~12GB used)
+#   cuda:1 (12GB, RTX 3060): 4GB of UNet
 #   cpu: rest of the UNet (DisTorch2 streams layers on demand)
-FLUX2_DISTORCH_ALLOC = "cuda:1,8gb;cuda:0,4gb;cpu,*"
-FLUX2_COMPUTE_DEVICE = "cuda:1"
+FLUX2_DISTORCH_ALLOC = "cuda:0,8gb;cuda:1,4gb;cpu,*"
+FLUX2_COMPUTE_DEVICE = "cuda:0"
 FLUX2_VIRTUAL_VRAM_GB = 8.0
 
 

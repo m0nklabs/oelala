@@ -37,6 +37,45 @@ class TestBucketMapping:
         assert _resolve_bucket("archive") == "oelala-archive"
 
 
+class TestRegionPinned:
+    """Presign clients must carry a pinned region.
+
+    Without a region, every presigned_* call first makes a synchronous HTTP
+    GetBucketLocation request. In the backend those calls run on the asyncio
+    event loop, so a slow or down storage node froze the whole server
+    (observed 2026-10-23 via storage.oelala.xyz returning 502). A pinned
+    region makes presigning pure local computation.
+    """
+
+    def test_internal_client_presigns_without_http(self):
+        client = StorageClient(
+            base_url="http://localhost:9000",
+            access_key="test",
+            secret_key="test",
+        )
+        client._minio._url_open = MagicMock(
+            side_effect=AssertionError("presign must not make HTTP calls")
+        )
+        url = client.presigned_get("users", "videos/test.mp4")
+        assert url.startswith("http://localhost:9000")
+        assert "X-Amz-Signature" in url
+
+    def test_public_client_presigns_without_http(self, monkeypatch):
+        monkeypatch.setenv("STORAGE_PUBLIC_NODES", "https://storage.example.invalid")
+        client = StorageClient(
+            base_url="http://localhost:9000",
+            access_key="test",
+            secret_key="test",
+        )
+        assert client._minio_public is not None
+        client._minio_public._url_open = MagicMock(
+            side_effect=AssertionError("presign must not make HTTP calls")
+        )
+        url = client.presigned_get("users", "videos/test.mp4")
+        assert url.startswith("https://storage.example.invalid")
+        assert "X-Amz-Signature" in url
+
+
 class TestResolve:
     """Test _resolve helper for bucket + key decomposition."""
 
@@ -413,6 +452,11 @@ class TestPresignedUrls:
             access_key="test",
             secret_key="test",
         )
+        # Keep the test hermetic: when a dotenv-loading test module ran before
+        # us, the public-endpoint env vars are set and StorageClient builds a
+        # real _minio_public client — presigned_get prefers it over the mocked
+        # _minio and would make real network calls (flaky 502s).
+        self.client._minio_public = None
 
     def test_presigned_get(self):
         mock_minio = MagicMock()

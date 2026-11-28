@@ -1166,25 +1166,14 @@ async def get_recent_logs(
 
 AI_SETTINGS_FILE = Path("/home/flip/oelala/data/ai_settings.json")
 
-DEFAULT_PROMPT_SYSTEM = """You are an expert AI image/video generation prompt engineer.
-Your task is to enhance simple descriptions into detailed, high-quality prompts.
-
-Rules:
-1. Keep the core subject/concept intact
-2. Add visual details: lighting, composition, atmosphere, colors
-3. Add quality boosters at the end: masterpiece, best quality, highly detailed
-4. For negative prompts: focus on common defects to avoid
-5. Be concise but descriptive (max 100 words per prompt)
-6. Output ONLY valid JSON, no markdown, no explanation
-
-Output format (strict JSON):
-{"prompt": "enhanced prompt here", "negative_prompt": "negative prompt here", "motion_prompt": "motion description if requested"}"""
+# System prompts moved to the prompt library (prompt_library.py +
+# data/system_prompts.json, managed via /api/admin/prompts). ai_settings.json
+# keeps only the model selection.
 
 
 class AISettingsUpdate(BaseModel):
     """AI settings update request"""
 
-    prompt_system: Optional[str] = None
     llm_model: Optional[str] = None
     ollama_model: Optional[str] = None  # Deprecated alias, use llm_model
 
@@ -1203,7 +1192,6 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
     ).rstrip("/")
     _default_model = os.getenv("GUARDIAN_MODEL", os.getenv("OLLAMA_MODEL", ""))
     settings = {
-        "prompt_system": DEFAULT_PROMPT_SYSTEM,
         "llm_model": _default_model,
     }
 
@@ -1214,6 +1202,8 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
                 # Migrate legacy key
                 if "ollama_model" in saved and "llm_model" not in saved:
                     saved["llm_model"] = saved.pop("ollama_model")
+                # Legacy key no longer used; prompts live in the prompt library
+                saved.pop("prompt_system", None)
                 settings.update(saved)
         except Exception as e:
             logger.warning(f"Failed to load AI settings: {e}")
@@ -1236,7 +1226,6 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
     return {
         **settings,
         "available_models": available_models,
-        "default_prompt_system": DEFAULT_PROMPT_SYSTEM,
     }
 
 
@@ -1253,7 +1242,6 @@ async def update_ai_settings(
     # Load existing settings
     _default_model = os.getenv("GUARDIAN_MODEL", os.getenv("OLLAMA_MODEL", ""))
     settings = {
-        "prompt_system": DEFAULT_PROMPT_SYSTEM,
         "llm_model": _default_model,
     }
 
@@ -1264,13 +1252,13 @@ async def update_ai_settings(
                 # Migrate legacy key
                 if "ollama_model" in saved and "llm_model" not in saved:
                     saved["llm_model"] = saved.pop("ollama_model")
+                # Legacy key no longer used; prompts live in the prompt library
+                saved.pop("prompt_system", None)
                 settings.update(saved)
         except Exception:
             pass
 
     # Update with new values
-    if update.prompt_system is not None:
-        settings["prompt_system"] = update.prompt_system
     # Support both new llm_model and deprecated ollama_model
     new_model = update.llm_model or update.ollama_model
     if new_model is not None:
@@ -1303,7 +1291,6 @@ async def reset_ai_settings(user: User = Depends(get_current_user)):
         return {
             "success": True,
             "settings": {
-                "prompt_system": DEFAULT_PROMPT_SYSTEM,
                 "llm_model": os.getenv("GUARDIAN_MODEL", os.getenv("OLLAMA_MODEL", "")),
             },
         }

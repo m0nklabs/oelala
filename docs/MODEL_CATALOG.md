@@ -4,9 +4,9 @@
 > run the generator or `--check`. Local root resolved via systemd,
 > mirrors read via the HuggingFace API (read-only).
 
-Entries: **219** — checkpoint: 7, diffusion_model: 12, lora: 131, other: 45, text_encoder: 14, upscaler: 4, vae: 6
+Entries: **232** — checkpoint: 7, diffusion_model: 14, lora: 141, other: 46, text_encoder: 14, upscaler: 4, vae: 6
 
-Families: flux: 3, flux2: 4, krea2: 1, ltx23: 18, minimax_h3: 13, qwen_image_edit: 4, sdxl: 20, unknown: 117, wan22: 18, wan2_2: 21
+Families: flux: 4, flux2: 4, krea2: 2, ltx23: 20, minimax_h3: 16, qwen_image_edit: 4, sdxl: 19, unknown: 124, wan22: 18, wan2_2: 21
 
 Windows-PC probe during generation: unreachable during generation (marked unverified).
 
@@ -15,6 +15,7 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | filename | role | dir | GB | quant | cloud | local | windows | mirror |
 |---|---|---|---|---|---|---|---|---|
 | flux1-dev-fp8.safetensors | checkpoint | checkpoints | 17.25 | fp8 | — | yes | unverified | — |
+| flux1-dev-fp8.safetensors | diffusion_model | diffusion_models | 17.25 | fp8 | — | yes | unverified | — |
 | fluxedUpFluxNSFW_51FP8.safetensors | diffusion_model | diffusion_models | 11.90 | fp8 | — | yes | unverified | — |
 | persephoneFluxNSFWSFW_11FP8.safetensors | diffusion_model | diffusion_models | 11.90 | fp8 | — | yes | unverified | — |
 
@@ -32,6 +33,7 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | filename | role | dir | GB | quant | cloud | local | windows | mirror |
 |---|---|---|---|---|---|---|---|---|
 | krea2_turbo_int8_convrot.safetensors | diffusion_model | diffusion_models | 13.49 | int8_convrot | — | yes | unverified | — |
+| krea2_style_reference.safetensors | lora | loras | 0.46 | unknown | — | yes | unverified | — |
 
 ## ltx23
 
@@ -42,6 +44,8 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | LTX-2.3 - Ahegao Face v1.safetensors | lora | loras | 0.62 | unknown | — | yes | unverified | — |
 | LTX-2.3 - Dildo Ride.safetensors | lora | loras | 1.23 | unknown | — | yes | unverified | — |
 | LTX-2.3 - Orgasm.safetensors | lora | loras | 0.81 | unknown | — | yes | unverified | — |
+| LTX2.3_reasoning_I2V_V3.safetensors | lora | loras | 0.49 | unknown | — | yes | unverified | — |
+| LTX2.3_reasoning_Sulphur-2_I2V_V4.safetensors | lora | loras | 0.81 | unknown | — | yes | unverified | — |
 | SexGod_Nudity_LTX23_v2_0.safetensors | lora | loras | 1.23 | unknown | — | yes | unverified | — |
 | bounceV2_LTX23_I2V.comfy.safetensors | lora | loras | 0.40 | unknown | — | yes | unverified | — |
 | ltx2.3_nsfw_furry.safetensors | lora | loras | 1.23 | unknown | — | yes | unverified | — |
@@ -66,10 +70,13 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | h3ErosMax_beta5_3185144.safetensors | diffusion_model | diffusion_models | 13.67 | unknown | on_demand_download | — | unverified | — |
 | h3ErosMax_beta5_3185154.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
 | minimax_h3_fl2va_pruned_int8_convrot.safetensors | diffusion_model | diffusion_models | 20.97 | int8_convrot | on_demand_download | — | unverified | — |
+| minimax_h3_ref2va_pruned_int8_convrot.safetensors | diffusion_model | diffusion_models | 20.97 | int8_convrot | on_demand_download | — | unverified | — |
+| Minimax_H3_Unlocked_V2.1.safetensors | lora | loras | 0.30 | unknown | — | yes | unverified | — |
 | PenisV2_minimax-h3_epoch60.safetensors | lora | loras | 0.08 | unknown | — | yes | unverified | dump |
 | Vagina_minimax-h3_epoch20.safetensors | lora | loras | 0.08 | unknown | — | yes | unverified | dump |
 | minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors | lora | loras | 1.96 | bf16 | on_demand_download | — | unverified | — |
 | minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors | lora | loras | 1.96 | bf16 | on_demand_download | — | unverified | — |
+| minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors | lora | loras | 1.96 | bf16 | on_demand_download | — | unverified | — |
 | qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors | text_encoder | text_encoders | 15.69 | nvfp4_awq | startup_required | — | unverified | — |
 | minimax_h3_audio_vae_fp32.safetensors | vae | vae | 0.61 | fp32 | startup_required | — | unverified | — |
 | minimax_h3_video_vae_fp16.safetensors | vae | vae | 5.21 | fp16 | startup_required | — | unverified | — |
@@ -104,7 +111,6 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | realcumv5_final.safetensors | lora | loras | 0.46 | unknown | — | yes | unverified | — |
 | realcumv6.55.safetensors | lora | loras | 0.72 | unknown | — | yes | unverified | — |
 | skindentation_v1.safetensors | lora | loras | 0.01 | unknown | — | yes | unverified | — |
-| ip-adapter-faceid-plusv2_sdxl.bin | other | ipadapter | 1.49 | unknown | — | yes | unverified | — |
 | ip-adapter-faceid-plusv2_sdxl_lora.safetensors | other | ipadapter | 0.37 | unknown | — | yes | unverified | — |
 | sdxl_vae.safetensors | vae | vae | 0.33 | unknown | — | yes | unverified | — |
 
@@ -129,7 +135,10 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | DildosoundV1.safetensors | lora | loras | 0.05 | unknown | — | yes | unverified | — |
 | Femdom_Sounding_-_Urethral_Insertion.safetensors | lora | loras | 0.23 | unknown | — | yes | unverified | — |
 | Furry_urethral_label_ver-000007.safetensors | lora | loras | 0.23 | unknown | — | yes | unverified | — |
+| H3_DR34ML4Y_P1.safetensors | lora | loras | 0.59 | unknown | — | yes | unverified | — |
+| H3_VBVR_Pro_attn_only.safetensors | lora | loras | 0.07 | unknown | — | yes | unverified | — |
 | HMCumshot_V1.0.safetensors | lora | loras | 0.31 | unknown | — | yes | unverified | — |
+| HMNSFW-AIO-V2.5.safetensors | lora | loras | 0.09 | unknown | — | yes | unverified | dump |
 | Illustrious_Urethral_Fingering.safetensors | lora | loras | 0.21 | unknown | — | yes | unverified | — |
 | JAV_GTJ130_IL_V1.safetensors | lora | loras | 0.23 | unknown | — | yes | unverified | — |
 | JAV_GTJ130_Pony_V1.safetensors | lora | loras | 0.11 | unknown | — | yes | unverified | — |
@@ -159,7 +168,9 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | bounceV07_fl2va-000230_Intense.safetensors | lora | loras | 0.60 | unknown | — | yes | unverified | — |
 | checkpoint-e100_s1100.safetensors | lora | loras | 0.26 | unknown | — | yes | unverified | — |
 | cum_through_XLP_v1.safetensors | lora | loras | 0.26 | unknown | — | yes | unverified | — |
+| epic_cumshots-MiniMaxH3-ALPHA-CUMSH0T.safetensors | lora | loras | 0.16 | unknown | — | yes | unverified | dump |
 | futanari_urethral_penetration.safetensors | lora | loras | 0.11 | unknown | — | yes | unverified | — |
+| h3_ref2va_furrycumshot_v1-5_5900.safetensors | lora | loras | 0.15 | unknown | — | yes | unverified | — |
 | head_swap_v3_rank_adaptive_fro_098.safetensors | lora | loras | 1.36 | unknown | — | yes | unverified | — |
 | high_noise_model.safetensors | lora | loras | 1.23 | unknown | — | yes | unverified | — |
 | igbaddie-PN.safetensors | lora | loras | 0.23 | unknown | — | yes | unverified | — |
@@ -182,11 +193,12 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | CyberRealistic_Negative_PONY_V2-neg.safetensors | other | embeddings | ? | unknown | — | yes | unverified | — |
 | DR34ML4Y_LTXXX_PREVIEW_RC1.safetensors | other | ltx | 1.23 | unknown | — | — | unverified | — |
 | GFPGANv1.4.pth | other | face_restore | 0.35 | unknown | — | yes | unverified | — |
+| JAV_GTJ130_IL_V1.safetensors | other | sounding | 0.23 | unknown | — | — | unverified | — |
+| JAV_GTJ130_Pony_V1.safetensors | other | sounding | 0.11 | unknown | — | — | unverified | — |
 | Qwen2.5-VL-7B-NSFW-Caption-V3-Q6_K.gguf | other | llm | 6.25 | unknown | — | yes | unverified | — |
 | ToriiGate-v0.4-7B-Q6_K.gguf | other | LLM | 10.80 | unknown | — | yes | unverified | — |
 | ToriiGate-v0.4-7B-Q6_K.gguf | other | llm | 10.80 | unknown | — | yes | unverified | — |
 | apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors | other | mmaudio | 1.97 | fp16 | — | yes | unverified | — |
-| clip-vit-large.safetensors | other | clip_vision | 1.71 | unknown | — | yes | unverified | — |
 | clip_l.safetensors | other | clip | 0.25 | unknown | — | yes | unverified | — |
 | conds.pt | other | TTS | ? | unknown | — | yes | unverified | — |
 | connectors.safetensors | other | connectors | 2.86 | unknown | — | yes | unverified | — |
@@ -208,7 +220,8 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | model-00005-of-00005.safetensors | other | LLM | 1.09 | unknown | — | yes | unverified | — |
 | model.safetensors | other | LLM | 4.26 | unknown | — | yes | unverified | — |
 | model.safetensors | other | smol | 3.42 | unknown | — | yes | unverified | — |
-| pytorch_model.bin | other | clip_vision | 1.71 | unknown | — | yes | unverified | — |
+| ohwx_lydia.safetensors | other | face_loras | 0.09 | unknown | — | — | unverified | — |
+| qwen3vl_4b_fp8_scaled.safetensors | other | clip | 5.24 | fp8_scaled | — | yes | unverified | — |
 | s3gen.pt | other | TTS | 1.06 | unknown | — | yes | unverified | — |
 | sam_vit_b_01ec64.pth | other | sams | 0.38 | unknown | — | yes | unverified | — |
 | seedvr2_ema_3b_fp8_e4m3fn.safetensors | other | SEEDVR2 | 3.39 | fp8_e4m3fn | — | yes | unverified | — |
