@@ -94,6 +94,21 @@ describe('AutoPlayVideo', () => {
     expect(mediaEl().play).toHaveBeenCalledTimes(2)
   })
 
+  it('acts on the last entry of a batched callback', () => {
+    // A delayed callback can deliver several entries at once; the last one is the
+    // current state, so entering-then-leaving in one batch must end paused.
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }, { isIntersecting: false }]))
+    expect(mediaEl().play).not.toHaveBeenCalled()
+    expect(mediaEl().pause).not.toHaveBeenCalled()   // never started, nothing to pause
+  })
+
+  it('starts playing when the batch ends while visible', () => {
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: false }, { isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(1)
+  })
+
   it('pauses on unmount', () => {
     const { unmount } = render(<AutoPlayVideo src="blob:clip" />)
     act(() => observerCallback([{ isIntersecting: true }]))

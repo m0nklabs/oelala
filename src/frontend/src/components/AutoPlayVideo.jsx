@@ -56,7 +56,12 @@ export default function AutoPlayVideo({
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
     const observer = new IntersectionObserver(
-      ([entry]) => {
+      (entries) => {
+        // The spec batches one entry per rendering update; when the callback is
+        // delayed (congested main thread, fast scroll) the batch can hold several,
+        // and only the last one describes the current state.
+        const entry = entries[entries.length - 1]
+        if (!entry) return
         if (entry.isIntersecting) {
           setHasBeenSeen(true)
           if (prefersReducedMotion) return
