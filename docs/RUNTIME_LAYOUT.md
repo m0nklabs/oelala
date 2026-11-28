@@ -10,8 +10,11 @@ The concrete values live in the deployment config.
 ```
 <CHECKOUT>    the git checkout the backend runs from
 <RUNTIME>     host location for runtime data that is not application code
-<CENTER>      the operator's production home: <CENTER>/oelala-prd plus one directory
-              per external concern (comfy, data, minio, supabase)
+<CENTER>      an empty directory the operator picks for the new home; the installer
+              creates one subdirectory per concern inside it (comfy, data, minio, supabase)
+<VENV>        the Python interpreter directory of the service (today the shared GPU venv)
+<VENVS>       the directory on the host that holds virtualenvs
+<ROOT>        the operator's home directory, used for paths outside the layout
 ```
 
 ## Why this exists
@@ -187,7 +190,7 @@ that consumes them:
 | `OLLAMA_BASE` | 3 | fallback source for the Guardian base URL |
 | `OLLAMA_MODEL` | 4 | fallback model name for the Guardian client |
 | `GUARDIAN_BASE_URL` | 4 | `http://localhost:11434`, falling back through `GUARDIAN_BASE` then `OLLAMA_BASE` |
-| `GUARDIAN_MODEL` | 4 | os.getenv("OLLAMA_MODEL", "" |
+| `GUARDIAN_MODEL` | 4 | falls back through `OLLAMA_MODEL`, then `""` |
 | `H3_PROMPT_MODEL` | 1 | "Huihui-Qwen3.5-9B-abliterated" |
 | `HF_LORA_TOKEN` | 2 | "" |
 | `HF_TOKEN` | 2 | — |
@@ -230,7 +233,7 @@ that consumes them:
 | `SUPABASE_ANON_KEY` | 2 | "" |
 | `SUPABASE_JWT_SECRET` | 1 | "" |
 | `SUPABASE_SERVICE_KEY` | 10 | "" / — |
-| `SUPABASE_URL` | 12 | "" / "https://nsbjwhxdkxnyggtuxjjp.supabase.co" / — |
+| `SUPABASE_URL` | 12 | a literal Supabase project URL is hardcoded as the fallback (`admin_api.py`); the deployment's own URL belongs in its environment |
 | `VISION_MODEL` | 1 | "Huihui-gemma-4-26B-A4B-it-abliterated" |
 | `WEBHOOK_DEBUG` | 1 | "false" |
 | `YT_DLP_PATH` | 1 | — |
