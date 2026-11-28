@@ -1,6 +1,6 @@
 /** Tests for the viewport-gated video playback component. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, act } from '@testing-library/react'
+import { render, act, fireEvent } from '@testing-library/react'
 import AutoPlayVideo from '../AutoPlayVideo'
 
 let observerCallback
@@ -125,6 +125,23 @@ describe('AutoPlayVideo', () => {
     expect(mediaEl().play).not.toHaveBeenCalled()
     expect(mediaEl().getAttribute('preload')).toBe('metadata')
     delete window.matchMedia
+  })
+
+  it('does not call load() after play() on the first view (that would abort playback)', () => {
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(1)
+    expect(mediaEl().load).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pause the user chose when the clip scrolls back into view', () => {
+    render(<AutoPlayVideo src="blob:clip" controls />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(1)
+    act(() => { fireEvent.pause(mediaEl()) })
+    act(() => observerCallback([{ isIntersecting: false }]))
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(1)
   })
 
   it('still fetches the metadata under reduced motion, so the frame is not blank', () => {

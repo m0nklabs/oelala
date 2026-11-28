@@ -45,16 +45,22 @@ export default function AutoPlayVideo({
 }) {
   const videoRef = useRef(null)
   const [hasBeenSeen, setHasBeenSeen] = useState(false)
+  // Set only on the reduced-motion path, where play() is never called and therefore
+  // nothing else resumes the deferred load.
+  const [needsMetadataLoad, setNeedsMetadataLoad] = useState(false)
+  const userPausedRef = useRef(false)
+  const programmaticPauseRef = useRef(false)
 
   // Raising preload on an element that already deferred its load does not reliably restart
   // the resource-selection algorithm, so a reduced-motion user (who never triggers play())
-  // kept seeing a blank thumbnail. Once the element is known to be on screen and the
-  // preload attribute has been raised, ask it explicitly.
+  // kept seeing a blank thumbnail. Once the element is on screen and preload has been raised,
+  // ask it explicitly — but ONLY on that path: calling load() after play() aborts the pending
+  // playback (readyState is still 0 at that moment), which left the clip paused on first view.
   useEffect(() => {
-    if (!hasBeenSeen) return
+    if (!needsMetadataLoad) return
     const node = videoRef.current
-    if (node && node.preload !== 'none' && node.readyState === 0) node.load()
-  }, [hasBeenSeen])
+    if (node && node.preload !== 'none') node.load()
+  }, [needsMetadataLoad])
 
   useEffect(() => {
     const node = videoRef.current
@@ -69,7 +75,8 @@ export default function AutoPlayVideo({
       // Nothing can be gated without an observer: degrade to plain autoplay rather
       // than leaving a permanently blank box (preload would stay "none").
       setHasBeenSeen(true)
-      if (!prefersReducedMotion) {
+      if (prefersReducedMotion) setNeedsMetadataLoad(true)
+      else if (!userPausedRef.current) {
         const played = node.play()
         if (played && typeof played.catch === 'function') played.catch(() => {})
       }
@@ -85,12 +92,20 @@ export default function AutoPlayVideo({
         if (!entry) return
         if (entry.isIntersecting) {
           setHasBeenSeen(true)
-          if (prefersReducedMotion) return
+          if (prefersReducedMotion) {
+            // No play() on this path, so nothing else resumes the deferred load.
+            setNeedsMetadataLoad(true)
+            return
+          }
+          // A pause the user chose must survive scrolling away and back.
+          if (userPausedRef.current) return
           // Autoplay can still be refused; never let the promise reject loudly.
           const played = node.play()
           if (played && typeof played.catch === 'function') played.catch(() => {})
         } else if (!node.paused) {
+          programmaticPauseRef.current = true
           node.pause()
+          programmaticPauseRef.current = false
         }
       },
       { rootMargin, threshold }
@@ -99,7 +114,11 @@ export default function AutoPlayVideo({
     observer.observe(node)
     return () => {
       observer.disconnect()
-      if (!node.paused) node.pause()
+      if (!node.paused) {
+        programmaticPauseRef.current = true
+        node.pause()
+        programmaticPauseRef.current = false
+      }
     }
     // `src` is in the deps on purpose: when the same player is reused for a new
     // result (Output Panel keeps one panel per tool), React patches the existing
@@ -108,8 +127,19 @@ export default function AutoPlayVideo({
     // reports the element's current visibility and therefore starts playback.
   }, [src, rootMargin, threshold])
 
+  // A pause the user made with the controls must not be overridden when the clip scrolls back
+  // into view; our own pause (leaving the viewport) must not count as a user pause.
+  const handlePause = () => {
+    if (!programmaticPauseRef.current) userPausedRef.current = true
+  }
+  const handlePlay = () => {
+    userPausedRef.current = false
+  }
+
   return (
     <video
+      onPause={handlePause}
+      onPlay={handlePlay}
       ref={videoRef}
       src={src}
       className={className}
