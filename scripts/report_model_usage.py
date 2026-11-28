@@ -48,9 +48,13 @@ def _iter_weight_files(root: Path):
     if not root.is_dir():
         return
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in WEIGHT_SUFFIXES:
+        if path.suffix.lower() not in WEIGHT_SUFFIXES:
             continue
+        # No separate is_file() probe: it swallows ENOENT and would return before the guard
+        # below could ever fire, hiding the very race this protects against.
         try:
+            if not path.is_file():
+                continue
             if path.is_symlink():
                 target = path.resolve()
                 size = target.stat().st_size if target.exists() else 0
