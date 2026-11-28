@@ -46,6 +46,16 @@ export default function AutoPlayVideo({
   const videoRef = useRef(null)
   const [hasBeenSeen, setHasBeenSeen] = useState(false)
 
+  // Raising preload on an element that already deferred its load does not reliably restart
+  // the resource-selection algorithm, so a reduced-motion user (who never triggers play())
+  // kept seeing a blank thumbnail. Once the element is known to be on screen and the
+  // preload attribute has been raised, ask it explicitly.
+  useEffect(() => {
+    if (!hasBeenSeen) return
+    const node = videoRef.current
+    if (node && node.preload !== 'none' && node.readyState === 0) node.load()
+  }, [hasBeenSeen])
+
   useEffect(() => {
     const node = videoRef.current
     if (!node) return undefined

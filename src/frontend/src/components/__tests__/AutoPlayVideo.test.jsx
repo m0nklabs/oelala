@@ -32,6 +32,7 @@ beforeEach(() => {
     Object.defineProperty(this, 'paused', { value: false, writable: true, configurable: true })
     return Promise.resolve()
   })
+  HTMLMediaElement.prototype.load = vi.fn()
   HTMLMediaElement.prototype.pause = vi.fn(function () {
     Object.defineProperty(this, 'paused', { value: true, writable: true, configurable: true })
   })
@@ -123,6 +124,16 @@ describe('AutoPlayVideo', () => {
     act(() => observerCallback([{ isIntersecting: true }]))
     expect(mediaEl().play).not.toHaveBeenCalled()
     expect(mediaEl().getAttribute('preload')).toBe('metadata')
+    delete window.matchMedia
+  })
+
+  it('still fetches the metadata under reduced motion, so the frame is not blank', () => {
+    // play() is what normally resumes a deferred load; without it the element must be
+    // asked explicitly, or a reduced-motion user sees an empty box with no duration.
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addListener: vi.fn(), removeListener: vi.fn() })
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().load).toHaveBeenCalled()
     delete window.matchMedia
   })
 
