@@ -45,7 +45,9 @@ def test_defaults_stay_inside_the_checkout(clean_env):
     assert project_paths.frontend_dir() == CHECKOUT / "src" / "frontend"
     assert project_paths.comfyui_dir() == CHECKOUT / "ComfyUI"
     assert project_paths.comfyui_output_dir() == CHECKOUT / "ComfyUI" / "output"
-    assert project_paths.comfyui_loras_dir() == CHECKOUT / "ComfyUI" / "models" / "loras"
+    assert (
+        project_paths.comfyui_loras_dir() == CHECKOUT / "ComfyUI" / "models" / "loras"
+    )
     assert project_paths.media_generated_dir() == CHECKOUT / "media" / "generated"
 
 
@@ -62,7 +64,9 @@ def test_defaults_stay_inside_the_checkout(clean_env):
         ("COMFYUI_LORAS_DIR", "comfyui_loras_dir"),
     ],
 )
-def test_override_moves_the_path_out_of_the_checkout(clean_env, tmp_path, env_var, helper):
+def test_override_moves_the_path_out_of_the_checkout(
+    clean_env, tmp_path, env_var, helper
+):
     target = tmp_path / "runtime"
     clean_env.setenv(env_var, str(target))
     resolved = getattr(project_paths, helper)()
@@ -81,9 +85,25 @@ def test_relative_override_is_refused_with_a_warning(clean_env, caplog):
     clean_env.setenv("OELALA_DATA_DIR", "oelala-data")
     with caplog.at_level("WARNING"):
         resolved = project_paths.data_dir()
-    assert resolved == CHECKOUT / "data", "the default must win over an unusable override"
-    assert any("not an absolute path" in record.getMessage() for record in caplog.records), \
-        "the operator must be told, not silently ignored"
+    assert resolved == CHECKOUT / "data", (
+        "the default must win over an unusable override"
+    )
+    assert any(
+        "not an absolute path" in record.getMessage() for record in caplog.records
+    ), "the operator must be told, not silently ignored"
+
+
+def test_relative_override_warns_only_once(clean_env, caplog):
+    """Every helper calls _override on every call; one mistake must not flood the log."""
+    clean_env.setenv("OELALA_DATA_DIR", "somewhere")
+    project_paths._WARNED_RELATIVE.clear()
+    with caplog.at_level("WARNING"):
+        project_paths.data_dir()
+        project_paths.data_dir()
+        project_paths.data_dir()
+    warnings = [r for r in caplog.records if "not an absolute path" in r.getMessage()]
+    assert len(warnings) == 1, f"expected one warning, got {len(warnings)}"
+    project_paths._WARNED_RELATIVE.clear()
 
 
 def test_home_relative_override_is_expanded(clean_env):

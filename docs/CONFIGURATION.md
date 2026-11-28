@@ -46,8 +46,16 @@ Semantics, all covered by `tests/test_project_paths.py`:
 
 ## A deployment that keeps data out of the checkout
 
+`OELALA_ENV_FILE` is special: it is read from the **process environment** before any env file is
+loaded, so writing it inside `.env` is inert — it would have to be parsed first to know which file
+to parse. On a systemd deployment it belongs in the unit:
+
 ```ini
-OELALA_ENV_FILE=/path/to/oelala.env
+# in the unit, not in a file
+[Service]
+Environment=OELALA_ENV_FILE=/path/to/oelala.env
+
+# then, inside /path/to/oelala.env (or the backend's own .env)
 OELALA_DATA_DIR=/path/to/oelala-data
 OELALA_LOGS_DIR=/path/to/oelala-logs
 OELALA_MEDIA_DIR=/path/to/oelala-media/generated

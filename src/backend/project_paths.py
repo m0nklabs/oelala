@@ -25,6 +25,11 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+#: Variables already warned about. Every helper calls _override on every call, so an
+#: unconditional warning turns one misconfiguration into a stream of identical lines.
+_WARNED_RELATIVE: set[str] = set()
+
+
 def _override(env_var: str, default: Path) -> Path:
     """Return ``$env_var`` when it is set, else ``default``.
 
@@ -39,6 +44,9 @@ def _override(env_var: str, default: Path) -> Path:
         return default
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
+        if env_var in _WARNED_RELATIVE:
+            return default
+        _WARNED_RELATIVE.add(env_var)
         logger.warning(
             "%s=%r is not an absolute path; falling back to %s. A relative root would make "
             "every derived path depend on the service's working directory.",
