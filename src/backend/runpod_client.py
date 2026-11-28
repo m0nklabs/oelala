@@ -55,7 +55,16 @@ RUNPOD_GRAPHQL = "https://api.runpod.io/graphql"
 
 
 # Job status mapping from RunPod → internal
-def _endpoint_rejection(resp: httpx.Response, endpoint_id: str, action: str) -> RuntimeError:
+class EndpointRejected(RuntimeError):
+    """A RunPod endpoint refused a submission.
+
+    A named type so callers can distinguish "the endpoint said no" (paused, throttled,
+    misconfigured) from a transport failure — including when the old behaviour was an
+    ``httpx.HTTPStatusError`` from ``raise_for_status()``.
+    """
+
+
+def _endpoint_rejection(resp: httpx.Response, endpoint_id: str, action: str) -> EndpointRejected:
     """Build a RuntimeError that carries RunPod's own words.
 
     RunPod answers a rejection in the body, not in the status line — a paused endpoint
@@ -67,7 +76,7 @@ def _endpoint_rejection(resp: httpx.Response, endpoint_id: str, action: str) -> 
         detail = resp.json().get("detail", "")
     except Exception:  # noqa: BLE001 - the body may be empty or not JSON at all
         detail = (resp.text or "").strip()[:300]
-    return RuntimeError(
+    return EndpointRejected(
         f"RunPod endpoint {endpoint_id} rejected the {action} "
         f"(HTTP {resp.status_code}): {detail or resp.reason_phrase}"
     )

@@ -9,7 +9,7 @@ import pytest
 backend_dir = Path(__file__).parent.parent / "src" / "backend"
 sys.path.insert(0, str(backend_dir))
 
-from runpod_client import RunPodClient
+from runpod_client import EndpointRejected, RunPodClient
 
 
 def test_init_uses_endpoint_list_when_default_missing(monkeypatch):
@@ -116,7 +116,7 @@ async def test_submit_workflow_surfaces_the_endpoint_detail(monkeypatch):
     client._http.is_closed = False
     client._http.post = AsyncMock(return_value=paused)
 
-    with pytest.raises(RuntimeError) as excinfo:
+    with pytest.raises(EndpointRejected) as excinfo:
         await client.submit_workflow({"1": {"class_type": "KSampler"}})
 
     message = str(excinfo.value)
@@ -137,7 +137,7 @@ async def test_submit_workflow_falls_back_to_the_body_text(monkeypatch):
         return_value=_response(502, text="  upstream connect error  ", reason_phrase="Bad Gateway")
     )
 
-    with pytest.raises(RuntimeError) as excinfo:
+    with pytest.raises(EndpointRejected) as excinfo:
         await client.submit_workflow({"1": {"class_type": "KSampler"}})
 
     assert "upstream connect error" in str(excinfo.value)
@@ -159,7 +159,7 @@ async def test_submit_workflow_sync_surfaces_the_endpoint_detail(monkeypatch):
         )
     )
 
-    with pytest.raises(RuntimeError) as excinfo:
+    with pytest.raises(EndpointRejected) as excinfo:
         await client.submit_workflow_sync({"1": {"class_type": "KSampler"}})
 
     assert "max_workers=0" in str(excinfo.value)
