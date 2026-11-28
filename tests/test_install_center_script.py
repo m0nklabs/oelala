@@ -98,3 +98,77 @@ def test_missing_virtualenv_fails_preflight(tmp_path):
     assert result.returncode == 3
     assert "no python at" in result.stderr
     assert not center.exists()
+
+
+# ---------------------------------------------------------------------------
+# Safety claims the changelog and runbook make, which must be pinned or they rot.
+# ---------------------------------------------------------------------------
+
+
+def _make_source_repo(path: Path) -> Path:
+    """A tiny local repository the installer can clone from (no network)."""
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    (path / ".env.example").write_text("SUPABASE_URL=https://xxxxx.test.invalid\n")
+    (path / "README.md").write_text("source repo\n")
+    subprocess.run(["git", "-C", str(path), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(path), "-c", "user.email=t@t.invalid", "-c", "user.name=t",
+         "commit", "-q", "-m", "init"],
+        check=True,
+    )
+    return path
+
+
+def test_center_inside_a_checkout_is_refused(tmp_path):
+    """`--center <checkout>/center` is the easy mistake; it must stop in preflight."""
+    legacy = tmp_path / "legacy"
+    _make_source_repo(legacy)
+    center = legacy / "newcenter"
+
+    result = run("--center", str(center), "--apply", *OFFLINE)
+
+    assert result.returncode == 3
+    assert "lives inside the checkout" in result.stderr
+    assert not center.exists()
+
+
+def test_missing_option_value_is_a_usage_error():
+    result = run("--center")
+    assert result.returncode == 2, result.returncode
+    assert "needs a value" in result.stderr
+    assert "Usage: install-center.sh" in result.stderr
+
+
+def test_dirty_clone_is_refused_not_reset(tmp_path):
+    """The runbook promises a clone with local changes is never touched."""
+    source = _make_source_repo(tmp_path / "source")
+    center = tmp_path / "center"
+    first = run("--center", str(center), "--repo", str(source), "--apply",
+                "--skip-backend", "--skip-frontend")
+    assert first.returncode == 0, first.stderr
+
+    clone = center / "oelala-prd"
+    dirty = clone / "LOCAL-WORK.txt"
+    dirty.write_text("uncommitted\n")
+
+    second = run("--center", str(center), "--repo", str(source), "--apply",
+                 "--skip-backend", "--skip-frontend")
+    assert second.returncode == 0, second.stderr
+    assert "has local changes" in second.stderr
+    assert dirty.exists(), "the installer must not touch a dirty clone"
+
+
+def test_existing_env_is_never_overwritten(tmp_path):
+    """The runbook promises `.env` is seeded only when absent."""
+    source = _make_source_repo(tmp_path / "source")
+    center = tmp_path / "center"
+    assert run("--center", str(center), "--repo", str(source), "--apply",
+               "--skip-backend", "--skip-frontend").returncode == 0
+
+    env_file = center / "oelala-prd" / ".env"
+    env_file.write_text("SUPABASE_URL=https://real.test.invalid\n")
+
+    assert run("--center", str(center), "--repo", str(source), "--apply",
+               "--skip-backend", "--skip-frontend").returncode == 0
+    assert env_file.read_text() == "SUPABASE_URL=https://real.test.invalid\n"

@@ -62,12 +62,22 @@ do_it() {
   fi
 }
 
+# Read the value of an option, refusing to run on with a bash parameter error:
+# the documented contract is exit 2 + usage text, not whatever ${2:?} produces.
+need_value() {
+  if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+    printf 'option %s needs a value\n\n' "$1" >&2
+    usage >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --center)   CENTER="${2:?--center needs a value}"; shift 2 ;;
-    --repo)     REPO_URL="${2:?--repo needs a value}"; shift 2 ;;
-    --branch)   BRANCH="${2:?--branch needs a value}"; shift 2 ;;
-    --venv)     VENV="${2:?--venv needs a value}"; shift 2 ;;
+    --center)   need_value "$@"; CENTER="$2"; shift 2 ;;
+    --repo)     need_value "$@"; REPO_URL="$2"; shift 2 ;;
+    --branch)   need_value "$@"; BRANCH="$2"; shift 2 ;;
+    --venv)     need_value "$@"; VENV="$2"; shift 2 ;;
     --skip-code)     SKIP_CODE=1; shift ;;
     --skip-backend)  SKIP_BACKEND=1; shift ;;
     --skip-frontend) SKIP_FRONTEND=1; shift ;;
@@ -90,11 +100,22 @@ preflight() {
     [ -x "${VENV}/bin/python" ] || { warn "no python at ${VENV}/bin/python"; missing=1; }
   fi
   # The layout must not live inside another checkout: that would recreate the exact
-  # code-and-data-in-one-tree problem this layout exists to remove.
+  # code-and-data-in-one-tree problem this layout exists to remove. Check the center
+  # itself AND every ancestor — `--center <checkout>/center` is the easy mistake.
   if [ -e "${CENTER}/.git" ]; then
     warn "${CENTER} is itself a git checkout; pick a plain directory"
     missing=1
   fi
+  local probe
+  probe=$(cd "${CENTER}" 2>/dev/null && pwd || dirname "${CENTER}")
+  while [ -n "$probe" ] && [ "$probe" != "/" ]; do
+    if [ -e "${probe}/.git" ]; then
+      warn "${CENTER} lives inside the checkout at ${probe}; pick a directory outside it"
+      missing=1
+      break
+    fi
+    probe=$(dirname "$probe")
+  done
   [ "$missing" -eq 0 ] || exit 3
   log "   ok (center: ${CENTER})"
 }
@@ -136,6 +157,10 @@ sync_code() {
 install_backend() {
   step "backend dependencies"
   if [ "$SKIP_BACKEND" -eq 1 ]; then log "   skipped (--skip-backend)"; return 0; fi
+  if [ ! -d "$APP_DIR" ]; then
+    log "   skipped: no clone at ${APP_DIR} (run without --skip-code first)"
+    return 0
+  fi
   if [ -z "$VENV" ]; then
     log "   skipped: no --venv given. Point it at the deployment virtualenv, e.g."
     log "            --venv ${CENTER}/oelala-gpuvenv"
@@ -152,6 +177,10 @@ install_backend() {
 install_frontend() {
   step "frontend"
   if [ "$SKIP_FRONTEND" -eq 1 ]; then log "   skipped (--skip-frontend)"; return 0; fi
+  if [ ! -d "$APP_DIR" ]; then
+    log "   skipped: no clone at ${APP_DIR} (run without --skip-code first)"
+    return 0
+  fi
   local fe="${APP_DIR}/src/frontend"
   if [ -d "${fe}/node_modules" ]; then
     log "   present: node_modules (npm ci refreshes it from the lockfile)"

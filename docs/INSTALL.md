@@ -60,9 +60,15 @@ The virtualenv is the one piece that is **not** created by a script, because it 
 that were chosen deliberately and a wrong wheel is expensive to discover at runtime. Two facts
 govern moving it:
 
-1. The existing venv directory is commonly **immutable** (`chattr +i`) precisely so that an
-   accidental delete cannot take the production services down. Unlocking it is an explicit,
-   operator-approved step: `sudo chattr -i <OLD_VENV_PARENT>`.
+1. The existing venv is commonly **immutable** (`chattr +i`) precisely so that an accidental delete
+   cannot take the production services down. Find out *which* path carries the flag before
+   unlocking — it may be the venv directory itself or its parent, and unlocking the wrong one leaves
+   the delete failing with `Operation not permitted`:
+
+   ```bash
+   lsattr -d <OLD_VENV> <OLD_VENV_PARENT>    # shows the immutable ('i') attribute per path
+   sudo chattr -i <THE_PATH_THAT_SHOWS_i>    # explicit, operator-approved step
+   ```
 2. Three units share it — backend, frontend and ComfyUI — so repointing it is a joint change, not a
    per-service one.
 
