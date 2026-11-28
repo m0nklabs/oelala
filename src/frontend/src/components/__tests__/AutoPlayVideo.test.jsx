@@ -144,6 +144,32 @@ describe('AutoPlayVideo', () => {
     expect(mediaEl().play).toHaveBeenCalledTimes(1)
   })
 
+  it('does not let a pause on the previous clip silence the replacement', () => {
+    // The Output Panel reuses one player for a new result; state from the old clip must not
+    // carry over or the fresh result sits paused.
+    const { rerender } = render(<AutoPlayVideo src="blob:first" controls />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    act(() => { fireEvent.pause(mediaEl()) })
+    expect(mediaEl().play).toHaveBeenCalledTimes(1)
+
+    rerender(<AutoPlayVideo src="blob:second" controls />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the reduced-motion load flag when the src changes', () => {
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addListener: vi.fn(), removeListener: vi.fn() })
+    const { rerender } = render(<AutoPlayVideo src="blob:first" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().load).toHaveBeenCalledTimes(1)
+
+    rerender(<AutoPlayVideo src="blob:second" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    // the new clip is loaded once for its own frame, not stuck on the old flag
+    expect(mediaEl().load).toHaveBeenCalledTimes(2)
+    delete window.matchMedia
+  })
+
   it('still fetches the metadata under reduced motion, so the frame is not blank', () => {
     // play() is what normally resumes a deferred load; without it the element must be
     // asked explicitly, or a reduced-motion user sees an empty box with no duration.

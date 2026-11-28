@@ -66,6 +66,11 @@ export default function AutoPlayVideo({
     const node = videoRef.current
     if (!node) return undefined
 
+    // A new src means a new clip: the previous clip's reduced-motion load flag and any
+    // pause the user made on it must not carry over, or the replacement never starts.
+    setNeedsMetadataLoad(false)
+    userPausedRef.current = false
+
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
