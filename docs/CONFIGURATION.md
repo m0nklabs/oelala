@@ -39,6 +39,12 @@ Semantics, all covered by `tests/test_project_paths.py`:
 - **Blank is unset.** `OELALA_DATA_DIR=` (or whitespace) is not an override; it does not become the
   working directory.
 - **`~` is expanded**, so a home-relative root can be written literally.
+- **Verified against the live deployment.** The compatibility guarantee below only holds if no
+  existing deployment already defines one of the new names, so it was checked, not assumed:
+  `grep` over the production `.env` and `systemctl cat` over the four units found **none** of
+  `OELALA_DATA_DIR`, `OELALA_LOGS_DIR`, `OELALA_MEDIA_DIR`, `OELALA_WORKFLOWS_DIR`,
+  `OELALA_FRONTEND_DIR`, `COMFYUI_DIR`, `COMFYUI_OUTPUT_DIR`, `COMFYUI_LORAS_DIR`
+  (2026-11-28). Re-run that check before adopting these keys anywhere else.
 - **Children follow their parent.** Moving `COMFYUI_DIR` carries `COMFYUI_OUTPUT_DIR` and
   `COMFYUI_LORAS_DIR` with it, unless those carry an explicit override of their own.
 - **Not every directory is created for you.** Measured against the code on 2026-11-28:

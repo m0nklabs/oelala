@@ -34,7 +34,11 @@ def clean_env(monkeypatch):
         "COMFYUI_LORAS_DIR",
     ):
         monkeypatch.delenv(var, raising=False)
-    return monkeypatch
+    # Module-global state too: one test's relative override must not silence another test's
+    # warning, and a failure mid-test must not leak into the next one.
+    project_paths._WARNED_RELATIVE.clear()
+    yield monkeypatch
+    project_paths._WARNED_RELATIVE.clear()
 
 
 def test_defaults_stay_inside_the_checkout(clean_env):
@@ -96,14 +100,12 @@ def test_relative_override_is_refused_with_a_warning(clean_env, caplog):
 def test_relative_override_warns_only_once(clean_env, caplog):
     """Every helper calls _override on every call; one mistake must not flood the log."""
     clean_env.setenv("OELALA_DATA_DIR", "somewhere")
-    project_paths._WARNED_RELATIVE.clear()
     with caplog.at_level("WARNING"):
         project_paths.data_dir()
         project_paths.data_dir()
         project_paths.data_dir()
     warnings = [r for r in caplog.records if "not an absolute path" in r.getMessage()]
     assert len(warnings) == 1, f"expected one warning, got {len(warnings)}"
-    project_paths._WARNED_RELATIVE.clear()
 
 
 def test_home_relative_override_is_expanded(clean_env):
