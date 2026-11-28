@@ -83,11 +83,25 @@ logs/              2
 workflows/         2
 ```
 
-The same sweep over `scripts/` finds **29** further literals, concentrated in the one-off tools
-(`misc/rename_qwen.py` 6, `generate_sfw_batch.py` 4, `upload_with_dates.py` 2,
-`minio-backup-mirror.sh` 2, `check_db_state.py` 2, …). They are scripts rather than service code, so
-they do not break production, but they carry the same "read the source to learn where things live"
-cost and get the same treatment in [#283].
+The same sweep over `scripts/` finds **29** literals in 18 files. They are scripts rather than
+service code, so they do not break production, but they carry the same "read the source to learn
+where things live" cost and get the same treatment in [#283]:
+
+| file | n | what it points at |
+|---|---|---|
+| `scripts/misc/rename_qwen.py` | 6 | `<CHECKOUT>/ComfyUI/models/…` and workflow JSON paths |
+| `scripts/generate_sfw_batch.py` | 4 | `<CHECKOUT>/generated`, `ComfyUI/{output,input}`, a workflow JSON |
+| `scripts/upload_with_dates.py` | 2 | `<ROOT>/legacy-backups/` |
+| `scripts/minio-backup-mirror.sh` | 2 | `<CHECKOUT>/logs/minio-mirror.log`, `/usr/local/bin/mc` |
+| `scripts/check_db_state.py` | 2 | `<CHECKOUT>` and `<CHECKOUT>/.env` |
+| `scripts/migrate_gallery_likes.py` | 1 | `<CHECKOUT>/.env` |
+| `scripts/upload_loras_to_hf.py` | 1 | the SSD LoRA root (same family as #256) |
+| `scripts/mirror_civitai_model.py` | 1 | an SSD checkpoint root |
+| `scripts/start_web.sh`, `generate-gource.sh` | 2 | `<CHECKOUT>` |
+| `scripts/analyze_ui_logs.py`, `comfy_monitor.py`, `comfy_run.py` | 3 | `<CHECKOUT>/logs`, output prefixes |
+| `scripts/test_sfw_generation.py`, `test_multigpu_wan.py`, `build_*`, `sync_loras_hf.py` | 5 | `<CHECKOUT>/…` and model roots |
+
+Each is a one-off helper that assumed the checkout layout; none is reachable from the service.
 
 ### Per-directory verdicts
 
@@ -187,6 +201,15 @@ generated from the source, so [#282] can use it as its inventory rather than re-
 | `WEBHOOK_DEBUG` | 1 | "false" |
 | `YT_DLP_PATH` | 1 | — |
 
+`ADMIN_DISK_ROOTS` is missing from the table above and is listed here instead: it is read
+through a module constant (`os.getenv(DISK_ROOTS_ENV)`), so a scan for literal `os.getenv("KEY")`
+calls — which is how the table was generated — cannot see it. Any future reader regenerating this
+inventory must grep for the *pattern* and for module-level key constants, not just literals.
+
+| variable | sites | default in code |
+|---|---|---|
+| `ADMIN_DISK_ROOTS` | 1 (`project_paths.py`) | empty — comma-separated `name=path` pairs for the admin disk panel |
+
 Three observations the inventory makes obvious:
 
 - only a handful carry a documented default in `.env.example`; the rest are discovered by grep;
@@ -255,3 +278,4 @@ grep -rnE '["'"'"']/tmp/[A-Za-z0-9_.-]+' src/backend --include='*.py'
 [#283]: https://github.com/m0nklabs/oelala/issues/283
 [#284]: https://github.com/m0nklabs/oelala/issues/284
 [#285]: https://github.com/m0nklabs/oelala/issues/285
+[#288]: https://github.com/m0nklabs/oelala/issues/288
