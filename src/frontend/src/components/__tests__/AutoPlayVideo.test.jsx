@@ -1,0 +1,98 @@
+/** Tests for the viewport-gated video playback component. */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, act } from '@testing-library/react'
+import AutoPlayVideo from '../AutoPlayVideo'
+
+let observerCallback
+
+class MockIntersectionObserver {
+  constructor(callback) {
+    observerCallback = callback
+    this.observe = vi.fn()
+    this.disconnect = vi.fn()
+    this.unobserve = vi.fn()
+  }
+}
+
+const mediaEl = () => document.querySelector('video')
+
+beforeEach(() => {
+  // jsdom does not implement media playback: make play/pause observable and keep
+  // the element's paused flag consistent so the pause-when-leaving branch runs.
+  HTMLMediaElement.prototype.play = vi.fn(function () {
+    Object.defineProperty(this, 'paused', { value: false, writable: true, configurable: true })
+    return Promise.resolve()
+  })
+  HTMLMediaElement.prototype.pause = vi.fn(function () {
+    Object.defineProperty(this, 'paused', { value: true, writable: true, configurable: true })
+  })
+  global.IntersectionObserver = MockIntersectionObserver
+  observerCallback = undefined
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  delete global.IntersectionObserver
+})
+
+describe('AutoPlayVideo', () => {
+  it('starts paused and downloads nothing before it is seen', () => {
+    render(<AutoPlayVideo src="blob:clip" />)
+    expect(mediaEl().getAttribute('preload')).toBe('none')
+    expect(mediaEl().play).not.toHaveBeenCalled()
+  })
+
+  it('plays when it scrolls into view', () => {
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalled()
+    expect(mediaEl().getAttribute('preload')).toBe('metadata')
+  })
+
+  it('pauses when it leaves the viewport', () => {
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    act(() => observerCallback([{ isIntersecting: false }]))
+    expect(mediaEl().pause).toHaveBeenCalled()
+  })
+
+  it('replays when scrolled back into view', () => {
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    act(() => observerCallback([{ isIntersecting: false }]))
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).toHaveBeenCalledTimes(2)
+  })
+
+  it('pauses on unmount', () => {
+    const { unmount } = render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    const video = mediaEl()
+    unmount()
+    expect(video.pause).toHaveBeenCalled()
+  })
+
+  it('does not autoplay when the user prefers reduced motion', () => {
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addListener: vi.fn(), removeListener: vi.fn() })
+    render(<AutoPlayVideo src="blob:clip" />)
+    act(() => observerCallback([{ isIntersecting: true }]))
+    expect(mediaEl().play).not.toHaveBeenCalled()
+    expect(mediaEl().getAttribute('preload')).toBe('metadata')
+    delete window.matchMedia
+  })
+
+  it('still renders when IntersectionObserver is unavailable', () => {
+    delete global.IntersectionObserver
+    render(<AutoPlayVideo src="blob:clip" />)
+    expect(mediaEl()).toBeTruthy()
+  })
+
+  it('forwards media attributes', () => {
+    render(<AutoPlayVideo src="blob:clip" className="thumb" style={{ objectFit: 'cover' }} controls />)
+    const video = mediaEl()
+    expect(video.className).toBe('thumb')
+    expect(video.getAttribute('controls')).not.toBeNull()
+    expect(video.muted).toBe(true)
+    expect(video.loop).toBe(true)
+  })
+})
