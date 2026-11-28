@@ -64,6 +64,25 @@ class EndpointRejected(RuntimeError):
     """
 
 
+def _rejection_hint(resp: httpx.Response) -> str:
+    """RunPod's own words, in order of usefulness.
+
+    ``detail`` is what a paused or throttled endpoint returns, but a proxy in front of it may
+    answer with ``{"error": ...}`` instead, and a non-JSON body still has text worth showing.
+    Only when none of that yields anything does the caller fall back to the reason phrase.
+    """
+    try:
+        payload = resp.json()
+    except Exception:  # noqa: BLE001 - the body may be empty or not JSON at all
+        return (resp.text or "").strip()[:300]
+    if isinstance(payload, dict):
+        for key in ("detail", "error", "message"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:300]
+    return (resp.text or "").strip()[:300]
+
+
 def _endpoint_rejection(
     resp: httpx.Response, endpoint_id: str, action: str
 ) -> EndpointRejected:
@@ -74,13 +93,9 @@ def _endpoint_rejection(
     bare ``raise_for_status()`` hides exactly the part an operator needs, which is how a
     paused endpoint first looked like a generic 500.
     """
-    try:
-        detail = resp.json().get("detail", "")
-    except Exception:  # noqa: BLE001 - the body may be empty or not JSON at all
-        detail = (resp.text or "").strip()[:300]
     return EndpointRejected(
         f"RunPod endpoint {endpoint_id} rejected the {action} "
-        f"(HTTP {resp.status_code}): {detail or resp.reason_phrase}"
+        f"(HTTP {resp.status_code}): {_rejection_hint(resp) or resp.reason_phrase}"
     )
 
 

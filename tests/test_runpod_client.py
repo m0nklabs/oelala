@@ -109,7 +109,9 @@ async def test_submit_workflow_surfaces_the_endpoint_detail(monkeypatch):
     client = RunPodClient(api_key="test-key")
     paused = _response(
         409,
-        json_body={"detail": "Endpoint is paused (max_workers=0). Set max_workers > 0 to accept work."},
+        json_body={
+            "detail": "Endpoint is paused (max_workers=0). Set max_workers > 0 to accept work."
+        },
         reason_phrase="Conflict",
     )
     client._http = MagicMock()
@@ -134,7 +136,9 @@ async def test_submit_workflow_falls_back_to_the_body_text(monkeypatch):
     client._http = MagicMock()
     client._http.is_closed = False
     client._http.post = AsyncMock(
-        return_value=_response(502, text="  upstream connect error  ", reason_phrase="Bad Gateway")
+        return_value=_response(
+            502, text="  upstream connect error  ", reason_phrase="Bad Gateway"
+        )
     )
 
     with pytest.raises(EndpointRejected) as excinfo:
@@ -163,3 +167,48 @@ async def test_submit_workflow_sync_surfaces_the_endpoint_detail(monkeypatch):
         await client.submit_workflow_sync({"1": {"class_type": "KSampler"}})
 
     assert "max_workers=0" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_rejection_uses_a_json_error_body_when_detail_is_absent(monkeypatch):
+    """A proxy in front of RunPod answers {"error": ...}; the reason phrase is not enough."""
+    monkeypatch.setenv("RUNPOD_ENDPOINT_ID", "ep-test")
+    monkeypatch.delenv("RUNPOD_ENDPOINT_IDS", raising=False)
+    client = RunPodClient(api_key="test-key")
+    client._http = MagicMock()
+    client._http.is_closed = False
+    client._http.post = AsyncMock(
+        return_value=_response(
+            502, json_body={"error": "upstream timeout"}, reason_phrase="Bad Gateway"
+        )
+    )
+
+    with pytest.raises(EndpointRejected) as excinfo:
+        await client.submit_workflow_sync({"1": {"class_type": "KSampler"}})
+
+    message = str(excinfo.value)
+    assert "upstream timeout" in message, message
+    assert "Bad Gateway" not in message, "the body must win over the reason phrase"
+
+
+@pytest.mark.asyncio
+async def test_rejection_falls_back_to_the_raw_body_text(monkeypatch):
+    """A JSON body with none of the known keys must still surface its own text."""
+    monkeypatch.setenv("RUNPOD_ENDPOINT_ID", "ep-test")
+    monkeypatch.delenv("RUNPOD_ENDPOINT_IDS", raising=False)
+    client = RunPodClient(api_key="test-key")
+    client._http = MagicMock()
+    client._http.is_closed = False
+    client._http.post = AsyncMock(
+        return_value=_response(
+            429,
+            json_body={"retry_after_seconds": 30},
+            text='{"retry_after_seconds": 30}',  # a real response carries its raw body too
+            reason_phrase="Too Many Requests",
+        )
+    )
+
+    with pytest.raises(EndpointRejected) as excinfo:
+        await client.submit_workflow_sync({"1": {"class_type": "KSampler"}})
+
+    assert "retry_after_seconds" in str(excinfo.value)
