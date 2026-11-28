@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Prove that nothing still references a path that is about to be deleted.
+
+Before an old checkout can be removed, something has to answer "is anything still pointing at
+it?" — services, timers, cron jobs, dotfiles, running processes, other repositories. Doing that by
+eye is how a decommission takes production down a week later.
+
+This scans those places for one path and exits non-zero when it finds a reference, so it can gate
+the deletion in a script:
+
+    scripts/audit_legacy_references.py --path /path/to/old/checkout
+    scripts/audit_legacy_references.py --path ... --json --repos-root ~/src
+
+Every root is injectable (``--units-dir``, ``--cron-dir``, ``--proc-root``) so the tool is testable
+without touching the host it runs on.
+
+Exit codes: 0 nothing references the path, 1 references found, 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+from pathlib import Path
+
+#: Directories that never belong in a reference scan. Model weights and caches are the big ones:
+#: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
+SKIP_DIR_NAMES = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache",
+    "models", "checkpoints", "loras", "venvs", ".cache", ".local", ".npm-global",
+    ".npm-global-dshtest", "ComfyUI", "site-packages", "dist", "build", ".next",
+}
+
+TEXT_SUFFIXES = {
+    ".service", ".timer", ".socket", ".target", ".conf", ".sh", ".bash", ".py", ".js", ".jsx",
+    ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".env", ".md", ".txt", "",
+}
+
+
+def _is_probably_text(path: Path) -> bool:
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        return True
+    try:
+        with path.open("rb") as handle:
+            return b"\x00" not in handle.read(2048)
+    except OSError:
+        return False
+
+
+#: A config or unit file is small. Anything larger is data, and reading a 26 GB model to find a
+#: path string turns a five-second audit into a ten-minute one.
+MAX_SCAN_BYTES = 2 * 1024 * 1024
+
+
+def scan_file(path: Path, needle: str) -> list[dict]:
+    """Return every line of ``path`` that mentions ``needle``."""
+    hits: list[dict] = []
+    try:
+        if path.stat().st_size > MAX_SCAN_BYTES:
+            return hits
+    except OSError:
+        return hits
+    if not _is_probably_text(path):
+        return hits
+    try:
+        text = path.read_text(errors="ignore")
+    except OSError:
+        return hits
+    for number, line in enumerate(text.splitlines(), start=1):
+        if needle in line:
+            hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
+    return hits
+
+
+def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict]:
+    """Scan every text file under ``root``, skipping VCS/vendor directories."""
+    hits: list[dict] = []
+    if not root.is_dir():
+        return hits
+    root = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
+        current = Path(dirpath)
+        if exclude and (current == exclude or exclude in current.parents):
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            hits.extend(scan_file(current / name, needle))
+    return hits
+
+
+def scan_units(dirs, needle: str) -> list[dict]:
+    """Scan systemd unit files in the given directories."""
+    hits: list[dict] = []
+    for directory in dirs:
+        base = Path(directory).expanduser()
+        if not base.is_dir():
+            continue
+        for pattern in ("*.service", "*.timer", "*.socket", "*.target"):
+            for unit in sorted(base.glob(pattern)):
+                hits.extend(scan_file(unit, needle))
+    return hits
+
+
+def scan_cron(dirs, crontab_lines, needle: str) -> list[dict]:
+    """Scan cron directories plus the current user's crontab lines."""
+    hits: list[dict] = []
+    for directory in dirs:
+        hits.extend(scan_tree(Path(directory).expanduser(), needle))
+    for number, line in enumerate(crontab_lines, start=1):
+        if needle in line:
+            hits.append({"file": "crontab", "line": number, "text": line.strip()[:200]})
+    return hits
+
+
+def scan_processes(proc_root: Path, needle: str) -> list[dict]:
+    """Find running processes whose cwd or command line mentions the path.
+
+    A process that was started from the directory keeps the directory alive even after the
+    files are gone — and it is the classic reason a "deleted" tree is still in use.
+    """
+    hits: list[dict] = []
+    root = Path(proc_root)
+    if not root.is_dir():
+        return hits
+    for entry in root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cwd = os.readlink(entry / "cwd")
+        except OSError:
+            cwd = ""
+        if needle in cwd:
+            hits.append({"file": f"{root}/{entry.name}/cwd", "line": 0, "text": cwd})
+            continue
+        try:
+            cmdline = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode(errors="ignore")
+        except OSError:
+            continue
+        if needle in cmdline:
+            hits.append({"file": f"{root}/{entry.name}/cmdline", "line": 0, "text": cmdline.strip()[:200]})
+    return hits
+
+
+def scan_repos(repos_root: Path, needle: str, exclude: Path | None = None) -> list[dict]:
+    """Scan every git checkout under ``repos_root`` (tracked files only, via ``git grep``)."""
+    hits: list[dict] = []
+    if not repos_root.is_dir():
+        return hits
+    for candidate in sorted(Path(repos_root).iterdir()):
+        if not (candidate / ".git").exists():
+            continue
+        if exclude and candidate.resolve() == exclude:
+            continue
+        try:
+            completed = subprocess.run(
+                ["git", "-C", str(candidate), "grep", "-I", "--line-number", "--fixed-strings", needle],
+                capture_output=True, text=True, timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if completed.returncode != 0:
+            continue
+        for line in completed.stdout.splitlines():
+            location, _, text = line.partition(":")
+            hits.append({"file": f"{candidate.name}/{location}", "line": 0, "text": text.strip()[:200]})
+    return hits
+
+
+def collect(args) -> dict:
+    needle = str(Path(args.path).expanduser())
+    # A path with a trailing slash must not create a second, different needle.
+    needle = needle.rstrip("/") or "/"
+    root = Path(needle)
+    return {
+        "needle": needle,
+        "units": scan_units(args.units_dir, needle),
+        "cron": scan_cron(args.cron_dir, args.crontab_lines, needle),
+        "processes": scan_processes(Path(args.proc_root), needle),
+        "repos": scan_repos(Path(args.repos_root).expanduser(), needle, exclude=root)
+        if args.repos_root else [],
+        "dotfiles": scan_tree(Path(args.home).expanduser(), needle, exclude=root)
+        if args.home else [],
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--path", required=True, help="the absolute path that must disappear")
+    parser.add_argument("--units-dir", action="append", default=["/etc/systemd/system", "~/.config/systemd/user"],
+                        help="systemd unit directories (repeatable)")
+    parser.add_argument("--cron-dir", action="append", default=["/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly"],
+                        help="cron directories (repeatable)")
+    parser.add_argument("--proc-root", default="/proc", help="process table root")
+    parser.add_argument("--repos-root", default=None, help="scan git checkouts under this directory")
+    parser.add_argument("--home", default=None, help="scan dotfiles/configs under this directory")
+    parser.add_argument("--no-crontab", action="store_true",
+                        help="skip the current user's crontab (keeps a scan hermetic in tests)")
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    args = parser.parse_args(argv)
+
+    if not args.path.strip():
+        parser.error("--path must not be empty")
+
+    if args.no_crontab:
+        args.crontab_lines = []
+    else:
+        try:
+            args.crontab_lines = subprocess.run(
+                ["crontab", "-l"], capture_output=True, text=True, timeout=30
+            ).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            args.crontab_lines = []
+
+    report = collect(args)
+    categories = {k: v for k, v in report.items() if k != "needle" and isinstance(v, list)}
+    total = sum(len(v) for v in categories.values())
+
+    if args.json:
+        print(json.dumps({"needle": report["needle"], "total": total, **categories}, indent=2))
+        return 1 if total else 0
+
+    print(f"looking for references to: {report['needle']}\n")
+    labels = {
+        "units": "systemd units",
+        "cron": "cron",
+        "processes": "running processes",
+        "repos": "other git repositories",
+        "dotfiles": "home config files",
+    }
+    for key, hits in categories.items():
+        print(f"{labels.get(key, key):<24} {len(hits) if hits else 'none'}")
+        for hit in hits[:10]:
+            print(f"    {hit['file']}:{hit['line']}  {hit['text']}")
+    print()
+    if total:
+        print(f"{total} reference(s) found — do NOT delete the path yet.")
+        return 1
+    print("no references found — the path is safe to remove (from this host's perspective).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
