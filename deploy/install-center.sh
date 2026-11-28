@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+#
+# Provision the oelala production layout ("the center").
+#
+# Creates one directory per concern, clones the application code into oelala-prd, installs
+# the backend and frontend dependencies, and seeds the config from .env.example. Safe to
+# re-run: every step checks first and reports what it skipped.
+#
+# SAFETY: without --apply this script only prints the plan. Nothing is created, fetched or
+# installed until you pass --apply, so a first run on a live host cannot surprise you.
+#
+#   ./deploy/install-center.sh                       # show the plan for $HOME/oelala-center
+#   ./deploy/install-center.sh --center /path --apply # do it
+#
+set -euo pipefail
+
+CENTER="${HOME}/oelala-center"
+REPO_URL="https://github.com/m0nklabs/oelala.git"
+BRANCH="main"
+VENV=""
+APPLY=0
+SKIP_BACKEND=0
+SKIP_FRONTEND=0
+SKIP_CODE=0
+
+# Subdirectories, in the order the guide documents them.
+CONCERNS=(oelala-prd oelala-comfy oelala-data oelala-minio oelala-supabase oelala-gpuvenv)
+
+usage() {
+  cat <<'EOF'
+Usage: install-center.sh [options]
+
+  --center PATH      where the layout lives            (default: $HOME/oelala-center)
+  --repo URL         git remote to clone               (default: the public repo)
+  --branch NAME      branch to check out               (default: main)
+  --venv PATH        python virtualenv for the backend (default: none — deps are skipped)
+  --skip-code        do not clone or update the application code
+  --skip-backend     do not touch python dependencies
+  --skip-frontend    do not install or build the frontend
+  --apply            actually make the changes (default: print the plan and stop)
+  -h, --help         this text
+
+Exit codes: 0 success (or plan printed), 2 usage error, 3 failed preflight.
+EOF
+}
+
+log()  { printf '%s\n' "$*"; }
+step() { printf '\n== %s\n' "$*"; }
+plan() { printf '   would: %s\n' "$*"; }
+warn() { printf '   WARNING: %s\n' "$*" >&2; }
+
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 2; }
+
+# Run a command when --apply is set, otherwise describe it.
+do_it() {
+  local description="$1"; shift
+  if [ "$APPLY" -eq 1 ]; then
+    printf '   running: %s\n' "$description"
+    "$@"
+  else
+    plan "$description"
+  fi
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --center)   CENTER="${2:?--center needs a value}"; shift 2 ;;
+    --repo)     REPO_URL="${2:?--repo needs a value}"; shift 2 ;;
+    --branch)   BRANCH="${2:?--branch needs a value}"; shift 2 ;;
+    --venv)     VENV="${2:?--venv needs a value}"; shift 2 ;;
+    --skip-code)     SKIP_CODE=1; shift ;;
+    --skip-backend)  SKIP_BACKEND=1; shift ;;
+    --skip-frontend) SKIP_FRONTEND=1; shift ;;
+    --apply)    APPLY=1; shift ;;
+    -h|--help)  usage; exit 0 ;;
+    *)          printf 'unknown option: %s\n\n' "$1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+APP_DIR="${CENTER}/oelala-prd"
+
+preflight() {
+  step "preflight"
+  local missing=0
+  command -v git >/dev/null 2>&1 || { warn "git is not installed"; missing=1; }
+  if [ "$SKIP_FRONTEND" -eq 0 ]; then
+    command -v npm >/dev/null 2>&1 || { warn "npm is not installed (frontend); use --skip-frontend"; missing=1; }
+  fi
+  if [ "$SKIP_BACKEND" -eq 0 ] && [ -n "$VENV" ]; then
+    [ -x "${VENV}/bin/python" ] || { warn "no python at ${VENV}/bin/python"; missing=1; }
+  fi
+  # The layout must not live inside another checkout: that would recreate the exact
+  # code-and-data-in-one-tree problem this layout exists to remove.
+  if [ -e "${CENTER}/.git" ]; then
+    warn "${CENTER} is itself a git checkout; pick a plain directory"
+    missing=1
+  fi
+  [ "$missing" -eq 0 ] || exit 3
+  log "   ok (center: ${CENTER})"
+}
+
+create_layout() {
+  step "layout"
+  local missing=()
+  for concern in "${CONCERNS[@]}"; do
+    if [ -d "${CENTER}/${concern}" ]; then
+      log "   present: ${concern}/"
+    else
+      missing+=("$concern")
+    fi
+  done
+  for concern in "${missing[@]:-}"; do
+    [ -n "$concern" ] || continue
+    do_it "create ${CENTER}/${concern}" mkdir -p "${CENTER}/${concern}"
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    log "   nothing to create"
+  fi
+}
+
+sync_code() {
+  step "application code"
+  if [ "$SKIP_CODE" -eq 1 ]; then log "   skipped (--skip-code)"; return 0; fi
+  if [ -d "${APP_DIR}/.git" ]; then
+    if [ -n "$(git -C "$APP_DIR" status --porcelain)" ]; then
+      warn "${APP_DIR} has local changes; not touching it. Commit or stash them first."
+      return 0
+    fi
+    log "   present: clone at $(git -C "$APP_DIR" rev-parse --short HEAD)"
+    do_it "fetch and fast-forward ${APP_DIR}" git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
+  else
+    do_it "clone ${REPO_URL} into ${APP_DIR}" git clone --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
+  fi
+}
+
+install_backend() {
+  step "backend dependencies"
+  if [ "$SKIP_BACKEND" -eq 1 ]; then log "   skipped (--skip-backend)"; return 0; fi
+  if [ -z "$VENV" ]; then
+    log "   skipped: no --venv given. Point it at the deployment virtualenv, e.g."
+    log "            --venv ${CENTER}/oelala-gpuvenv"
+    log "   Note: this script does not create the virtualenv. Moving the existing shared GPU"
+    log "         venv needs it unlocked (chattr -i) and the units repointed — see docs/INSTALL.md."
+    return 0
+  fi
+  do_it "install requirements into ${VENV}" "${VENV}/bin/pip" install -r "${APP_DIR}/requirements.txt"
+  if [ -f "${APP_DIR}/requirements-web.txt" ]; then
+    do_it "install web requirements into ${VENV}" "${VENV}/bin/pip" install -r "${APP_DIR}/requirements-web.txt"
+  fi
+}
+
+install_frontend() {
+  step "frontend"
+  if [ "$SKIP_FRONTEND" -eq 1 ]; then log "   skipped (--skip-frontend)"; return 0; fi
+  local fe="${APP_DIR}/src/frontend"
+  if [ -d "${fe}/node_modules" ]; then
+    log "   present: node_modules (npm ci refreshes it from the lockfile)"
+  fi
+  do_it "npm ci in ${fe}" npm --prefix "$fe" ci
+  do_it "build the frontend (vite)" npm --prefix "$fe" run build
+}
+
+seed_config() {
+  step "configuration"
+  if [ -f "${APP_DIR}/.env" ]; then
+    log "   present: ${APP_DIR}/.env (left untouched)"
+    return 0
+  fi
+  if [ ! -f "${APP_DIR}/.env.example" ]; then
+    if [ "$APPLY" -eq 1 ]; then
+      warn "no .env.example in the checkout; nothing to seed"
+      return 0
+    fi
+    plan "copy .env.example to .env once the clone exists"
+    return 0
+  fi
+  do_it "copy .env.example to .env (fill in the real values)" cp "${APP_DIR}/.env.example" "${APP_DIR}/.env"
+  log "   then edit ${APP_DIR}/.env — see docs/CONFIGURATION.md"
+}
+
+summary() {
+  step "summary"
+  log "   center:  ${CENTER}"
+  log "   code:    ${APP_DIR}"
+  log "   next:    fill ${APP_DIR}/.env, then start the services"
+  log "            (see docs/INSTALL.md for the systemd units and the rollback)"
+  if [ "$APPLY" -eq 0 ]; then
+    log ""
+    log "   Plan only — nothing was changed. Re-run with --apply to execute."
+  fi
+}
+
+preflight
+create_layout
+sync_code
+install_backend
+install_frontend
+seed_config
+summary
