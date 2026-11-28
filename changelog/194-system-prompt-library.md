@@ -1,0 +1,22 @@
+# System Prompt Library
+
+### Added
+- **System prompt library** (`src/backend/prompt_library.py`): all LLM system prompts now live in one module as `BUILTIN_PROMPTS` entries (`{name, description, text}`), verbatim-migrated from the former app.py constants. Admins can override any entry (or add new keys) through the new CRUD; overrides are stored in `data/system_prompts.json` (gitignored, created on first save) and win over the built-ins on merge. Missing or corrupt file → warning + built-ins. API: `load_prompt_library()`, `get_prompt(key)` (ValueError on unknown key), `save_prompt_entry(key, text, name=None, description=None)` (upsert, atomic write), `delete_prompt_entry(key)` (built-ins fall back to their default).
+- **Admin CRUD endpoints** next to the compute-backends CRUD (same `Depends(get_current_user)` + `check_admin` → 403 pattern):
+  - `GET /api/admin/prompts` → `{"prompts": {key: {name, description, text, customized}}}` (merged view, built-ins included, `customized` = file override exists)
+  - `PUT /api/admin/prompts/{key}` → upsert override (non-empty `text` required, 400 otherwise), returns the stored entry
+  - `DELETE /api/admin/prompts/{key}` → removes the file override (404 when none), built-in falls back to its default
+- **`prompt_key` on `/generate-prompt`** (`PromptGenerateRequest.prompt_key`): on the MiniMax-H3 path an explicit library key replaces the default `h3_prompt` system prompt; unknown keys answer HTTP 400 before any LLM call.
+- **`prompt_key` on `/generate-prompt/compare`** (`PromptCompareRequest.prompt_key`): plumbed through `base_request` into the LLM queue so model comparisons honour the same custom prompt.
+- **H3 community prompt presets** (source: [HF discussion #28](https://huggingface.co/MiniMaxAI/MiniMax-H3/discussions/28) by rzgar), selectable via the admin system-prompt selector:
+  - `h3_temporal_segments` — timecode-segment format (`[0s-2s] ...`), audio implied through visuals; reported to work well with dialogue, deviates from the official Context-IR format.
+  - `h3_ref2video` — official Context-IR style extended with reference conditioning (subject_definitions / summary / retention_analysis / frame anchors, `<Picture>/<Video>/<Audio>` labels) for Ref2VA input.
+  Both are verbatim except the output instruction: the backend parses a JSON object with a `"prompt"` key, so both request that JSON contract (raw-text output would fall back to template mode).
+
+### Changed
+- **app.py**: every LLM system-prompt call site now reads the library via `get_prompt(...)` — creative default, H3 skill + NSFW addendum, NSFW text-only, refine mode, I2V scene (SFW/NSFW), settings optimizer, `/refine-caption`, `/generate-motion-prompt` and the creative-mode scene picker (dynamic parts injected via placeholder substitution, e.g. `{level}`, `{answer_shape}`). The seven superseded constants (`DEFAULT_PROMPT_SYSTEM`, `DEFAULT_H3_PROMPT_SYSTEM`, `DEFAULT_H3_NSFW_ADDENDUM`, `DEFAULT_NSFW_PROMPT_SYSTEM`, `DEFAULT_REFINE_SYSTEM`, `I2V_SCENE_SYSTEM_PROMPT`, `I2V_NSFW_SCENE_SYSTEM_PROMPT`) are deleted.
+- **H3 user prompts are format-neutral when a custom prompt is selected** (`prompt_key` set): the "H3-Context-IR format" phrasing, the I2V frame-anchor instruction and the scene-block format tail are dropped in favour of "the format defined by the system prompt" — a custom preset owns its own format and reference handling. The default flow (no `prompt_key`) is unchanged. The NSFW addendum is now format-neutral ("Keep the system prompt's format intact") so it composes with non-Context-IR presets too.
+- **`load_ai_settings()`** no longer returns/defaults `prompt_system` (that role moved to the prompt library); the never-called `save_ai_settings()` is removed. `llm_model` resolution and `AI_SETTINGS_FILE` are untouched.
+- **`/api/admin/ai-settings`** (`admin_api.py`): no longer returns, accepts or resets `prompt_system` — its local (differently-worded) `DEFAULT_PROMPT_SYSTEM` copy is deleted and a legacy `prompt_system` key in an existing `data/ai_settings.json` is stripped on read. The endpoint keeps managing `llm_model` (incl. the deprecated `ollama_model` alias).
+- **Admin → System → AI Settings tab**: the old prompt-enhancement textarea is removed (it edited the now-dead `ai_settings.json` key) and points to the new Admin → Prompts tab; the Guardian model selector is unchanged.
+- `tests/test_prompt_scene.py::test_h3_skill_carries_the_guards` now reads the guard phrases from `src/backend/prompt_library.py` (the H3 prompt's new home) instead of app.py.
