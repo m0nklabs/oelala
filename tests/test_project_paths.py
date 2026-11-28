@@ -76,6 +76,16 @@ def test_blank_override_is_not_an_override(clean_env):
     assert project_paths.data_dir() == CHECKOUT / "data"
 
 
+def test_relative_override_is_refused_with_a_warning(clean_env, caplog):
+    """A relative root would resolve against the service's cwd — the opposite of the goal."""
+    clean_env.setenv("OELALA_DATA_DIR", "oelala-data")
+    with caplog.at_level("WARNING"):
+        resolved = project_paths.data_dir()
+    assert resolved == CHECKOUT / "data", "the default must win over an unusable override"
+    assert any("not an absolute path" in record.getMessage() for record in caplog.records), \
+        "the operator must be told, not silently ignored"
+
+
 def test_home_relative_override_is_expanded(clean_env):
     clean_env.setenv("OELALA_DATA_DIR", "~/oelala-data")
     assert project_paths.data_dir() == Path("~/oelala-data").expanduser()

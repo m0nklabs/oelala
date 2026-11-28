@@ -27,14 +27,24 @@ logger = logging.getLogger(__name__)
 def _override(env_var: str, default: Path) -> Path:
     """Return ``$env_var`` when it is set, else ``default``.
 
-    Empty and whitespace-only values count as unset: a blank line in a deployment's env
-    file must not turn into the current working directory. ``~`` is expanded so an
-    operator can write a home-relative root.
+    Only absolute paths are accepted. Empty/whitespace counts as unset, and a *relative*
+    value is refused with a warning rather than honoured: a relative root would resolve
+    against whatever working directory the service happens to have — for a systemd unit
+    often ``/`` — which is precisely the unpredictable location this module exists to
+    remove. ``~`` is expanded so an operator can still write a home-relative root.
     """
     raw = os.getenv(env_var, "").strip()
     if not raw:
         return default
-    return Path(raw).expanduser()
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        logger.warning(
+            "%s=%r is not an absolute path; falling back to %s. A relative root would make "
+            "every derived path depend on the service's working directory.",
+            env_var, raw, default,
+        )
+        return default
+    return candidate
 
 
 #: Root of the checkout that contains this module (``<repo>/src/backend/project_paths.py``).
