@@ -41,8 +41,19 @@ Semantics, all covered by `tests/test_project_paths.py`:
 - **`~` is expanded**, so a home-relative root can be written literally.
 - **Children follow their parent.** Moving `COMFYUI_DIR` carries `COMFYUI_OUTPUT_DIR` and
   `COMFYUI_LORAS_DIR` with it, unless those carry an explicit override of their own.
-- **Nothing is created implicitly.** The backend creates the directories it needs at startup; an
-  override that a service account cannot write fails at that point, loudly.
+- **Not every directory is created for you.** Measured against the code on 2026-11-28:
+
+  | directory | created by the backend | when |
+  |---|---|---|
+  | `OELALA_UPLOAD_DIR` | yes (`mkdir(exist_ok=True)`) | at import |
+  | `OELALA_GENERATED_DIR` | yes (`mkdir(exist_ok=True)`) | at import |
+  | `OELALA_LOGS_DIR` (+ `logs/cloud`) | yes (`parents=True`) | at import; a per-run log dir on first use |
+  | `OELALA_DATA_DIR` | yes, lazily | on the first state write |
+  | `OELALA_MEDIA_DIR` | **no** | must exist before the first request |
+  | `COMFYUI_DIR`, `COMFYUI_OUTPUT_DIR`, `COMFYUI_LORAS_DIR` | **no** | owned by ComfyUI, not by the backend |
+
+  A permission problem therefore surfaces at import for the first three, at first use for the
+  data directory, and as a failed request for the rest — not as one uniform startup error.
 
 ## A deployment that keeps data out of the checkout
 
