@@ -122,10 +122,10 @@ referenced by `CLAUDE.md` and `.goosehints` via `scripts/sync-agent-docs.sh`.
 
 | Purpose | Path | Served via |
 |---------|------|------------|
-| Generated videos/images (primary) | `/home/flip/oelala/media/generated/` | `/media/generated/{filename}` |
-| ComfyUI direct output | `/home/flip/oelala/ComfyUI/output/` | `/comfyui/output/{filename}` |
-| User uploads (temporary) | `/home/flip/oelala/uploads/` | N/A (processed only) |
-| Example/demo media | `/home/flip/oelala/examples/` | Static files |
+| Generated videos/images (primary) | `media/generated/` | `/media/generated/{filename}` |
+| ComfyUI direct output | `ComfyUI/output/` | `/comfyui/output/{filename}` |
+| User uploads (temporary) | `uploads/` | N/A (processed only) |
+| Example/demo media | `examples/` | Static files |
 
 ### Rules
 
@@ -154,7 +154,7 @@ The SSD at `/mnt/ssd/` is used **exclusively for large model files** due to disk
 | HuggingFace cache | `/mnt/ssd/huggingface/` |
 
 **Primary model locations remain in workspace:**
-- ComfyUI models: `/home/flip/oelala/ComfyUI/models/`
+- ComfyUI models: `ComfyUI/models/`
 - Checkpoints: `ComfyUI/models/checkpoints/`
 - VAEs: `ComfyUI/models/vae/`
 - Text encoders: `ComfyUI/models/text_encoders/`
@@ -164,12 +164,12 @@ The SSD at `/mnt/ssd/` is used **exclusively for large model files** due to disk
 
 | What | Where |
 |------|-------|
-| Workflows (API format) | `/home/flip/oelala/workflows/` |
-| Backend API | `/home/flip/oelala/src/backend/` |
-| Frontend | `/home/flip/oelala/src/frontend/` |
-| ComfyUI custom nodes | `/home/flip/oelala/ComfyUI/custom_nodes/` |
-| Test files | `/home/flip/oelala/tests/` |
-| Documentation | `/home/flip/oelala/docs/` |
+| Workflows (API format) | `workflows/` |
+| Backend API | `src/backend/` |
+| Frontend | `src/frontend/` |
+| ComfyUI custom nodes | `ComfyUI/custom_nodes/` |
+| Test files | `tests/` |
+| Documentation | `the checkout rootdocs/` |
 | GPU venv | `/home/flip/venvs/gpu` (symlink) |
 | ComfyUI logs | `journalctl -u comfyui` |
 | Backend logs | `journalctl -u oelala-api` |
@@ -321,7 +321,7 @@ This repository has a **self-hosted GPU runner** (`oelala-gpu`) with direct acce
 - ComfyUI API at `localhost:8188`
 - Backend API at `localhost:7998`
 - GPU (RTX 5060 Ti 16GB + RTX 3060 12GB)
-- All installed models in `/home/flip/oelala/ComfyUI/models/`
+- All installed models in `ComfyUI/models/`
 
 **When working on video/ComfyUI related code:**
 
@@ -558,7 +558,7 @@ All Copilot-style agents **MUST** use structured todo lists for planning, tracki
 
 ## Node Architecture Updates (2026-03-06)
 - **oelala-storage architecture**:
-  - `storage-main.oelala.xyz` = Coordinator (`oelala-storage.service` on 7990) -> Data: `/home/flip/oelala-main-data`
-  - `storage-node-01.oelala.xyz` = Node 01 (`oelala-node-01.service` on 7993) -> Data: `/home/flip/oelala-storage-data`
+  - `storage-main.oelala.xyz` = Coordinator (`oelala-storage.service` on 7990) -> Data: `the checkout-main-data`
+  - `storage-node-01.oelala.xyz` = Node 01 (`oelala-node-01.service` on 7993) -> Data: `the checkout-storage-data`
   - `storage-node-02.oelala.xyz` = Node 02 (on ubuntu-oelalastorage2)
-- **Local media directories**: DO NOT USE permanent local folders like `/home/flip/oelala/media/generated/`. Temporary processing uses `/tmp/oelala_generated/` and is immediately unlinked.
+- **Local media directories**: DO NOT USE permanent local folders like `media/generated/`. Temporary processing uses `/tmp/oelala_generated/` and is immediately unlinked.
