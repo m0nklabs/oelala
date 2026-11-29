@@ -32,6 +32,9 @@ def clean_env(monkeypatch):
         "COMFYUI_DIR",
         "COMFYUI_OUTPUT_DIR",
         "COMFYUI_LORAS_DIR",
+        "OELALA_UPLOAD_DIR",
+        "OELALA_GENERATED_DIR",
+        "OELALA_TOOLKIT_DIR",
     ):
         monkeypatch.delenv(var, raising=False)
     # Module-global state too: one test's relative override must not silence another test's
@@ -121,6 +124,23 @@ def test_runtime_dir_overrides_move_the_path(clean_env, tmp_path, env_var, helpe
     target = tmp_path / env_var.lower()
     clean_env.setenv(env_var, str(target))
     assert helper() == target
+
+
+def test_the_toolkit_run_script_follows_the_override(clean_env, tmp_path):
+    """Moving the toolkit directory must move everything derived from it, not just the python."""
+    import importlib
+
+    import face_train_service
+
+    target = tmp_path / "toolkit"
+    clean_env.setenv("OELALA_TOOLKIT_DIR", str(target))
+    reloaded = importlib.reload(face_train_service)
+
+    assert reloaded.TOOLKIT_DIR == target
+    assert reloaded.TOOLKIT_RUN == target / "run.py"
+    assert reloaded.TOOLKIT_PYTHON == target / ".venv" / "bin" / "python"
+    clean_env.delenv("OELALA_TOOLKIT_DIR", raising=False)
+    importlib.reload(face_train_service)
 
 
 def test_runtime_dirs_keep_their_historic_defaults(clean_env):

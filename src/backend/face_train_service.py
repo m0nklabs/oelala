@@ -60,11 +60,11 @@ def _emit_event(job_id: str, event: str, data: dict):
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent  # repo root
 
-TOOLKIT_RUN = BASE_DIR / "external" / "ai-toolkit" / "run.py"
 # Configurable so the 8.8 GB toolkit can live outside the code checkout.
 TOOLKIT_DIR = Path(
     os.getenv("OELALA_TOOLKIT_DIR", str(BASE_DIR / "external" / "ai-toolkit"))
 )
+TOOLKIT_RUN = TOOLKIT_DIR / "run.py"  # follows the override
 TOOLKIT_PYTHON = TOOLKIT_DIR / ".venv" / "bin" / "python"  # isolated venv
 JOBS_DIR = BASE_DIR / "data" / "face_train_jobs"
 JOBS_INDEX = JOBS_DIR / "index.json"
