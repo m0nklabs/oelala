@@ -127,20 +127,39 @@ def test_runtime_dir_overrides_move_the_path(clean_env, tmp_path, env_var, helpe
 
 
 def test_the_toolkit_run_script_follows_the_override(clean_env, tmp_path):
-    """Moving the toolkit directory must move everything derived from it, not just the python."""
-    import importlib
+    """Moving the toolkit directory must move everything derived from it, not just the python.
 
-    import face_train_service
+    The module is loaded as a *separate copy* under its own name: reloading the real one would
+    discard whatever the test session's conftest arranged at import time (it redirects the job
+    directories away from the checkout), which is a side effect a unit test must not have.
+    """
+    import importlib.util
+    import sys as _sys
 
     target = tmp_path / "toolkit"
     clean_env.setenv("OELALA_TOOLKIT_DIR", str(target))
-    reloaded = importlib.reload(face_train_service)
 
-    assert reloaded.TOOLKIT_DIR == target
-    assert reloaded.TOOLKIT_RUN == target / "run.py"
-    assert reloaded.TOOLKIT_PYTHON == target / ".venv" / "bin" / "python"
-    clean_env.delenv("OELALA_TOOLKIT_DIR", raising=False)
-    importlib.reload(face_train_service)
+    module_path = (
+        Path(__file__).resolve().parent.parent
+        / "src"
+        / "backend"
+        / "face_train_service.py"
+    )
+
+    def load(name: str):
+        spec = importlib.util.spec_from_file_location(name, module_path)
+        module = importlib.util.module_from_spec(spec)
+        _sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    try:
+        module = load("face_train_service_toolkit_probe")
+        assert module.TOOLKIT_DIR == target
+        assert module.TOOLKIT_RUN == target / "run.py"
+        assert module.TOOLKIT_PYTHON == target / ".venv" / "bin" / "python"
+    finally:
+        _sys.modules.pop("face_train_service_toolkit_probe", None)
 
 
 def test_runtime_dirs_keep_their_historic_defaults(clean_env):
