@@ -21,6 +21,23 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cach
 
 #: A Supabase project host, e.g. ``https://abcdefghijklmnopqrst.supabase.co``.
 SUPABASE_HOST = re.compile(r"https?://[a-z0-9]{20}\.supabase\.co")
+
+#: A bare 20-character project ref used as a literal default. Scoped to a line that names
+#: Supabase or a SUPABASE_* variable, because a bare 20-character token alone is far too common
+#: to be a signal — and a ratchet that fires on ordinary code gets deleted, not fixed.
+BARE_REF = re.compile(r"""(?P<ref>['"][a-z0-9]{20}['"])""")
+
+
+def _bare_ref_hits(text: str):
+    """Yield the bare project refs in ``text`` that sit on a Supabase-related line."""
+    for match in BARE_REF.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        line_end = text.find("\n", match.end())
+        line = text[line_start : line_end if line_end != -1 else len(text)]
+        if "supabase" in line.lower():
+            yield match
+
+
 #: A bare project ref: a quoted 20-character lowercase token used as a value. Kept in the
 #: module because it is the shape a *migrated* project would take, and the test below asserts
 #: the two patterns disagree on real content rather than leaving one of them dead.
@@ -101,6 +118,11 @@ def test_no_supabase_project_host_is_committed():
         for match in SUPABASE_HOST.finditer(text):
             line = text[: match.start()].count("\n") + 1
             offenders.append(f"{path.relative_to(CHECKOUT)}:{line}: {match.group(0)}")
+        for match in _bare_ref_hits(text):
+            line = text[: match.start()].count("\n") + 1
+            offenders.append(
+                f"{path.relative_to(CHECKOUT)}:{line}: bare project ref {match.group(0)}"
+            )
     assert not offenders, (
         "this deployment's Supabase project is committed; read it from the environment:\n  "
         + "\n  ".join(offenders[:10])
@@ -129,3 +151,15 @@ def test_an_untracked_file_is_not_the_ratchets_business(tmp_path, monkeypatch):
     scanned = {p.name for p in _files(repo)}
     assert "tracked.py" in scanned
     assert "local-backup.py" not in scanned, "an untracked file must not be scanned"
+
+
+def test_a_bare_project_ref_is_caught_on_a_supabase_line(tmp_path):
+    """The docstring promises this shape is covered; it was not."""
+    sample = 'PROJECT_REF = os.getenv("SUPABASE_PROJECT_REF", "abcdefghijklmnopqrst")\n'
+    assert list(_bare_ref_hits(sample)), sample
+
+
+def test_a_bare_twenty_character_token_elsewhere_is_not_a_finding(tmp_path):
+    """A 20-character token with no Supabase context is ordinary code, not an identifier."""
+    sample = 'CHECKSUM = "abcdefghijklmnopqrst"\n'
+    assert list(_bare_ref_hits(sample)) == []
