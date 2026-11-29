@@ -19,8 +19,14 @@ deployment's `.env`.
 
 ## Runtime layout keys
 
-Eleven optional keys decide where the backend reads and writes. **Unset, every path resolves inside
-the checkout** — the historical behaviour — so an existing deployment keeps working untouched.
+Eleven optional keys decide where the backend reads and writes. **Unset, every path keeps its
+historical default**, so an existing deployment works untouched.
+
+Nine of them resolve inside the checkout. Two do not: `OELALA_UPLOAD_DIR` and
+`OELALA_GENERATED_DIR` default to `/tmp`, because that is where the historical code wrote them —
+volatile storage that a reboot or a tmpfiles sweep clears. That is a property to fix in a
+deployment, not a neutral default.
+
 Setting them is what makes a clone faithful and `git status` a deployment signal again.
 
 | key | default | what it holds |
@@ -54,8 +60,8 @@ Semantics, all covered by `tests/test_project_paths.py`:
 
   | directory | created by the backend | when |
   |---|---|---|
-  | `OELALA_UPLOAD_DIR` | yes (`mkdir(exist_ok=True)`) | at import |
-  | `OELALA_GENERATED_DIR` | yes (`mkdir(exist_ok=True)`) | at import |
+  | `OELALA_UPLOAD_DIR` | yes (`mkdir(parents=True, exist_ok=True)`) | at import |
+  | `OELALA_GENERATED_DIR` | yes (`mkdir(parents=True, exist_ok=True)`) | at import |
   | `OELALA_LOGS_DIR` (+ `logs/cloud`) | yes (`parents=True`) | at import; a per-run log dir on first use |
   | `OELALA_DATA_DIR` | yes, lazily | on the first state write |
   | `OELALA_MEDIA_DIR` | **no** | must exist before the first request |
