@@ -94,9 +94,9 @@
 
 - [ ] Install `mc` (MinIO CLI)
 - [ ] Run `mc mirror` from oelala-storage-data filesystem to MinIO for each bucket:
-  - `mc mirror /home/flip/oelala-storage-data/generated/ myminio/generated/`
-  - `mc mirror /home/flip/oelala-storage-data/comfyui-local/ myminio/comfyui-local/`
-  - `mc mirror /home/flip/oelala-storage-data/users/ myminio/users/`
+  - `mc mirror <HOST_DATA_DIR>/oelala-storage-data/generated/ myminio/generated/`
+  - `mc mirror <HOST_DATA_DIR>/oelala-storage-data/comfyui-local/ myminio/comfyui-local/`
+  - `mc mirror <HOST_DATA_DIR>/oelala-storage-data/users/ myminio/users/`
 - [ ] Verify object counts and sizes match
 - [ ] Verify random samples are accessible via MinIO API
 
@@ -158,9 +158,9 @@
 
 - [ ] Stop and disable `oelala-storage.service` on both nodes
 - [ ] Stop and disable `oelala-storage-autoupdate.timer` on ai-kvm2
-- [ ] Archive `/home/flip/oelala-storage-data/` (keep backup for 30 days)
+- [ ] Archive `<HOST_DATA_DIR>/oelala-storage-data/` (keep backup for 30 days)
 - [ ] Archive oelala-storage GitHub repo (set to archived)
-- [ ] Remove `/home/flip/oelala-storage/` directory
+- [ ] Remove `<HOST_DATA_DIR>/oelala-storage/` directory
 - [ ] Remove `oelala-storage-data/` from workspace
 - [ ] Update all documentation:
   - `copilot-instructions.md` — remove oelala-storage references, add MinIO

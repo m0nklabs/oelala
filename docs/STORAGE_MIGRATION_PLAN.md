@@ -29,7 +29,7 @@ oelala-storage (Go)
 
 ### Phase 1: Primary storage data moved out of oelala
 
-- Primary storage data lives under `/home/flip/oelala-storage-data/`
+- Primary storage data lives under `<HOST_DATA_DIR>/oelala-storage-data/`
 - The old media path stopped being the canonical storage location
 - Any remaining compatibility symlink or fallback path is transitional, not authoritative
 
@@ -102,7 +102,7 @@ Each phase is independently reversible:
 
 ## Success Criteria
 
-- [x] Data directory moved out of oelala repo to `/home/flip/oelala-storage-data/`
+- [x] Data directory moved out of oelala repo to `<HOST_DATA_DIR>/oelala-storage-data/`
 - [x] All content accessible via `http://localhost:7990/{bucket}/{key}`
 - [x] Content replicated to node 2 within 5 minutes of creation
 - [x] All primary serving endpoints proxy through storage API

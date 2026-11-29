@@ -78,7 +78,7 @@ URL = re.compile(r"https?://\S+")
 #: An absolute path whose last component is this repository's name. A preceding `>`
 #: means the path continues a placeholder such as `<user>`, i.e. it is generic.
 ABSOLUTE_REPO_PATH = re.compile(
-    rf"(?<![\w.>])/(?:[A-Za-z0-9_.@+~-]+/)*{re.escape(REPO_NAME)}(?!\.(?=[A-Za-z0-9])|[A-Za-z0-9_-])"
+    rf"(?<![\w.>])/(?:[A-Za-z0-9_.@+~-]+/)*{re.escape(REPO_NAME)}(?!\.(?=[A-Za-z0-9])|[A-Za-z0-9_]|-(?![A-Za-z0-9]))"
 )
 
 
@@ -89,7 +89,9 @@ def documents(root: Path):
         for path in sorted(root.glob(pattern)):
             if not path.is_file() or path in seen:
                 continue
-            if any(part in SKIP_DIRS for part in path.parts):
+            # Only the path *inside* the root counts: a checkout living under a directory named
+            # "build" or "dist" would otherwise skip every one of its documents.
+            if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
                 continue
             seen.add(path)
             yield path
@@ -133,6 +135,7 @@ def test_the_scan_catches_the_shapes_it_forbids(tmp_path):
             f"See `/home/someone/{REPO_NAME}/src/backend/` for the entry point.",
             f"mounted at /srv/{REPO_NAME} on the build host",
             f"`/Users/operator/{REPO_NAME}/ComfyUI/models/`",
+            f"clone at /srv/{REPO_NAME}-prd/src/backend",
             f"The path is /home/someone/{REPO_NAME}.",
             (
                 f"see https://github.com/m0nklabs/{REPO_NAME}/blob/main and "
@@ -154,3 +157,12 @@ def test_the_scan_accepts_relative_paths_and_urls(tmp_path):
         f"And so is a URL: https://github.com/m0nklabs/{REPO_NAME}/blob/main/README.md\n"
     )
     assert offenders(case) == []
+
+
+def test_a_checkout_under_a_skip_named_directory_is_still_scanned(tmp_path):
+    """SKIP_DIRS is about the tree *inside* the repository, not about where it is checked out."""
+    checkout = tmp_path / "build" / "checkout"
+    (checkout / "docs").mkdir(parents=True)
+    (checkout / "docs" / "leak.md").write_text("see /srv/" + REPO_NAME + "/ComfyUI\n")
+
+    assert offenders(checkout), "a checkout under build/ must not be skipped wholesale"
