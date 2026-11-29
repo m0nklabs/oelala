@@ -62,7 +62,10 @@ def test_scan_tree_skips_vendor_and_model_directories(tmp_path):
     _write(tmp_path / "models" / "b.conf", NEEDLE)  # skipped by name
     _write(tmp_path / "node_modules" / "c.conf", NEEDLE)  # skipped by name
     hits = audit.scan_tree(tmp_path, NEEDLE)
-    assert [Path(h["file"]).parent.name for h in hits] == ["keep"]
+    real = [h for h in hits if "pruned" not in h["file"]]
+    assert [Path(h["file"]).parent.name for h in real] == ["keep"]
+    # the pruning is reported rather than silent — that is the point of the summary entry
+    assert any("pruned" in h["file"] for h in hits)
 
 
 def test_scan_tree_excludes_the_target_itself(tmp_path):

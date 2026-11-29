@@ -176,7 +176,15 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
     if not root.is_dir():
         return hits
     root = root.resolve()
-    for dirpath, dirnames, filenames in os.walk(root):
+    skipped_dirs = 0
+    unreadable_dirs: list[str] = []
+
+    def on_error(error: OSError) -> None:
+        # os.walk silently prunes a directory it cannot list, which reads as "clean".
+        unreadable_dirs.append(str(getattr(error, "filename", "?")))
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=on_error):
+        skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
         current = Path(dirpath)
         if exclude and (current == exclude or exclude in current.parents):
@@ -184,6 +192,28 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
             continue
         for name in filenames:
             hits.extend(scan_file(current / name, needle))
+    if unreadable_dirs:
+        hits.append(
+            {
+                "file": f"{root}/<{len(unreadable_dirs)} unreadable directories>",
+                "line": 0,
+                "text": (
+                    "directories that could not be listed were NOT scanned: "
+                    + ", ".join(unreadable_dirs[:5])
+                ),
+            }
+        )
+    if skipped_dirs:
+        hits.append(
+            {
+                "file": f"{root}/<{skipped_dirs} pruned directories>",
+                "line": 0,
+                "text": (
+                    "vendor/cache directories were pruned by name (SKIP_DIR_NAMES) and were not "
+                    "scanned; pass an explicit root if one of them matters"
+                ),
+            }
+        )
     return hits
 
 
@@ -236,7 +266,7 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     if not root.is_dir():
         return hits
     for entry in root.iterdir():
-        if not entry.name.isdigit():
+        if not entry.name.isdigit() or entry.name == str(os.getpid()):
             continue
         cwd = ""
         try:
@@ -443,16 +473,11 @@ def main(argv=None) -> int:
         parser.error("--path must not be empty")
 
     if args.units_dir is None:
-        args.units_dir = ["/etc/systemd/system", "~/.config/systemd/user"]
+        args.units_dir = list(DEFAULT_UNIT_DIRS)
     if args.cron_dir is None:
         # /etc/crontab is the *system* crontab file, not a directory, and it is where
         # distro- and admin-level jobs usually live.
-        args.cron_dir = [
-            "/etc/crontab",
-            "/etc/cron.d",
-            "/etc/cron.daily",
-            "/etc/cron.hourly",
-        ]
+        args.cron_dir = list(DEFAULT_CRON_ROOTS)
 
     if args.no_crontab:
         args.crontab_lines = []
