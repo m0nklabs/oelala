@@ -170,7 +170,7 @@ The SSD at `/mnt/ssd/` is used **exclusively for large model files** due to disk
 | ComfyUI custom nodes | `ComfyUI/custom_nodes/` |
 | Test files | `tests/` |
 | Documentation | `docs/` |
-| GPU venv | `<VENVS>/gpu` (symlink) |
+| GPU venv | `<VENVS>/gpu` (symlink; `<VENVS>` is the host directory holding the shared venvs) |
 | ComfyUI logs | `journalctl -u comfyui` |
 | Backend logs | `journalctl -u oelala-api` |
 

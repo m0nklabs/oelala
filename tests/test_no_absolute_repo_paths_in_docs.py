@@ -32,11 +32,15 @@ def _repo_name(checkout: Path) -> str:
         if completed.returncode == 0:
             name = completed.stdout.strip().rstrip("/").rsplit("/", 1)[-1]
             return name[:-4] if name.endswith(".git") else name
-    except (OSError, subprocess.SubprocessError):
-        # No git, or no remote: fall back to the directory name. Only the scan's precision
-        # depends on this, never its verdict.
-        pass
-    return checkout.name
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            f"cannot determine the repository name for {checkout}: {exc} — scanning for the "
+            "wrong name would pass without testing anything"
+        ) from exc
+    raise RuntimeError(
+        f"cannot determine the repository name for {checkout}: no usable git remote. A wrong "
+        "name makes this ratchet decoration, so it refuses to run rather than guess"
+    )
 
 
 REPO_NAME = _repo_name(CHECKOUT)
@@ -104,10 +108,12 @@ def offenders(root: Path) -> list[str]:
             # URLs are the normal way to link to this repository; strip them before scanning,
             # so a scheme's "//" cannot be mistaken for an absolute path.
             without_urls = URL.sub("", line)
-            match = ABSOLUTE_REPO_PATH.search(without_urls)
-            if match and GENERIC.match(match.group(0)):
-                match = None
-            if match:
+            real = [
+                m
+                for m in ABSOLUTE_REPO_PATH.finditer(without_urls)
+                if not GENERIC.match(m.group(0))
+            ]
+            if real:
                 found.append(f"{path.relative_to(root)}:{number}: {line.strip()[:110]}")
     return found
 
@@ -128,6 +134,10 @@ def test_the_scan_catches_the_shapes_it_forbids(tmp_path):
             f"mounted at /srv/{REPO_NAME} on the build host",
             f"`/Users/operator/{REPO_NAME}/ComfyUI/models/`",
             f"The path is /home/someone/{REPO_NAME}.",
+            (
+                f"see https://github.com/m0nklabs/{REPO_NAME}/blob/main and "
+                f"/srv/{REPO_NAME}/ComfyUI/models/"
+            ),
         )
     ):
         case = tmp_path / f"case{index}"
