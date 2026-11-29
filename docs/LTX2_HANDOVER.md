@@ -35,7 +35,7 @@ De encoder produceert nu:
 
 *(Historical — this workflow file was removed on 2026-08-23 with the local LTX-2 19B set; LTX-2.3 runs cloud-only via RunPod.)*
 
-Bestand: `/home/flip/oelala/workflows/ltx2_cpu_gemma_api.json` (removed 2026-08-23)
+Bestand: `<CHECKOUT>/workflows/ltx2_cpu_gemma_api.json` (removed 2026-08-23)
 
 ```
 LTXVCPUGemmaEncode ─┬─→ LTXVConditioning ─→ BasicGuider ─→ SamplerCustomAdvanced
@@ -67,8 +67,8 @@ VAELoader ─→ VAEDecode
 
 ## Bestanden
 
-- `/home/flip/oelala/ComfyUI/custom_nodes/ComfyUI-LTXVideo/cpu_gemma_encoder.py` - CPU Gemma encoder
-- `/home/flip/oelala/workflows/ltx2_cpu_gemma_api.json` - Werkende workflow (removed 2026-08-23)
+- `<CHECKOUT>/ComfyUI/custom_nodes/ComfyUI-LTXVideo/cpu_gemma_encoder.py` - CPU Gemma encoder
+- `<CHECKOUT>/workflows/ltx2_cpu_gemma_api.json` - Werkende workflow (removed 2026-08-23)
 
 ## GPU Setup
 
@@ -84,7 +84,7 @@ DisTorch2 allocation: `cuda:1,11gb;cuda:0,14gb;cpu,2gb`
 *(Historical — this command posts the workflow that was removed on 2026-08-23; LTX-2.3 runs cloud-only via RunPod.)*
 
 ```bash
-cd /home/flip/oelala && python3 -c "
+cd <CHECKOUT> && python3 -c "
 import requests, json
 with open('workflows/ltx2_cpu_gemma_api.json') as f:
     workflow = json.load(f)

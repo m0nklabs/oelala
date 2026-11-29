@@ -169,8 +169,8 @@ The SSD at `/mnt/ssd/` is used **exclusively for large model files** due to disk
 | Frontend | `src/frontend/` |
 | ComfyUI custom nodes | `ComfyUI/custom_nodes/` |
 | Test files | `tests/` |
-| Documentation | `the checkout rootdocs/` |
-| GPU venv | `/home/flip/venvs/gpu` (symlink) |
+| Documentation | `docs/` |
+| GPU venv | `<VENVS>/gpu` (symlink) |
 | ComfyUI logs | `journalctl -u comfyui` |
 | Backend logs | `journalctl -u oelala-api` |
 
@@ -557,8 +557,9 @@ All Copilot-style agents **MUST** use structured todo lists for planning, tracki
 - **Config**: `workersMin=0`, `workersMax=1`, `idleTimeout=120`
 
 ## Node Architecture Updates (2026-03-06)
-- **oelala-storage architecture**:
-  - `storage-main.oelala.xyz` = Coordinator (`oelala-storage.service` on 7990) -> Data: `the checkout-main-data`
-  - `storage-node-01.oelala.xyz` = Node 01 (`oelala-node-01.service` on 7993) -> Data: `the checkout-storage-data`
+- **oelala-storage architecture** (`<HOST_DATA_DIR>` is the host directory that holds
+the storage services' data — a sibling of the checkout, not part of this repository):
+  - `storage-main.oelala.xyz` = Coordinator (`oelala-storage.service` on 7990) -> Data: `<HOST_DATA_DIR>/oelala-main-data`
+  - `storage-node-01.oelala.xyz` = Node 01 (`oelala-node-01.service` on 7993) -> Data: `<HOST_DATA_DIR>/oelala-storage-data`
   - `storage-node-02.oelala.xyz` = Node 02 (on ubuntu-oelalastorage2)
 - **Local media directories**: DO NOT USE permanent local folders like `media/generated/`. Temporary processing uses `/tmp/oelala_generated/` and is immediately unlinked.

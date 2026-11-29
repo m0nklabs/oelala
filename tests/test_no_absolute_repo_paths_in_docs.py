@@ -5,27 +5,82 @@ checkout path, and a fresh clone inherits whatever the documents say. Before thi
 ``.github/copilot-instructions.md`` listed ten absolute paths into the checkout as if they were
 stable facts — every reader and every clone learned a layout that is about to disappear.
 
-The pattern is deliberately about *this repository* rather than about a host: it matches any
-absolute path whose last component is the repository's own name, so it holds on any machine and
-any home directory.
+The pattern matches any *absolute* path whose final component is this repository's own name, so it
+holds on any machine: ``/home/x/<repo>``, ``/srv/<repo>`` and ``/Users/x/<repo>`` all fail.
 """
 
 import re
+import subprocess
 from pathlib import Path
 
-
 CHECKOUT = Path(__file__).resolve().parent.parent
-REPO_NAME = CHECKOUT.name
-
-#: Files that describe the project to humans and agents.
-DOC_GLOBS = ("*.md", ".github/*.md", ".github/**/*.md", "docs/**/*.md")
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
 
 
-def _documents():
+def _repo_name(checkout: Path) -> str:
+    """The repository's name, from its remote — not from the directory it happens to sit in.
+
+    A worktree can be called anything (`oelala-loop`), so using the directory name made the scan
+    search for the wrong string.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(checkout), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if completed.returncode == 0:
+            name = completed.stdout.strip().rstrip("/").rsplit("/", 1)[-1]
+            return name[:-4] if name.endswith(".git") else name
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return checkout.name
+
+
+REPO_NAME = _repo_name(CHECKOUT)
+
+#: Every tree that holds documents a reader or an agent may follow.
+DOC_GLOBS = (
+    "*.md",
+    ".github/**/*.md",
+    "docs/**/*.md",
+    "changelog/**/*.md",
+    "scripts/**/*.md",
+    "tests/**/*.md",
+    "src/**/*.md",
+)
+
+#: Vendored or generated trees never belong in this scan.
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "external",
+    "dist",
+    "build",
+}
+
+#: Illustrative paths that are generic by construction, not a description of a machine:
+#: `/path/to/...`, `/home/<user>/...` and the hosted-runner path `/home/runner/work/...`.
+GENERIC = re.compile(r"^/(?:path/to/|home/(?:<[^>]+>|runner/work)/)")
+
+#: A URL, stripped before scanning.
+URL = re.compile(r"https?://\S+")
+
+#: An absolute path whose last component is this repository's name. A preceding `>`
+#: means the path continues a placeholder such as `<user>`, i.e. it is generic.
+ABSOLUTE_REPO_PATH = re.compile(
+    rf"(?<![\w.>])/(?:[A-Za-z0-9_.@+~-]+/)*{re.escape(REPO_NAME)}(?![A-Za-z0-9_.-])"
+)
+
+
+def documents(root: Path):
+    """Every markdown document under ``root`` that the scan covers."""
     seen = set()
     for pattern in DOC_GLOBS:
-        for path in sorted(CHECKOUT.glob(pattern)):
+        for path in sorted(root.glob(pattern)):
             if not path.is_file() or path in seen:
                 continue
             if any(part in SKIP_DIRS for part in path.parts):
@@ -34,32 +89,54 @@ def _documents():
             yield path
 
 
-def test_no_document_names_an_absolute_path_into_this_repo():
-    absolute = re.compile(rf"/home/[^/\s`\"']+/{re.escape(REPO_NAME)}(?:[/\s`\"',)]|$)")
-    offenders = []
-    for path in _documents():
+def offenders(root: Path) -> list[str]:
+    """``path:line: text`` for every document that names an absolute path into the repo."""
+    found = []
+    for path in documents(root):
         try:
             text = path.read_text(errors="ignore")
         except OSError:
             continue
         for number, line in enumerate(text.splitlines(), start=1):
-            if absolute.search(line):
-                offenders.append(
-                    f"{path.relative_to(CHECKOUT)}:{number}: {line.strip()[:110]}"
-                )
-    assert not offenders, (
+            # URLs are the normal way to link to this repository; strip them before scanning,
+            # so a scheme's "//" cannot be mistaken for an absolute path.
+            without_urls = URL.sub("", line)
+            match = ABSOLUTE_REPO_PATH.search(without_urls)
+            if match and GENERIC.match(match.group(0)):
+                match = None
+            if match:
+                found.append(f"{path.relative_to(root)}:{number}: {line.strip()[:110]}")
+    return found
+
+
+def test_no_document_names_an_absolute_path_into_this_repo():
+    found = offenders(CHECKOUT)
+    assert not found, (
         "documents must describe the checkout relatively, not by an absolute host path:\n  "
-        + "\n  ".join(offenders[:10])
+        + "\n  ".join(found[:10])
     )
 
 
-def test_the_test_itself_would_catch_one(tmp_path, monkeypatch):
-    """A ratchet that cannot fail is decoration."""
-    sample = tmp_path / "SAMPLE.md"
-    sample.write_text(
-        f"See `/home/someone/{REPO_NAME}/src/backend/` for the entry point.\n"
+def test_the_scan_catches_the_shapes_it_forbids(tmp_path):
+    """Drive the real scan, not a copy of its pattern: a ratchet that cannot fail is decoration."""
+    for index, sample in enumerate(
+        (
+            f"See `/home/someone/{REPO_NAME}/src/backend/` for the entry point.",
+            f"mounted at /srv/{REPO_NAME} on the build host",
+            f"`/Users/operator/{REPO_NAME}/ComfyUI/models/`",
+        )
+    ):
+        case = tmp_path / f"case{index}"
+        (case / "docs").mkdir(parents=True)
+        (case / "docs" / "sample.md").write_text(sample + "\n")
+        assert offenders(case), f"the scan missed: {sample}"
+
+
+def test_the_scan_accepts_relative_paths_and_urls(tmp_path):
+    case = tmp_path / "ok"
+    (case / "docs").mkdir(parents=True)
+    (case / "docs" / "sample.md").write_text(
+        "Relative paths are fine: `src/backend/`, `ComfyUI/models/`.\n"
+        f"And so is a URL: https://github.com/m0nklabs/{REPO_NAME}/blob/main/README.md\n"
     )
-    absolute = re.compile(rf"/home/[^/\s`\"']+/{re.escape(REPO_NAME)}(?:[/\s`\"',)]|$)")
-    assert absolute.search(sample.read_text()), (
-        "the pattern must match the shape it forbids"
-    )
+    assert offenders(case) == []

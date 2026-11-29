@@ -116,8 +116,8 @@ Each phase is independently reversible:
 - [x] Frontend STORAGE_BASE configured for `https://storage.oelala.xyz`
 - [ ] Remove backend proxy endpoints (future cleanup — low priority)
 - [x] StaticFiles mounts removed (except `/static` for frontend)
-- [ ] Zero `Path("/home/flip/oelala/media/...")` constants in backend code (some remain as fallback refs)
+- [ ] Zero `Path("<CHECKOUT>/media/...")` constants in backend code (some remain as fallback refs)
 - [x] Frontend URL harmonization (Phase 4)
 - [x] Cloudflare multi-node serving (Phase 5) — decentralized, each node own tunnel
-- [ ] Remove symlink at `/home/flip/oelala/media` and local path constants (future cleanup)
+- [ ] Remove symlink at `<CHECKOUT>/media` and local path constants (future cleanup)
 - [x] Frontend serves media from storage (or proxied storage)

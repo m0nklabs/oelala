@@ -103,4 +103,4 @@ Input → Model A → Model B → Model C → Comparison → Best Output
 
 ---
 *ComfyUI integratie kan Oelala transformeren of een simpele video generator to een professionele AI creatie suite!* 🚀</content>
-<parameter name="filePath">/home/flip/oelala/COMFYUI_INTEGRATION.md
+<parameter name="filePath"><CHECKOUT>/COMFYUI_INTEGRATION.md

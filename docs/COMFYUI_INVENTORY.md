@@ -232,7 +232,7 @@ Available categories:
 - Action sequences
 - Style transfers
 
-> **Note**: Full LoRA list available on the server filesystem at `/home/flip/oelala/ComfyUI/models/loras/`
+> **Note**: Full LoRA list available on the server filesystem at `<CHECKOUT>/ComfyUI/models/loras/`
 
 ### SDXL/Pony LoRAs (SFW)
 
@@ -410,7 +410,7 @@ Path: `ComfyUI/models/SEEDVR2/`
 ## 📁 Key Paths
 
 ```
-/home/flip/oelala/ComfyUI/models/
+<CHECKOUT>/ComfyUI/models/
 ├── checkpoints/       # SDXL/Pony/Flux checkpoints
 ├── unet/              # GGUF diffusion models (Flux 2 Q4)
 ├── loras/             # All LoRAs
@@ -421,7 +421,7 @@ Path: `ComfyUI/models/SEEDVR2/`
 ├── SEEDVR2/           # SeedVR2 DiT 3B fp8 + VAE fp16
 └── controlnet/        # Empty (not installed)
 
-/home/flip/oelala/ComfyUI/custom_nodes/  # All custom nodes
+<CHECKOUT>/ComfyUI/custom_nodes/  # All custom nodes
 /home/flip/venvs/gpu/                     # GPU Python environment
 ```
 
