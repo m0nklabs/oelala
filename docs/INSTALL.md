@@ -96,7 +96,7 @@ the units, restart, verify a real generation, and only then remove the old copy.
 Copy `.env.example` (the installer does this) and fill in the real values. The minimum a deployment
 must set is the Supabase pair, the MinIO pair and the session secret; everything else has a
 documented default. To keep data out of the checkout, also set the runtime layout keys —
-`docs/CONFIGURATION.md` lists all eight with their semantics.
+`docs/CONFIGURATION.md` lists all eleven with their semantics.
 
 Two rules that are enforced rather than merely advised: no secrets in the repository, and no real
 host paths in committed templates.

@@ -51,8 +51,18 @@ def test_script_parses():
 def test_help_is_self_describing():
     result = run("--help")
     assert result.returncode == 0
-    for flag in ("--center", "--venv", "--apply", "--skip-code"):
-        assert flag in result.stdout
+    # every option the script parses, not a sample of four
+    for flag in (
+        "--center",
+        "--repo",
+        "--branch",
+        "--venv",
+        "--skip-code",
+        "--skip-backend",
+        "--skip-frontend",
+        "--apply",
+    ):
+        assert flag in result.stdout, f"{flag} is accepted but not documented in --help"
 
 
 def test_unknown_option_is_a_usage_error():
@@ -140,6 +150,13 @@ def test_center_inside_a_checkout_is_refused(tmp_path):
     assert result.returncode == 3
     assert "lives inside the checkout" in result.stderr
     assert not center.exists()
+
+
+def test_an_option_is_not_a_valid_value():
+    """`--center --skip-code` would otherwise set the center to the literal "--skip-code"."""
+    result = run("--center", "--skip-code", "--apply")
+    assert result.returncode == 2, result.returncode
+    assert "got the option --skip-code" in result.stderr
 
 
 def test_missing_option_value_is_a_usage_error():

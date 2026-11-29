@@ -75,6 +75,14 @@ need_value() {
     usage >&2
     exit 2
   fi
+  # `--center --skip-code --apply` would otherwise set the center to "--skip-code".
+  case "${2}" in
+    --*)
+      printf 'option %s needs a value, but got the option %s\n\n' "$1" "${2}" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
 }
 
 while [ $# -gt 0 ]; do
