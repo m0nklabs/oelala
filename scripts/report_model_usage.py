@@ -50,15 +50,15 @@ def _iter_weight_files(root: Path):
     for path in sorted(root.rglob("*")):
         if path.suffix.lower() not in WEIGHT_SUFFIXES:
             continue
-        # No separate is_file() probe: it swallows ENOENT and would return before the guard
-        # below could ever fire, hiding the very race this protects against.
+        # is_symlink() first: is_file() follows the link, so a weight-suffixed symlink whose
+        # target is gone would be dropped entirely instead of reported as a broken link.
         try:
-            if not path.is_file():
-                continue
             if path.is_symlink():
                 target = path.resolve()
                 size = target.stat().st_size if target.exists() else 0
                 yield path, size, True, str(target)
+            elif not path.is_file():
+                continue
             else:
                 yield path, path.stat().st_size, False, None
         except OSError:
@@ -68,9 +68,19 @@ def _iter_weight_files(root: Path):
 
 
 def _read_text(path: Path) -> str:
+    """The file's text, or "" when it cannot be read — and say so on stderr.
+
+    Returning "" silently would under-count references and push weights towards the prune list,
+    which is the dangerous direction.
+    """
     try:
         return path.read_text(errors="ignore")
-    except OSError:
+    except OSError as exc:
+        print(
+            f"warning: cannot read {path} ({exc.__class__.__name__}); references in it are NOT "
+            "counted, so more weights will look unreferenced than really are",
+            file=sys.stderr,
+        )
         return ""
 
 

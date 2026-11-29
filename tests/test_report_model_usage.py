@@ -198,20 +198,24 @@ def test_a_single_file_can_be_a_root(tmp_path):
 
 
 def test_a_vanishing_weight_file_does_not_abort_the_walk(tmp_path, monkeypatch):
-    """A file that disappears between the walk and the stat must be skipped, not raise.
+    """The race is between the walk and the stat; simulate it where it happens.
 
-    Deleting the file before the walk is not the same thing — rglob would simply not see it.
-    The race is simulated where it happens: stat() on that one path.
+    is_symlink() runs first and needs no stat, so patching stat for that one path makes the
+    guarded stat() fail — which is precisely the case the except clause exists for.
     """
     models = tmp_path / "models"
     _write(models / "vanishing.safetensors", "x" * 4)
     _write(models / "stays.safetensors", "x" * 6)
 
+    import os as _os
+
     real_stat = Path.stat
 
     def flaky_stat(self, *args, **kwargs):
         if self.name == "vanishing.safetensors":
-            raise FileNotFoundError(2, "No such file or directory", str(self))
+            raise FileNotFoundError(
+                _os.errno.ENOENT if hasattr(_os, "errno") else 2, "gone", str(self)
+            )
         return real_stat(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", flaky_stat)
@@ -221,4 +225,20 @@ def test_a_vanishing_weight_file_does_not_abort_the_walk(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert [Path(e["path"]).name for e in result["unreferenced"]] == [
         "stays.safetensors"
+    ]
+
+
+def test_a_dangling_weight_symlink_is_reported_as_a_symlink(tmp_path):
+    """is_file() follows the link, so a broken one would vanish from the report entirely."""
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "broken.safetensors").symlink_to(tmp_path / "does-not-exist.safetensors")
+    _write(models / "real.safetensors", "x" * 7)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["broken.safetensors"]
+    assert result["symlinked"][0]["size"] == 0
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "real.safetensors"
     ]
