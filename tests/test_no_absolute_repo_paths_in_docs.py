@@ -33,6 +33,8 @@ def _repo_name(checkout: Path) -> str:
             name = completed.stdout.strip().rstrip("/").rsplit("/", 1)[-1]
             return name[:-4] if name.endswith(".git") else name
     except (OSError, subprocess.SubprocessError):
+        # No git, or no remote: fall back to the directory name. Only the scan's precision
+        # depends on this, never its verdict.
         pass
     return checkout.name
 
@@ -96,6 +98,7 @@ def offenders(root: Path) -> list[str]:
         try:
             text = path.read_text(errors="ignore")
         except OSError:
+            # Unreadable document: nothing to scan here, and the CI checkout is readable.
             continue
         for number, line in enumerate(text.splitlines(), start=1):
             # URLs are the normal way to link to this repository; strip them before scanning,
