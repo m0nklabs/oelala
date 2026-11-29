@@ -17,7 +17,7 @@
 - `docs/INSTALL.md`: the layout, prerequisites, the install steps, the GPU-venv migration (unlock →
   copy → repoint → verify → delete), the systemd wiring, a deploy runbook and a rollback procedure,
   plus a troubleshooting table.
-- 15 tests pin the installer's contract: `bash -n` parses, `--help` documents every flag, an
+- 16 tests pin the installer's contract: `bash -n` parses, `--help` documents every flag, an
   unknown option is a usage error, a dry run creates nothing, `--apply` creates exactly the six
   documented directories, a second run is idempotent, and a configured-but-missing virtualenv fails
   preflight instead of building a broken deployment.

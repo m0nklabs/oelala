@@ -288,3 +288,22 @@ def test_a_symlinked_center_cannot_hide_inside_a_checkout(tmp_path):
 
     assert result.returncode == 3, result.stdout + result.stderr
     assert "lives inside the checkout" in result.stderr
+
+
+def test_a_symlinked_parent_cannot_smuggle_the_center_into_a_checkout(tmp_path):
+    """`cd`+`pwd -P` only resolves what exists; a link to a *subdirectory* of a checkout bypassed it.
+
+    The center does not exist yet, so the old fallback walked the link's *text*. With the link
+    pointing at a checkout subdirectory, `.git` lives one level above the link target and the
+    textual walk never visits it.
+    """
+    checkout = tmp_path / "real-checkout"
+    (checkout / "sub").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    link = tmp_path / "link-to-sub"
+    link.symlink_to(checkout / "sub")
+
+    result = run("--center", str(link / "newcenter"))
+
+    assert result.returncode == 3, result
+    assert "lives inside the checkout" in result.stderr
