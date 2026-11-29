@@ -60,6 +60,7 @@ therefore not a matter of "call the helper", it is a change to the helper.
 | `src/backend/generation/lora_utils.py:33` | `os.getenv("LORA_SSD_DIR", <literal>)` | **the only one with an override** |
 | `src/backend/app.py:717` | `/tmp` upload directory | writes user uploads to volatile storage |
 | `src/backend/app.py:718` | `/tmp` generated directory | writes generated media to volatile storage |
+| `src/storage/models.py:175` | `media_root: str = "<CHECKOUT>/media"` | a *default argument value* in the storage models, outside `src/backend` — the fifth literal, and the one a `src/backend`-only grep misses |
 
 Two independent problems:
 
@@ -116,7 +117,7 @@ Each is a one-off helper that assumed the checkout layout; none is reachable fro
 | `generated/` | `app.py:718` — hardcoded `/tmp`; the MinIO path is separate | **no** — same bypass | created, again on volatile storage |
 | `ComfyUI/output` | ComfyUI itself; the backend reads it via `paths.comfyui_output_dir()` | helper exists, override in [#282] | ComfyUI creates it |
 | `ComfyUI/models` | nobody at runtime — read-only model lookups via `paths.comfyui_loras_dir()` | helper exists, override in [#282] | workflows fail to load the model |
-| `workflows/` | nobody at runtime — read-only via `workflow_loader.WORKFLOW_DIR` | repo-relative by design | import-time default |
+| `workflows/` | read-only at runtime, but from **two** places: `workflow_loader.WORKFLOW_DIR` (repo-relative) and `comfyui_client.py`, which honours `OELALA_WORKFLOWS_DIR` | **partly** — the ComfyUI client is configurable, the loader is not | the loader's import-time default, or the override's value |
 | `scratch/` | **no code reference at all** (every grep hit is prose) | not applicable | nothing — it is human/debug scratch, i.e. debris for [#288] |
 | `media/` | broken symlink, so nothing resolves | helper exists but points at the dead link | documents/media URLs 404 |
 
@@ -132,7 +133,8 @@ The ticket asks for all of `src/`, not just `src/backend/*.py`. Measured with
 | the rest of `src/` | 0 |
 | outside `src/` | committed **ComfyUI workflow exports**: `ComfyUI/user/default/workflows/*.json` carry absolute host paths (58 in one file alone), plus one changelog fragment |
 
-The backend total is therefore 5, not 4, and the largest concentration is not Python code at all:
+The total across `src/` is therefore 5, not 4 — four in `src/backend` and one in `src/storage` — and the
+largest concentration is not Python code at all:
 workflow exports saved straight from a running ComfyUI. Those are data, not source, but they are
 committed and they name a machine.
 
