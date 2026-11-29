@@ -79,10 +79,14 @@ def _UNAUDITED(root: Path, pid: str, reason: str) -> dict:
 SELF_EXCLUDE = "audit_legacy_references.py"
 
 #: Only what is expensive and can never contain a checkout of its own.
+#: `_work` is where GitHub Actions keeps its ephemeral checkouts of this very repository. A
+#: reference inside a build copy is not a reference from another project — and without this the
+#: audit reported 1040 hits against copies of the tree it was about to delete.
 REPO_SEARCH_SKIP = {
     ".git",
     "node_modules",
     "__pycache__",
+    "_work",
     ".venv",
     "venv",
     "site-packages",
@@ -227,6 +231,7 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     files are gone — and it is the classic reason a "deleted" tree is still in use.
     """
     hits: list[dict] = []
+    unreadable = 0
     root = Path(proc_root)
     if not root.is_dir():
         return hits
@@ -241,9 +246,7 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
         except OSError:
             # Permission denied or hidepid: the process was NOT inspected, and reading that as
             # "no match" is the fail-open a deletion gate must never take.
-            hits.append(
-                _UNAUDITED(root, entry.name, "cwd not readable (permission or hidepid)")
-            )
+            unreadable += 1
         if _matches(cwd, needle):
             hits.append({"file": f"{root}/{entry.name}/cwd", "line": 0, "text": cwd})
             continue
@@ -266,6 +269,17 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
                     "text": cmdline.strip()[:200],
                 }
             )
+    if unreadable:
+        hits.append(
+            {
+                "file": f"{root}/<{unreadable} processes>",
+                "line": 0,
+                "text": (
+                    f"{unreadable} process(es) could not be inspected (permission or hidepid); "
+                    "run the audit as a user that can read their cwd"
+                ),
+            }
+        )
     return hits
 
 

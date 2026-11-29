@@ -18,6 +18,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 import audit_legacy_references as audit  # noqa: E402
 
+REPO_NAME_FOR_TEST = "oelala"
+
 NEEDLE = "/srv/old-checkout"
 
 
@@ -385,7 +387,30 @@ def test_an_unreadable_cwd_is_reported_not_ignored(tmp_path, monkeypatch):
 
     monkeypatch.undo()
     assert hits, "an uninspected process must surface"
-    assert "not readable" in hits[0]["text"], hits[0]["text"]
+    assert "could not be inspected" in hits[0]["text"], hits[0]["text"]
+
+
+def test_unreadable_processes_are_summarised_not_listed(tmp_path, monkeypatch):
+    """A host running unprivileged has hundreds of these; 864 identical lines bury the signal."""
+    proc = tmp_path / "proc"
+    for pid in ("1", "2", "3"):
+        entry = proc / pid
+        entry.mkdir(parents=True)
+        (entry / "cmdline").write_bytes(b"x\x00")
+
+    import os as _os
+
+    real_readlink = _os.readlink
+    monkeypatch.setattr(
+        _os,
+        "readlink",
+        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied")),
+    )
+    hits = audit.scan_processes(proc, NEEDLE)
+    monkeypatch.setattr(_os, "readlink", real_readlink)
+
+    assert len(hits) == 1, hits
+    assert "3 process(es)" in hits[0]["text"]
 
 
 def test_a_partial_audit_does_not_exit_zero(tmp_path):
@@ -405,3 +430,25 @@ def test_a_partial_audit_does_not_exit_zero(tmp_path):
     )
     assert completed.returncode == 6, completed.stdout
     assert "not a clean audit" in completed.stdout
+
+
+def test_ci_work_directories_are_not_audited_as_repositories(tmp_path):
+    """A GitHub Actions `_work` checkout is a build copy of this repo, not another project.
+
+    Without this the audit reported 1040 references against copies of the tree it was about to
+    delete — noise that buries the real ones.
+    """
+    runner_copy = (
+        tmp_path / "runners" / "_work" / REPO_NAME_FOR_TEST / REPO_NAME_FOR_TEST
+    )
+    runner_copy.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(runner_copy)], check=True)
+
+    real = tmp_path / "project"
+    real.mkdir()
+    subprocess.run(["git", "init", "-q", str(real)], check=True)
+
+    found = audit.find_repos(tmp_path)
+
+    assert real in found
+    assert runner_copy not in found, "a build copy must not count as another repository"
