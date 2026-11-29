@@ -11,6 +11,8 @@ project is migrated.
 """
 
 import re
+
+import pytest
 import subprocess
 from pathlib import Path
 
@@ -39,13 +41,13 @@ SCAN_SUFFIXES = {
 
 
 def _files(root: Path = None):
-    root = Path(root) if root is not None else CHECKOUT
     """Every *tracked* file of a scannable type.
 
     Tracked, not the working tree: the docstring promises "no committed file", and a stray
     untracked file (a backup, a local note) would otherwise fail the suite for a reason that
     never reaches the repository.
     """
+    root = Path(root) if root is not None else CHECKOUT
     try:
         completed = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z"],
@@ -53,11 +55,16 @@ def _files(root: Path = None):
             text=True,
             timeout=120,
         )
-        names = completed.stdout.split("\0") if completed.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError):
-        names = []
-    if not names:
-        return
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            f"cannot enumerate tracked files under {root}: {exc}"
+        ) from exc
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"git ls-files failed under {root} ({completed.returncode}): "
+            f"{completed.stderr.strip()[:200]} — the ratchet would scan nothing and pass"
+        )
+    names = completed.stdout.split("\0")
     for name in names:
         if not name:
             continue
@@ -69,6 +76,19 @@ def _files(root: Path = None):
         if path.name == Path(__file__).name:
             continue
         yield path
+
+
+def test_the_scan_actually_found_files():
+    """A scan that silently enumerated nothing would pass every assertion below it."""
+    assert len(list(_files())) > 100, "the ratchet is scanning almost nothing"
+
+
+def test_a_non_git_directory_fails_loudly(tmp_path):
+    """git missing or not a work tree must not read as "clean"."""
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    with pytest.raises(RuntimeError):
+        list(_files(plain))
 
 
 def test_no_supabase_project_host_is_committed():
