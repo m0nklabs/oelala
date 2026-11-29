@@ -126,6 +126,25 @@ def test_runtime_dir_overrides_move_the_path(clean_env, tmp_path, env_var, helpe
     assert helper() == target
 
 
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_toolkit_override_is_unset_not_the_cwd(clean_env, blank):
+    """`OELALA_TOOLKIT_DIR=` in an env file must not resolve to the working directory."""
+    clean_env.setenv("OELALA_TOOLKIT_DIR", blank)
+    resolved = project_paths.toolkit_dir()
+    assert resolved.is_absolute(), resolved
+    assert resolved != Path("."), resolved
+    assert resolved.name == "ai-toolkit"
+
+
+def test_a_relative_toolkit_override_is_refused(clean_env, caplog):
+    clean_env.setenv("OELALA_TOOLKIT_DIR", "somewhere-relative")
+    project_paths._WARNED_RELATIVE.clear()
+    with caplog.at_level("WARNING"):
+        resolved = project_paths.toolkit_dir()
+    assert "somewhere-relative" not in str(resolved)
+    assert any("not an absolute path" in r.getMessage() for r in caplog.records)
+
+
 def test_the_toolkit_run_script_follows_the_override(clean_env, tmp_path):
     """Moving the toolkit directory must move everything derived from it, not just the python.
 
@@ -158,6 +177,14 @@ def test_the_toolkit_run_script_follows_the_override(clean_env, tmp_path):
         assert module.TOOLKIT_DIR == target
         assert module.TOOLKIT_RUN == target / "run.py"
         assert module.TOOLKIT_PYTHON == target / ".venv" / "bin" / "python"
+
+        # The consumer must go through the seam, not a raw os.getenv: a blank value there would
+        # become the working directory instead of "unset".
+        clean_env.setenv("OELALA_TOOLKIT_DIR", "")
+        blank = load("face_train_service_blank_probe")
+        assert blank.TOOLKIT_DIR.name == "ai-toolkit", blank.TOOLKIT_DIR
+        assert blank.TOOLKIT_DIR.is_absolute(), blank.TOOLKIT_DIR
+        _sys.modules.pop("face_train_service_blank_probe", None)
     finally:
         _sys.modules.pop("face_train_service_toolkit_probe", None)
 
