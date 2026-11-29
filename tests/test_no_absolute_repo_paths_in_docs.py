@@ -74,7 +74,7 @@ URL = re.compile(r"https?://\S+")
 #: An absolute path whose last component is this repository's name. A preceding `>`
 #: means the path continues a placeholder such as `<user>`, i.e. it is generic.
 ABSOLUTE_REPO_PATH = re.compile(
-    rf"(?<![\w.>])/(?:[A-Za-z0-9_.@+~-]+/)*{re.escape(REPO_NAME)}(?![A-Za-z0-9_.-])"
+    rf"(?<![\w.>])/(?:[A-Za-z0-9_.@+~-]+/)*{re.escape(REPO_NAME)}(?!\.(?=[A-Za-z0-9])|[A-Za-z0-9_-])"
 )
 
 
@@ -127,6 +127,7 @@ def test_the_scan_catches_the_shapes_it_forbids(tmp_path):
             f"See `/home/someone/{REPO_NAME}/src/backend/` for the entry point.",
             f"mounted at /srv/{REPO_NAME} on the build host",
             f"`/Users/operator/{REPO_NAME}/ComfyUI/models/`",
+            f"The path is /home/someone/{REPO_NAME}.",
         )
     ):
         case = tmp_path / f"case{index}"
