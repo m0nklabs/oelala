@@ -38,6 +38,26 @@ WEIGHT_SUFFIXES = {
 }
 
 
+def _describe_weight(path: Path):
+    """``(path, size, is_symlink, target)`` for one weight file, or ``None`` if it is unusable.
+
+    is_symlink() runs first: is_file() follows the link, so a weight-suffixed symlink whose target
+    is gone would be dropped entirely instead of being reported as a broken link.
+    """
+    try:
+        if path.is_symlink():
+            target = path.resolve()
+            size = target.stat().st_size if target.exists() else 0
+            return path, size, True, str(target)
+        if not path.is_file():
+            return None
+        return path, path.stat().st_size, False, None
+    except OSError:
+        # Removed, renamed or unreadable between the walk and the stat: skip it rather than abort
+        # the whole report on a live tree that is being pruned while we read it.
+        return None
+
+
 def _iter_weight_files(root: Path):
     """Yield ``(path, size, is_symlink, target)`` for every weight file under ``root``.
 
@@ -45,26 +65,21 @@ def _iter_weight_files(root: Path):
     entries point at another mount, so following them would claim disk that deleting the link
     would never free. Getting that wrong turns a reclaim estimate into fiction.
     """
+    # A single weight file is a legitimate root: `--models-root some/model.safetensors` otherwise
+    # produced "0 bytes total", which reads as "nothing to prune" rather than "I scanned nothing".
+    if root.is_file():
+        described = _describe_weight(root)
+        if described is not None:
+            yield described
+        return
     if not root.is_dir():
         return
     for path in sorted(root.rglob("*")):
         if path.suffix.lower() not in WEIGHT_SUFFIXES:
             continue
-        # is_symlink() first: is_file() follows the link, so a weight-suffixed symlink whose
-        # target is gone would be dropped entirely instead of reported as a broken link.
-        try:
-            if path.is_symlink():
-                target = path.resolve()
-                size = target.stat().st_size if target.exists() else 0
-                yield path, size, True, str(target)
-            elif not path.is_file():
-                continue
-            else:
-                yield path, path.stat().st_size, False, None
-        except OSError:
-            # Removed, renamed or unreadable between the walk and the stat: skip it rather than
-            # abort the whole report on a live tree that is being pruned while we read it.
-            continue
+        described = _describe_weight(path)
+        if described is not None:
+            yield described
 
 
 def _read_text(path: Path) -> str:

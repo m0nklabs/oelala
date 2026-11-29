@@ -119,6 +119,18 @@ def test_symlinked_weights_are_reported_but_count_zero_bytes(tmp_path):
     assert result["total_bytes"] == 7, "only the real file may count toward reclaim"
 
 
+def test_a_single_weight_file_can_be_a_root(tmp_path):
+    """Otherwise `--models-root some/model.safetensors` reports "0 bytes", i.e. nothing to prune."""
+    one = tmp_path / "one.safetensors"
+    _write(one, "x" * 12)
+
+    result = report.classify([one], set(), set())
+
+    assert result["unreferenced"], result
+    assert Path(result["unreferenced"][0]["path"]).name == "one.safetensors"
+    assert result["unreferenced"][0]["size"] == 12
+
+
 def test_cli_json_output_is_machine_readable(tmp_path):
     models = tmp_path / "models"
     _write(models / "orphan.ckpt", "x" * 4)
