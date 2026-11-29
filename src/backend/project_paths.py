@@ -11,8 +11,10 @@ is the point — previously a worktree silently shared the production data direc
 
 Each helper accepts an environment override so a deployment can keep persistent data
 outside the source tree (see ``docs/RUNTIME_LAYOUT.md`` and #282). **Unset means the
-historical behaviour** — the path resolves inside the checkout exactly as before — so an
-unconfigured clone keeps working and a configured one stops writing into its own source.
+historical behaviour** — the path resolves exactly as before — so an unconfigured clone keeps
+working and a configured one stops writing into its own source. Nine of the eleven resolve
+inside the checkout when unset; ``uploads_dir`` and ``generated_dir`` default to ``/tmp``, which
+is volatile storage and should be configured in any real deployment.
 
 Not covered here yet, because they are not checkout-relative and need configuration:
 third-party binaries inside a virtualenv (``yt-dlp``) and the MinIO data directory.

@@ -52,8 +52,10 @@ Semantics, all covered by `tests/test_project_paths.py`:
   existing deployment already defines one of the new names, so it was checked, not assumed:
   `grep` over the production `.env` and `systemctl cat` over the four units found **none** of
   `OELALA_DATA_DIR`, `OELALA_LOGS_DIR`, `OELALA_MEDIA_DIR`, `OELALA_WORKFLOWS_DIR`,
-  `OELALA_FRONTEND_DIR`, `COMFYUI_DIR`, `COMFYUI_OUTPUT_DIR`, `COMFYUI_LORAS_DIR`
-  (2026-11-28). Re-run that check before adopting these keys anywhere else.
+  `OELALA_FRONTEND_DIR`, `COMFYUI_DIR`, `COMFYUI_OUTPUT_DIR`, `COMFYUI_LORAS_DIR`,
+  `OELALA_UPLOAD_DIR`, `OELALA_GENERATED_DIR`, `OELALA_TOOLKIT_DIR` (2026-11-28; the last three
+  were added by this PR after that check — the production `.env` was re-read, still none).
+  Re-run that check before adopting these keys anywhere else.
 - **Children follow their parent.** Moving `COMFYUI_DIR` carries `COMFYUI_OUTPUT_DIR` and
   `COMFYUI_LORAS_DIR` with it, unless those carry an explicit override of their own.
 - **Not every directory is created for you.** Measured against the code on 2026-11-28:
