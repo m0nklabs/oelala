@@ -246,6 +246,24 @@ def classify(model_roots, by_workflow: set[str], by_code: set[str]) -> dict:
     }
 
 
+def _paths_module():
+    """The path seam, or a readable failure explaining how to avoid needing it.
+
+    The default roots resolve through `src/backend/project_paths.py`; a machine that runs this
+    script with a bare interpreter may not have it importable, and a bare ImportError from a deep
+    traceback is a poor way to learn that `--models-root` exists.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "backend"))
+    try:
+        import project_paths  # noqa: PLC0415
+    except ImportError as exc:  # pragma: no cover - depends on the interpreter
+        raise SystemExit(
+            "the default roots need src/backend/project_paths.py on sys.path; "
+            f"pass --models-root/--workflows-root explicitly ({exc})"
+        ) from exc
+    return project_paths
+
+
 def _gb(num: int) -> str:
     return f"{num / 1024**3:.1f} GB"
 
@@ -291,15 +309,10 @@ def main(argv=None) -> int:
         )
         import project_paths as paths  # noqa: PLC0415 - only needed for the default roots
 
-        model_roots = [paths.comfyui_dir() / "models"]
+        model_roots = [_paths_module().comfyui_dir() / "models"]
     workflows_root = Path(args.workflows_root) if args.workflows_root else None
     if workflows_root is None:
-        sys.path.insert(
-            0, str(Path(__file__).resolve().parent.parent / "src" / "backend")
-        )
-        import project_paths as paths  # noqa: PLC0415
-
-        workflows_root = paths.workflows_dir()
+        workflows_root = _paths_module().workflows_dir()
 
     checkout = Path(__file__).resolve().parent.parent
     code_root = Path(args.code_root) if args.code_root else checkout / "src" / "backend"

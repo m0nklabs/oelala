@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
+SCRIPT = SCRIPTS_DIR / "report_model_usage.py"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import report_model_usage as report  # noqa: E402
@@ -285,3 +286,17 @@ def test_a_symlinked_model_directory_is_reported_not_silently_skipped(tmp_path):
     # deleting the link frees none of it.
     assert result["symlinked"][0]["size"] == 100
     assert result["total_bytes"] == 0
+
+
+def test_the_no_flag_invocation_resolves_the_defaults():
+    """The documented primary usage must not crash: it resolves the checkout-relative seam."""
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPT), "--top", "1"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert completed.returncode == 0, completed.stderr[-400:]
+    assert "model roots" in completed.stdout
+    assert "total weight size" in completed.stdout
