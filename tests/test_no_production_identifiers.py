@@ -20,7 +20,10 @@ CHECKOUT = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache"}
 
 #: A Supabase project host, e.g. ``https://abcdefghijklmnopqrst.supabase.co``.
-SUPABASE_HOST = re.compile(r"https?://[a-z0-9]{20}\.supabase\.co")
+#: A Supabase project host, with or without a scheme and with or without quotes: the docstring
+#: promises the host shape, and `abcdefghijklmnopqrst.supabase.co` is the same identifier whether
+#: it sits in a URL or in a bare string.
+SUPABASE_HOST = re.compile(r"(?:https?://)?[a-z0-9]{20}\.supabase\.co")
 
 #: A bare 20-character project ref used as a literal default. Scoped to a line that names
 #: Supabase or a SUPABASE_* variable, because a bare 20-character token alone is far too common
@@ -134,6 +137,14 @@ def test_the_pattern_catches_the_shape_it_forbids():
     sample = "os.getenv('SUPABASE_URL', 'https://abcdefghijklmnopqrst.supabase.co')"
     assert SUPABASE_HOST.search(sample)
     assert not SUPABASE_HOST.search("os.getenv('SUPABASE_URL', '')")
+
+    # the same host without a scheme or quotes is still this deployment's identifier
+    for shape in (
+        "SUPABASE_URL=abcdefghijklmnopqrst.supabase.co",
+        'HOST = "abcdefghijklmnopqrst.supabase.co"',
+        "https://abcdefghijklmnopqrst.supabase.co/auth/v1",
+    ):
+        assert SUPABASE_HOST.search(shape), shape
 
 
 def test_an_untracked_file_is_not_the_ratchets_business(tmp_path, monkeypatch):
