@@ -5,7 +5,7 @@
   path is normalised to absolute first and the walk has a hard stop.
 - The four safety guarantees (a center inside a checkout is refused, a missing option value is a
   usage error, a dirty clone is never reset, `.env` is never overwritten) now have tests of their
-  own; the changelog previously listed only seven while the suite has thirteen.
+  own; the changelog previously listed only seven while the suite has sixteen.
 
 ### Added
 
