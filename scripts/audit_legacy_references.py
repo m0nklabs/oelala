@@ -313,7 +313,9 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     return hits
 
 
-def find_repos(repos_root: Path, exclude: Path | None = None) -> list[Path]:
+def find_repos(
+    repos_root: Path, exclude: Path | None = None, unreadable: list[str] | None = None
+) -> list[Path]:
     """Every git checkout at or below ``repos_root`` (nested ones included).
 
     A checkout one level deeper than ``repos_root`` used to be skipped silently, which let
@@ -325,7 +327,12 @@ def find_repos(repos_root: Path, exclude: Path | None = None) -> list[Path]:
         return found
     # Deliberately narrower than SKIP_DIR_NAMES: pruning ".local"/".cache" here hid real
     # checkouts, and a repository is cheap to find compared to missing one entirely.
-    for dirpath, dirnames, _ in os.walk(root):
+    def on_error(error: OSError) -> None:
+        # The caller's collector, not a local list: a local one would be filled and dropped.
+        if unreadable is not None:
+            unreadable.append(str(getattr(error, "filename", "?")))
+
+    for dirpath, dirnames, _ in os.walk(root, onerror=on_error):
         dirnames[:] = [d for d in dirnames if d not in REPO_SEARCH_SKIP]
         current = Path(dirpath)
         if exclude and (current == exclude or exclude in current.parents):
@@ -357,7 +364,19 @@ def scan_repos(
     — a deletion gate that fails open is worse than no gate.
     """
     hits: list[dict] = []
-    for candidate in find_repos(repos_root, exclude=exclude):
+    unreadable: list[str] = []
+    found = find_repos(repos_root, exclude=exclude, unreadable=unreadable)
+    if unreadable:
+        # A directory the walk could not list is not "no repositories here".
+        hits.append(
+            {
+                "file": f"{repos_root}/<{len(unreadable)} unreadable directories>",
+                "line": 0,
+                "text": "directories that could NOT be searched for repositories: "
+                + ", ".join(unreadable[:5]),
+            }
+        )
+    for candidate in found:
         try:
             completed = subprocess.run(
                 [
@@ -402,6 +421,10 @@ def scan_repos(
                 number = int(lineno) if lineno.isdigit() else 0
             else:
                 location, number, text = parts[0], 0, ""
+            # `git grep --fixed-strings` is a plain substring match, so a needle of /srv/old
+            # also hits /srv/old-loop. The boundary test is what makes the finding real.
+            if not _matches(text, needle):
+                continue
             hits.append(
                 {
                     "file": f"{candidate.name}/{location}",

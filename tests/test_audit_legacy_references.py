@@ -455,3 +455,39 @@ def test_ci_work_directories_are_not_audited_as_repositories(tmp_path):
 
     assert real in found
     assert runner_copy not in found, "a build copy must not count as another repository"
+
+
+def test_a_sibling_path_is_not_a_reference(tmp_path):
+    """`git grep --fixed-strings` is a substring match: /srv/old-loop is not /srv/old."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "notes.md").write_text(
+        "the sibling lives at /srv/old-loop/data\nand the real one at /srv/old/data\n"
+    )
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(tmp_path, "/srv/old")
+
+    texts = [h["text"] for h in hits if "old" in h["text"]]
+    assert any("/srv/old/data" in t for t in texts), hits
+    assert not any("/srv/old-loop" in t for t in texts), hits
+
+
+def test_an_unreadable_directory_does_not_read_as_no_repositories(tmp_path):
+    """A directory the walk cannot list must surface, not silently yield zero repositories."""
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / "hidden").mkdir()
+    real = tmp_path / "fine"
+    real.mkdir()
+    subprocess.run(["git", "init", "-q", str(real)], check=True)
+
+    blocked.chmod(0o000)
+    try:
+        unreadable: list[str] = []
+        found = audit.find_repos(tmp_path, unreadable=unreadable)
+        assert real in found, "the readable repository must still be found"
+        assert unreadable, "an unlistable directory must be recorded, not ignored"
+    finally:
+        blocked.chmod(0o755)
