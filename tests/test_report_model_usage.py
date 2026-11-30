@@ -254,3 +254,34 @@ def test_a_dangling_weight_symlink_is_reported_as_a_symlink(tmp_path):
     assert [Path(e["path"]).name for e in result["unreferenced"]] == [
         "real.safetensors"
     ]
+
+
+def test_overlapping_roots_are_not_counted_twice(tmp_path):
+    """`--models-root` is repeatable; a parent plus one of its children must not double the total."""
+    models = tmp_path / "models"
+    _write(models / "a.safetensors", "x" * 10)
+    _write(models / "sub" / "b.safetensors", "x" * 20)
+
+    once = report.classify([models], set(), set())
+    twice = report.classify([models, models / "sub"], set(), set())
+
+    assert once["total_bytes"] == twice["total_bytes"] == 30
+    assert len(twice["unreferenced"]) == 2
+
+
+def test_a_symlinked_model_directory_is_reported_not_silently_skipped(tmp_path):
+    """Production stores 36.9 GB behind symlinked directories; rglob never entered them."""
+    models = tmp_path / "models"
+    outside = tmp_path / "elsewhere"
+    models.mkdir()
+    outside.mkdir()
+    _write(outside / "big.safetensors", "x" * 100)
+    (models / "linked-models").symlink_to(outside)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked-models"]
+    # The size is what is *behind* the link, reported for honesty but never counted in the total:
+    # deleting the link frees none of it.
+    assert result["symlinked"][0]["size"] == 100
+    assert result["total_bytes"] == 0

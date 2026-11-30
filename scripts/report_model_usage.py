@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -58,6 +59,26 @@ def _describe_weight(path: Path):
         return None
 
 
+def _tree_size(root: Path) -> int:
+    """Total size of the files under ``root``, summing through symlinked directories once."""
+    total = 0
+    seen: set[str] = set()
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=True):
+        real = str(Path(dirpath).resolve())
+        if real in seen:
+            continue
+        seen.add(real)
+        for name in filenames:
+            try:
+                path = Path(dirpath) / name
+                if path.is_symlink() and not path.exists():
+                    continue
+                total += path.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
 def _iter_weight_files(root: Path):
     """Yield ``(path, size, is_symlink, target)`` for every weight file under ``root``.
 
@@ -74,12 +95,28 @@ def _iter_weight_files(root: Path):
         return
     if not root.is_dir():
         return
-    for path in sorted(root.rglob("*")):
-        if path.suffix.lower() not in WEIGHT_SUFFIXES:
-            continue
-        described = _describe_weight(path)
-        if described is not None:
-            yield described
+    # os.walk instead of rglob: rglob lists a symlinked *directory* but never enters it, so a model
+    # tree assembled from links to other mounts (which is exactly how this deployment stores the
+    # 36.9 GB) came out as zero files and read as "nothing here". Such a directory is yielded as a
+    # symlink entry with size 0, so the report says what it did not traverse.
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(dirpath)
+        for name in list(dirnames):
+            candidate = current / name
+            if candidate.is_symlink():
+                target = candidate.resolve()
+                # Report what is behind the link so the disk math stays honest, without counting
+                # it in the total: deleting the link frees none of it.
+                size = _tree_size(target)
+                yield candidate, size, True, str(target)
+                dirnames.remove(name)
+        for name in sorted(filenames):
+            path = current / name
+            if path.suffix.lower() not in WEIGHT_SUFFIXES:
+                continue
+            described = _describe_weight(path)
+            if described is not None:
+                yield described
 
 
 def _read_text(path: Path) -> str:
@@ -178,8 +215,15 @@ def classify(model_roots, by_workflow: set[str], by_code: set[str]) -> dict:
     nothing.
     """
     buckets = {"workflow": [], "code": [], "none": [], "symlink": []}
+    # `--models-root` is repeatable and the roots may overlap (a parent and one of its children),
+    # so the same file would be counted twice and the total would be fiction. Dedupe by identity.
+    seen: set[str] = set()
     for root in model_roots:
         for path, size, is_link, target in _iter_weight_files(Path(root)):
+            key = str(path.resolve()) if not is_link else str(path)
+            if key in seen:
+                continue
+            seen.add(key)
             entry = {"path": str(path), "size": size}
             if is_link:
                 buckets["symlink"].append({**entry, "target": target})
