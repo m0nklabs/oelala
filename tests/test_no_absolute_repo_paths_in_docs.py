@@ -76,6 +76,29 @@ GENERIC = re.compile(r"^/(?:path/to/|home/(?:<[^>]+>|runner/work)/)")
 URL = re.compile(r"https?://\S+")
 
 
+#: Directory names that say nothing about which project lives in them.
+GENERIC_DIR_NAMES = {
+    "src",
+    "source",
+    "code",
+    "repo",
+    "repository",
+    "checkout",
+    "clone",
+    "work",
+    "workspace",
+    "project",
+    "projects",
+    "app",
+    "build",
+    "tmp",
+    "temp",
+    "main",
+    "master",
+    "git",
+}
+
+
 #: An absolute path whose last component is this repository's name. A preceding `>`
 #: means the path continues a placeholder such as `<user>`, i.e. it is generic.
 def _candidate_names(checkout: Path) -> list[str]:
@@ -84,7 +107,12 @@ def _candidate_names(checkout: Path) -> list[str]:
     A fork or a mirror can carry a different directory name (`oelala-fork`), and the ratchet must
     not silently search for a string that is not there.
     """
-    names = {_repo_name(checkout), checkout.name}
+    names = {_repo_name(checkout)}
+    # The directory name is a *fallback*: a clone into a generically named directory ("src",
+    # "code", "repo") would otherwise make the scan flag every absolute path that happens to end
+    # in that word, which is noise a ratchet cannot survive.
+    if checkout.name.lower() not in GENERIC_DIR_NAMES:
+        names.add(checkout.name)
     return sorted(names, key=len, reverse=True)
 
 
@@ -191,3 +219,28 @@ def test_a_checkout_under_a_skip_named_directory_is_still_scanned(tmp_path):
     (checkout / "docs" / "leak.md").write_text("see /srv/" + REPO_NAME + "/ComfyUI\n")
 
     assert offenders(checkout), "a checkout under build/ must not be skipped wholesale"
+
+
+def test_a_clone_in_a_generically_named_directory_does_not_widen_the_scan(tmp_path):
+    """`git clone ... src` must not make every /src path a finding."""
+    generic = tmp_path / "src"
+    (generic / "docs").mkdir(parents=True)
+    (generic / "docs" / "leak.md").write_text("see /srv/" + REPO_NAME + "/ComfyUI\n")
+    subprocess.run(["git", "init", "-q", str(generic)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(generic),
+            "remote",
+            "add",
+            "origin",
+            f"https://github.com/m0nklabs/{REPO_NAME}.git",
+        ],
+        check=True,
+    )
+
+    candidates = _candidate_names(generic)
+
+    assert "src" not in candidates, candidates
+    assert REPO_NAME in candidates

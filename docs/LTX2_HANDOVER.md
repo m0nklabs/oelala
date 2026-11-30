@@ -84,7 +84,9 @@ DisTorch2 allocation: `cuda:1,11gb;cuda:0,14gb;cpu,2gb`
 *(Historical — this command posts the workflow that was removed on 2026-08-23; LTX-2.3 runs cloud-only via RunPod.)*
 
 ```bash
-cd <CHECKOUT> && python3 -c "
+# <CHECKOUT> is the path to this checkout; set it once in your shell:
+#   CHECKOUT=/path/to/checkout
+cd "$CHECKOUT" && python3 -c "
 import requests, json
 with open('workflows/ltx2_cpu_gemma_api.json') as f:
     workflow = json.load(f)
