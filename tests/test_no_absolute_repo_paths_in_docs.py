@@ -75,10 +75,24 @@ GENERIC = re.compile(r"^/(?:path/to/|home/(?:<[^>]+>|runner/work)/)")
 #: A URL, stripped before scanning.
 URL = re.compile(r"https?://\S+")
 
+
 #: An absolute path whose last component is this repository's name. A preceding `>`
 #: means the path continues a placeholder such as `<user>`, i.e. it is generic.
+def _candidate_names(checkout: Path) -> list[str]:
+    """The names a checkout may be known by: its remote's and its directory's.
+
+    A fork or a mirror can carry a different directory name (`oelala-fork`), and the ratchet must
+    not silently search for a string that is not there.
+    """
+    names = {_repo_name(checkout), checkout.name}
+    return sorted(names, key=len, reverse=True)
+
+
+NAMES = _candidate_names(CHECKOUT)
+_NAMES_RE = "|".join(re.escape(n) for n in NAMES)
+
 ABSOLUTE_REPO_PATH = re.compile(
-    rf"(?<![\w.>])/(?:[A-Za-z0-9_.@+~-]+/)*{re.escape(REPO_NAME)}(?!\.(?=[A-Za-z0-9])|[A-Za-z0-9_]|-(?![A-Za-z0-9]))"
+    rf"(?<![\w.>])(?:~|/)(?:[A-Za-z0-9_.@+~-]+/)*(?:{_NAMES_RE})(?!\.(?=[A-Za-z0-9])|[A-Za-z0-9_]|-(?![A-Za-z0-9]))"
 )
 
 
@@ -136,6 +150,7 @@ def test_the_scan_catches_the_shapes_it_forbids(tmp_path):
             f"mounted at /srv/{REPO_NAME} on the build host",
             f"`/Users/operator/{REPO_NAME}/ComfyUI/models/`",
             f"clone at /srv/{REPO_NAME}-prd/src/backend",
+            f"home-relative: ~/{REPO_NAME}/media/generated",
             f"The path is /home/someone/{REPO_NAME}.",
             (
                 f"see https://github.com/m0nklabs/{REPO_NAME}/blob/main and "
@@ -155,6 +170,16 @@ def test_the_scan_accepts_relative_paths_and_urls(tmp_path):
     (case / "docs" / "sample.md").write_text(
         "Relative paths are fine: `src/backend/`, `ComfyUI/models/`.\n"
         f"And so is a URL: https://github.com/m0nklabs/{REPO_NAME}/blob/main/README.md\n"
+        # the generic allowances the changelog advertises — they must keep passing
+        "Illustrations: `/path/to/"
+        + REPO_NAME
+        + "/data`, `/home/<user>/"
+        + REPO_NAME
+        + "`, `/home/runner/work/"
+        + REPO_NAME
+        + "/"
+        + REPO_NAME
+        + "`.\n"
     )
     assert offenders(case) == []
 
