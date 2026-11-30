@@ -40,7 +40,7 @@ DEBUG = os.getenv("OELALA_DEBUG", "0") == "1"
 ADMIN_BYPASS = os.getenv("OELALA_ADMIN_BYPASS", "0") == "1"
 
 # Supabase configuration
-SUPABASE_URL = os.getenv("SUPABASE_URL", "https://nsbjwhxdkxnyggtuxjjp.supabase.co")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
 
 
