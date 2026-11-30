@@ -491,3 +491,33 @@ def test_an_unreadable_directory_does_not_read_as_no_repositories(tmp_path):
         assert unreadable, "an unlistable directory must be recorded, not ignored"
     finally:
         blocked.chmod(0o755)
+
+
+def test_a_summary_note_is_not_a_reference(tmp_path):
+    """A status note must not drive exit 1 — the documented exit 6 has to stay reachable."""
+    home = tmp_path / "home"
+    (home / ".cache" / "x").mkdir(parents=True)
+    (home / "docs").mkdir()
+    (home / "docs" / "readme.md").write_text("nothing relevant here\n")
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(Path(audit.__file__).resolve()),
+            "--path",
+            "/nonexistent-needle",
+            "--home",
+            str(home),
+            "--units-dir",
+            str(home / "docs"),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    payload = json.loads(completed.stdout)
+
+    assert payload["total"] == 0, payload
+    assert payload["notes"], "the pruned directory must be reported as a note"
+    assert completed.returncode == 6, completed.returncode

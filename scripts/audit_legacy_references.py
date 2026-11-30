@@ -196,6 +196,7 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
         hits.append(
             {
                 "file": f"{root}/<{len(unreadable_dirs)} unreadable directories>",
+                "status": True,
                 "line": 0,
                 "text": (
                     "directories that could not be listed were NOT scanned: "
@@ -207,6 +208,7 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
         hits.append(
             {
                 "file": f"{root}/<{skipped_dirs} pruned directories>",
+                "status": True,
                 "line": 0,
                 "text": (
                     "vendor/cache directories were pruned by name (SKIP_DIR_NAMES) and were not "
@@ -303,6 +305,7 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
         hits.append(
             {
                 "file": f"{root}/<{unreadable} processes>",
+                "status": True,
                 "line": 0,
                 "text": (
                     f"{unreadable} process(es) could not be inspected (permission or hidepid); "
@@ -325,6 +328,7 @@ def find_repos(
     root = Path(repos_root)
     if not root.is_dir():
         return found
+
     # Deliberately narrower than SKIP_DIR_NAMES: pruning ".local"/".cache" here hid real
     # checkouts, and a repository is cheap to find compared to missing one entirely.
     def on_error(error: OSError) -> None:
@@ -371,6 +375,7 @@ def scan_repos(
         hits.append(
             {
                 "file": f"{repos_root}/<{len(unreadable)} unreadable directories>",
+                "status": True,
                 "line": 0,
                 "text": "directories that could NOT be searched for repositories: "
                 + ", ".join(unreadable[:5]),
@@ -397,6 +402,7 @@ def scan_repos(
             hits.append(
                 {
                     "file": f"{candidate.name}/<unaudited>",
+                    "status": True,
                     "line": 0,
                     "text": f"git grep failed ({exc.__class__.__name__}); repository not audited",
                 }
@@ -518,17 +524,26 @@ def main(argv=None) -> int:
         for k, v in report.items()
         if k != "needle" and (isinstance(v, list) or v is None)
     }
-    total = sum(len(v) for v in categories.values() if v)
+    # Status notes ("<N pruned directories>", "<unaudited>") describe what was NOT scanned. They
+    # must never count as references: otherwise a summary line alone drives exit 1 and the
+    # documented exit 6 ("incomplete audit") becomes unreachable.
+    notes = [h for v in categories.values() if v for h in v if h.get("status")]
+    clean = {
+        key: ([h for h in value if not h.get("status")] if value else value)
+        for key, value in categories.items()
+    }
+    total = sum(len(v) for v in clean.values() if v)
 
     if args.json:
         print(
             json.dumps(
-                {"needle": report["needle"], "total": total, **categories}, indent=2
+                {"needle": report["needle"], "total": total, **clean, "notes": notes},
+                indent=2,
             )
         )
         if total:
             return 1
-        return 6 if any(hits is None for hits in categories.values()) else 0
+        return 6 if notes or any(v is None for v in categories.values()) else 0
 
     print(f"looking for references to: {report['needle']}\n")
     labels = {
@@ -538,7 +553,7 @@ def main(argv=None) -> int:
         "repos": "other git repositories",
         "dotfiles": "home config files",
     }
-    for key, hits in categories.items():
+    for key, hits in clean.items():
         if hits is None:
             print(
                 f"{labels.get(key, key):<24} NOT SCANNED (pass --repos-root / --home)"
@@ -551,7 +566,13 @@ def main(argv=None) -> int:
     if total:
         print(f"{total} reference(s) found — do NOT delete the path yet.")
         return 1
-    partial = [key for key, hits in categories.items() if hits is None]
+    if notes:
+        for note in notes:
+            print(f"NOT SCANNED: {note['file']} — {note['text']}")
+        print()
+        print("this is not a clean audit (exit 6).")
+        return 6
+    partial = [key for key, hits in clean.items() if hits is None]
     if partial:
         print(
             "no references found in what was scanned, but "
