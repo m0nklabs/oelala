@@ -123,9 +123,9 @@ git -C <CENTER>/oelala-prd pull --ff-only
 # 2. dependencies — only when a requirements file or the lockfile changed.
 #    Both files: the installer installs requirements.txt AND requirements-web.txt, so a deploy
 #    that skips the second one leaves web dependencies stale (or half-downgraded on rollback).
+<CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements.txt
 [ -f <CENTER>/oelala-prd/requirements-web.txt ] \
   && <CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements-web.txt
-<CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements.txt
 npm --prefix <CENTER>/oelala-prd/src/frontend ci
 
 # 3. frontend build (the unit's ExecStartPre rebuilds too, but do it explicitly to see errors)
@@ -146,9 +146,9 @@ Every deploy is a fast-forward of a clone, so rollback is a checkout plus a rest
 ```bash
 git -C <CENTER>/oelala-prd reset --hard <PREVIOUS_SHA>
 # if deps moved — both files, as in the deploy step
+<CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements.txt
 [ -f <CENTER>/oelala-prd/requirements-web.txt ] \
   && <CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements-web.txt
-<CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements.txt
 npm --prefix <CENTER>/oelala-prd/src/frontend ci && npm --prefix <CENTER>/oelala-prd/src/frontend run build
 systemctl restart oelala-backend oelala-frontend
 ```

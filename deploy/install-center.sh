@@ -123,7 +123,9 @@ resolve_physical() {
 preflight() {
   step "preflight"
   local missing=0
-  command -v git >/dev/null 2>&1 || { warn "git is not installed"; missing=1; }
+  if [ "$SKIP_CODE" -eq 0 ]; then
+    command -v git >/dev/null 2>&1 || { warn "git is not installed (clone); use --skip-code"; missing=1; }
+  fi
   if [ "$SKIP_FRONTEND" -eq 0 ]; then
     command -v npm >/dev/null 2>&1 || { warn "npm is not installed (frontend); use --skip-frontend"; missing=1; }
   fi

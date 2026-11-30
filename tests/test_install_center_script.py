@@ -10,6 +10,8 @@ directory and pin the three properties that matter:
 * a second run reports the existing ones instead of doing anything twice.
 """
 
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -307,3 +309,45 @@ def test_a_symlinked_parent_cannot_smuggle_the_center_into_a_checkout(tmp_path):
 
     assert result.returncode == 3, result
     assert "lives inside the checkout" in result.stderr
+
+
+def test_git_is_only_required_when_the_clone_runs(tmp_path):
+    """`--skip-code` means no clone, so a host without git must not be refused."""
+    # a PATH that has bash but deliberately lacks git
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    for name in (
+        "bash",
+        "sh",
+        "dirname",
+        "basename",
+        "pwd",
+        "mkdir",
+        "cat",
+        "grep",
+        "sed",
+    ):
+        found = shutil.which(name)
+        if found:
+            (fake_bin / name).symlink_to(found)
+    assert shutil.which("git", path=str(fake_bin)) is None
+
+    result = subprocess.run(
+        [
+            str(fake_bin / "bash"),
+            str(SCRIPT),
+            "--center",
+            str(tmp_path / "center"),
+            "--skip-code",
+            "--skip-backend",
+            "--skip-frontend",
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": str(fake_bin)},
+        timeout=120,
+    )
+
+    assert "git is not installed" not in result.stdout + result.stderr, result.stdout[
+        -400:
+    ]
