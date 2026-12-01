@@ -92,7 +92,7 @@ This means: **EACH MODEL HAS ITS OWN LICENSE!**
 
 ### Our LoRAs - Need to Check
 
-**Location:** `/home/flip/oelala/ComfyUI/models/loras/`
+**Location:** `<CHECKOUT>/ComfyUI/models/loras/`
 
 **TODO: For each LoRA we use:**
 1. Check the license on CivitAI page
