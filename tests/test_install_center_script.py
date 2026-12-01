@@ -119,6 +119,9 @@ def _make_source_repo(path: Path) -> Path:
     """A tiny local repository the installer can clone from (no network)."""
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    # The real repository gitignores `.env`; a fixture without that would let a test pass on a
+    # clone behaviour production never sees.
+    (path / ".gitignore").write_text(".env\n")
     (path / ".env.example").write_text("SUPABASE_URL=https://xxxxx.test.invalid\n")
     (path / "README.md").write_text("source repo\n")
     subprocess.run(["git", "-C", str(path), "add", "."], check=True)
