@@ -521,3 +521,22 @@ def test_a_summary_note_is_not_a_reference(tmp_path):
     assert payload["total"] == 0, payload
     assert payload["notes"], "the pruned directory must be reported as a note"
     assert completed.returncode == 6, completed.returncode
+
+
+def test_a_needle_with_a_stray_space_is_normalized(tmp_path):
+    """`--path "/srv/old "` matched nothing anywhere and reached "safe to remove"."""
+    assert audit.normalize_needle("  /srv/old  ") == "/srv/old"
+    assert audit.normalize_needle("/srv/old/") == "/srv/old"
+    assert audit.normalize_needle("/srv/x/../old") == "/srv/old"
+    assert audit.normalize_needle("") == ""
+
+
+def test_the_needle_still_matches_the_real_reference(tmp_path):
+    """Normalizing must not break the match it exists to protect."""
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "svc.service").write_text("WorkingDirectory=/srv/old\n")
+
+    hits = audit.scan_units([str(units)], audit.normalize_needle(" /srv/old "))
+
+    assert hits, "a normalized needle must still find the unit"

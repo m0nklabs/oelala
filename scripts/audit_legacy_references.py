@@ -415,6 +415,7 @@ def scan_repos(
                 {
                     "file": f"{candidate.name}/<unaudited>",
                     "line": 0,
+                    "status": True,
                     "text": f"git grep exited {completed.returncode}; repository not audited",
                 }
             )
@@ -441,11 +442,31 @@ def scan_repos(
     return hits
 
 
+def normalize_needle(raw: str) -> str:
+    """The canonical string to search for.
+
+    ``--path "/srv/old "`` with a stray space from a copy-paste matched nothing anywhere and let
+    the gate reach exit 0 "safe to remove" for a tree that live units still reference — the one
+    way this tool must never be wrong. Whitespace is stripped, ``~`` expanded, ``.``/``..``
+    resolved and a trailing slash dropped.
+    """
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    path = Path(cleaned).expanduser()
+    # resolve(strict=False) normalizes "..", "." and redundant separators without requiring
+    # the path to exist (it will not, that is the point of the gate).
+    try:
+        normal = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        normal = path
+    needle = str(normal).rstrip("/") or "/"
+    return needle
+
+
 def collect(args) -> dict:
-    needle = str(Path(args.path).expanduser())
-    # A path with a trailing slash must not create a second, different needle.
-    needle = needle.rstrip("/") or "/"
-    root = Path(needle)
+    needle = normalize_needle(str(args.path))
+    root = Path(needle) if needle else Path("/")
     return {
         "needle": needle,
         "units": scan_units(args.units_dir, needle),
