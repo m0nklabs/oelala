@@ -120,7 +120,7 @@ NAMES = _candidate_names(CHECKOUT)
 _NAMES_RE = "|".join(re.escape(n) for n in NAMES)
 
 ABSOLUTE_REPO_PATH = re.compile(
-    rf"(?<![\w.>])(?:~|/)(?:[A-Za-z0-9_.@+~-]+/)*(?:{_NAMES_RE})(?!\.(?=[A-Za-z0-9])|[A-Za-z0-9_]|-(?![A-Za-z0-9]))"
+    rf"(?<![\w.>])(?:~|/)(?:[^\s/`<>]+/)*(?:{_NAMES_RE})(?!\.(?=[A-Za-z0-9])|[A-Za-z0-9_]|-(?![A-Za-z0-9]))"
 )
 
 
@@ -178,6 +178,7 @@ def test_the_scan_catches_the_shapes_it_forbids(tmp_path):
             f"mounted at /srv/{REPO_NAME} on the build host",
             f"`/Users/operator/{REPO_NAME}/ComfyUI/models/`",
             f"clone at /srv/{REPO_NAME}-prd/src/backend",
+            f"/home/élise/{REPO_NAME}/src/backend",
             f"home-relative: ~/{REPO_NAME}/media/generated",
             f"The path is /home/someone/{REPO_NAME}.",
             (
