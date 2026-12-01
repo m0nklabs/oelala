@@ -102,5 +102,4 @@ Input → Model A → Model B → Model C → Comparison → Best Output
 - **Snelheid**: Batch processing for efficiency
 
 ---
-*ComfyUI integratie kan Oelala transformeren of een simpele video generator to een professionele AI creatie suite!* 🚀</content>
-<parameter name="filePath"><CHECKOUT>/COMFYUI_INTEGRATION.md
+*ComfyUI integratie kan Oelala transformeren of een simpele video generator to een professionele AI creatie suite!* 🚀
