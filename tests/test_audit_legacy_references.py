@@ -540,3 +540,55 @@ def test_the_needle_still_matches_the_real_reference(tmp_path):
     hits = audit.scan_units([str(units)], audit.normalize_needle(" /srv/old "))
 
     assert hits, "a normalized needle must still find the unit"
+
+
+def test_an_unreadable_file_is_a_status_note(tmp_path):
+    """Stat-readable but not content-readable must not read as clean."""
+    target = tmp_path / "svc.service"
+    target.write_text("WorkingDirectory=/srv/old\n")
+    target.chmod(0o000)
+    try:
+        hits = audit.scan_file(target, "/srv/old")
+    finally:
+        target.chmod(0o644)
+
+    assert hits and hits[0].get("status"), hits
+
+
+def test_a_signalled_git_grep_is_unaudited(tmp_path, monkeypatch):
+    """A negative return code (OOM kill) is not "no match"."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+
+    real_run = subprocess.run
+
+    def killed(*args, **kwargs):
+        class Result:
+            returncode = -9
+            stdout = ""
+            stderr = "killed"
+
+        return Result()
+
+    monkeypatch.setattr(audit.subprocess, "run", killed)
+    hits = audit.scan_repos(tmp_path, "/srv/old")
+    monkeypatch.setattr(audit.subprocess, "run", real_run)
+
+    assert any(h.get("status") for h in hits), hits
+
+
+def test_the_defaults_cover_vendor_units_and_periodic_cron():
+    assert "/usr/lib/systemd/system" in audit.DEFAULT_UNIT_DIRS
+    assert "/etc/cron.weekly" in audit.DEFAULT_CRON_ROOTS
+    assert "/etc/cron.monthly" in audit.DEFAULT_CRON_ROOTS
+
+
+def test_the_needle_keeps_the_supplied_spelling_of_a_symlink(tmp_path):
+    """`resolve()` would rewrite /srv/old to its target and miss the unit that names it."""
+    real = tmp_path / "checkout"
+    real.mkdir()
+    link = tmp_path / "old"
+    link.symlink_to(real)
+
+    assert audit.normalize_needle(str(link)) == str(link)

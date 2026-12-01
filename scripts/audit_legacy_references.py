@@ -59,12 +59,20 @@ SKIP_DIR_NAMES = {
 #: Where a host keeps its unit files and its cron jobs. /etc/crontab is the *system* crontab
 #: file rather than a directory, and distro/admin jobs usually live there — a scan that only
 #: walked the cron directories missed it.
-DEFAULT_UNIT_DIRS = ("/etc/systemd/system", "~/.config/systemd/user")
+#: A vendor unit enabled only through a `.wants` symlink lives here, and /etc/cron.weekly and
+#: /etc/cron.monthly hold jobs a weekly or monthly run would otherwise never see.
+DEFAULT_UNIT_DIRS = (
+    "/etc/systemd/system",
+    "/usr/lib/systemd/system",
+    "~/.config/systemd/user",
+)
 DEFAULT_CRON_ROOTS = (
     "/etc/crontab",
     "/etc/cron.d",
     "/etc/cron.daily",
     "/etc/cron.hourly",
+    "/etc/cron.weekly",
+    "/etc/cron.monthly",
 )
 
 
@@ -162,8 +170,16 @@ def scan_file(path: Path, needle: str) -> list[dict]:
         return hits
     try:
         text = path.read_text(errors="ignore")
-    except OSError:
-        return hits
+    except OSError as exc:
+        # Readable enough to stat but not to read: reporting nothing would call this clean.
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"could not read this file ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
     for number, line in enumerate(text.splitlines(), start=1):
         if _matches(line, needle):
             hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
@@ -410,7 +426,9 @@ def scan_repos(
             continue
         if completed.returncode == 1:
             continue  # searched, no match — genuinely clean
-        if completed.returncode > 1:
+        # returncode 1 is "searched, no match". Anything else — including a negative code from a
+        # signal such as the OOM killer — means the repository was not audited.
+        if completed.returncode not in (0, 1):
             hits.append(
                 {
                     "file": f"{candidate.name}/<unaudited>",
@@ -454,13 +472,11 @@ def normalize_needle(raw: str) -> str:
     if not cleaned:
         return ""
     path = Path(cleaned).expanduser()
-    # resolve(strict=False) normalizes "..", "." and redundant separators without requiring
-    # the path to exist (it will not, that is the point of the gate).
-    try:
-        normal = path.resolve(strict=False)
-    except (OSError, RuntimeError):
-        normal = path
-    needle = str(normal).rstrip("/") or "/"
+    # Lexical only. `resolve()` follows symlinks, which would rewrite the needle: with /srv/old a
+    # link to /mnt/checkout, a unit containing `WorkingDirectory=/srv/old` would be missed and the
+    # gate could answer "safe to remove" for a path a live unit depends on. normpath collapses
+    # "..", "." and duplicate separators without touching a single link.
+    needle = os.path.normpath(str(path)).rstrip("/") or "/"
     return needle
 
 
