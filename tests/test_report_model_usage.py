@@ -300,3 +300,13 @@ def test_the_no_flag_invocation_resolves_the_defaults():
     assert completed.returncode == 0, completed.stderr[-400:]
     assert "model roots" in completed.stdout
     assert "total weight size" in completed.stdout
+
+
+def test_a_symlink_cycle_does_not_hang_the_size_walk(tmp_path):
+    """`followlinks=True` plus a cycle: the walk must terminate and count each file once."""
+    base = tmp_path / "tree"
+    (base / "a").mkdir(parents=True)
+    (base / "a" / "x.safetensors").write_text("y" * 50)
+    (base / "a" / "loop-back").symlink_to(base)
+
+    assert report._tree_size(base) == 50

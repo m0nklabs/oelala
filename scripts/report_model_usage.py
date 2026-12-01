@@ -66,6 +66,9 @@ def _tree_size(root: Path) -> int:
     for dirpath, _dirnames, filenames in os.walk(root, followlinks=True):
         real = str(Path(dirpath).resolve())
         if real in seen:
+            # A symlink cycle comes back to a directory already summed: stop descending here
+            # rather than relying on the `seen` check at the next level.
+            _dirnames[:] = []
             continue
         seen.add(real)
         for name in filenames:
@@ -304,11 +307,6 @@ def main(argv=None) -> int:
     if args.models_root:
         model_roots = [Path(p) for p in args.models_root]
     else:
-        sys.path.insert(
-            0, str(Path(__file__).resolve().parent.parent / "src" / "backend")
-        )
-        import project_paths as paths  # noqa: PLC0415 - only needed for the default roots
-
         model_roots = [_paths_module().comfyui_dir() / "models"]
     workflows_root = Path(args.workflows_root) if args.workflows_root else None
     if workflows_root is None:
