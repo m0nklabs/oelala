@@ -124,15 +124,38 @@ TEXT_SUFFIXES = {
 }
 
 
-def _is_probably_text(path: Path) -> bool:
+def _is_probably_text(path: Path) -> bool | None:
+    """True/False, or **None** when the file could not be probed at all.
+
+    ``None`` must not collapse into ``False``: "I could not look" and "this is binary data" are
+    different facts, and only the second is allowed to pass silently.
+    """
     if path.suffix.lower() in TEXT_SUFFIXES:
         return True
     try:
         with path.open("rb") as handle:
             return b"\x00" not in handle.read(2048)
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError:
+        return None
 
+
+#: Every systemd unit type. `.path` and `.mount` name directories directly, so omitting them
+#: would leave a live reference unscanned.
+UNIT_SUFFIXES = {
+    ".service",
+    ".socket",
+    ".timer",
+    ".target",
+    ".path",
+    ".mount",
+    ".automount",
+    ".slice",
+    ".scope",
+    ".swap",
+    ".device",
+}
 
 #: A config or unit file is small. Anything larger is data, and reading a 26 GB model to find a
 #: path string turns a five-second audit into a ten-minute one.
@@ -174,7 +197,17 @@ def scan_file(path: Path, needle: str) -> list[dict]:
             ]
     except OSError:
         return hits
-    if not _is_probably_text(path):
+    probe = _is_probably_text(path)
+    if probe is None:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "could not be probed for content; NOT audited",
+            }
+        ]
+    if not probe:
         return hits
     try:
         text = path.read_text(errors="ignore")
@@ -255,13 +288,38 @@ def scan_units(dirs, needle: str) -> list[dict]:
         base = Path(directory).expanduser()
         if not base.is_dir():
             continue
-        for pattern in ("*.service", "*.timer", "*.socket", "*.target"):
-            for unit in sorted(base.glob(pattern)):
-                hits.extend(scan_file(unit, needle))
-        for dropin in sorted(base.glob("*.d")):
-            if dropin.is_dir():
-                for conf in sorted(dropin.glob("*.conf")):
+        try:
+            entries = sorted(base.iterdir())
+        except OSError as exc:
+            hits.append(
+                {
+                    "file": str(base),
+                    "line": 0,
+                    "status": True,
+                    "text": f"unit directory could not be listed ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        # Every unit type, not just services: a `.path` unit watching a directory under the
+        # deleted tree, or a `.mount` unit naming it, is a live reference.
+        for entry in entries:
+            if entry.is_dir() and entry.suffix == ".d":
+                try:
+                    dropins = sorted(entry.glob("*.conf"))
+                except OSError:
+                    dropins = []
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": "drop-in directory could not be listed; NOT audited",
+                        }
+                    )
+                for conf in dropins:
                     hits.extend(scan_file(conf, needle))
+            elif entry.is_file() and entry.suffix in UNIT_SUFFIXES:
+                hits.extend(scan_file(entry, needle))
     return hits
 
 
@@ -313,7 +371,12 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
                 .replace(b"\x00", b" ")
                 .decode(errors="ignore")
             )
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the process ended between listing and reading: nothing to inspect
         except OSError:
+            # Readable cwd but an unreadable command line: counting it as "no match" would call
+            # a possibly-live reference clean.
+            unreadable += 1
             continue
         if SELF_EXCLUDE in cmdline:
             continue
@@ -415,7 +478,10 @@ def scan_repos(
                     "grep",
                     "-I",
                     "--line-number",
-                    "--untracked",  # a gitignored .env can hold the only reference
+                    # --untracked alone still skips .gitignore'd files; a gitignored .env can
+                    # hold the only reference.
+                    "--untracked",
+                    "--no-exclude-standard",
                     "--fixed-strings",
                     needle,
                 ],

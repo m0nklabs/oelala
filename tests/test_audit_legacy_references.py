@@ -613,3 +613,56 @@ def test_the_needle_keeps_the_supplied_spelling_of_a_symlink(tmp_path):
     link.symlink_to(real)
 
     assert audit.normalize_needle(str(link)) == str(link)
+
+
+def test_an_unprobeable_file_is_a_status_note(tmp_path):
+    """A suffix-less file that cannot be probed must not be graded as binary and skipped."""
+    target = tmp_path / "noext"
+    target.write_text("WorkingDirectory=/srv/old\n")
+
+    real_open = Path.open
+
+    def denied(self, *args, **kwargs):
+        if self.name == "noext":
+            raise PermissionError(13, "Permission denied")
+        return real_open(self, *args, **kwargs)
+
+    Path.open = denied
+    try:
+        hits = audit.scan_file(target, "/srv/old")
+    finally:
+        Path.open = real_open
+
+    assert hits and hits[0].get("status"), hits
+
+
+def test_an_unlistable_unit_directory_is_a_status_note(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    real_iterdir = Path.iterdir
+
+    def denied(self, *args, **kwargs):
+        if self.name == "units":
+            raise PermissionError(13, "Permission denied")
+        return real_iterdir(self, *args, **kwargs)
+
+    Path.iterdir = denied
+    try:
+        hits = audit.scan_units([str(units)], "/srv/old")
+    finally:
+        Path.iterdir = real_iterdir
+
+    assert hits and hits[0].get("status"), hits
+
+
+def test_path_and_mount_units_are_scanned(tmp_path):
+    """A `.path` or `.mount` unit names a directory directly; omitting them loses a reference."""
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "watch.path").write_text("PathExists=/srv/old/data\n")
+    (units / "data.mount").write_text("What=/srv/old\n")
+
+    hits = audit.scan_units([str(units)], "/srv/old")
+
+    found = {Path(h["file"]).name for h in hits}
+    assert {"watch.path", "data.mount"} <= found, found
