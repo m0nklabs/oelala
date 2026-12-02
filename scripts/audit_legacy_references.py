@@ -163,7 +163,15 @@ def scan_file(path: Path, needle: str) -> list[dict]:
         return hits
     try:
         if path.stat().st_size > MAX_SCAN_BYTES:
-            return hits
+            # Skipping it silently would call an uninspected file clean.
+            return [
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": f"larger than {MAX_SCAN_BYTES} bytes; NOT audited",
+                }
+            ]
     except OSError:
         return hits
     if not _is_probably_text(path):
@@ -407,6 +415,7 @@ def scan_repos(
                     "grep",
                     "-I",
                     "--line-number",
+                    "--untracked",  # a gitignored .env can hold the only reference
                     "--fixed-strings",
                     needle,
                 ],
@@ -476,6 +485,11 @@ def normalize_needle(raw: str) -> str:
     # link to /mnt/checkout, a unit containing `WorkingDirectory=/srv/old` would be missed and the
     # gate could answer "safe to remove" for a path a live unit depends on. normpath collapses
     # "..", "." and duplicate separators without touching a single link.
+    if not path.is_absolute():
+        raise ValueError(
+            f"--path must be absolute, got {raw!r}: a relative needle such as '.' can never match "
+            "a unit's WorkingDirectory, so the run would report a live tree as safe"
+        )
     needle = os.path.normpath(str(path)).rstrip("/") or "/"
     return needle
 
@@ -537,6 +551,11 @@ def main(argv=None) -> int:
 
     if not args.path.strip():
         parser.error("--path must not be empty")
+    if not Path(args.path.strip()).expanduser().is_absolute():
+        parser.error(
+            "--path must be an absolute path: a relative needle such as '.' can never match a "
+            "unit's WorkingDirectory, and the run would declare a live tree safe"
+        )
 
     if args.units_dir is None:
         args.units_dir = list(DEFAULT_UNIT_DIRS)

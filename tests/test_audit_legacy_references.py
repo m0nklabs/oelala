@@ -48,7 +48,9 @@ def test_scan_file_ignores_oversized_files(tmp_path, monkeypatch):
     """A 26 GB model must not be read to look for a string; the cap keeps the audit fast."""
     monkeypatch.setattr(audit, "MAX_SCAN_BYTES", 10)
     target = _write(tmp_path / "big.conf", f"{NEEDLE}\n" + "x" * 100)
-    assert audit.scan_file(target, NEEDLE) == []
+    hits = audit.scan_file(target, NEEDLE)
+    assert hits and hits[0].get("status"), hits
+    assert "NOT audited" in hits[0]["text"]
 
 
 def test_scan_file_skips_binary(tmp_path):
@@ -483,14 +485,23 @@ def test_an_unreadable_directory_does_not_read_as_no_repositories(tmp_path):
     real.mkdir()
     subprocess.run(["git", "init", "-q", str(real)], check=True)
 
-    blocked.chmod(0o000)
+    unreadable: list[str] = []
+    real_walk = os.walk
+
+    def walk_with_a_failure(root, *args, **kwargs):
+        onerror = kwargs.get("onerror")
+        if onerror:
+            onerror(PermissionError(13, "Permission denied", str(blocked)))
+        return real_walk(root, *args, **kwargs)
+
+    os.walk = walk_with_a_failure
     try:
-        unreadable: list[str] = []
         found = audit.find_repos(tmp_path, unreadable=unreadable)
-        assert real in found, "the readable repository must still be found"
-        assert unreadable, "an unlistable directory must be recorded, not ignored"
     finally:
-        blocked.chmod(0o755)
+        os.walk = real_walk
+
+    assert real in found, "the readable repository must still be found"
+    assert unreadable, "an unlistable directory must be recorded, not ignored"
 
 
 def test_a_summary_note_is_not_a_reference(tmp_path):
@@ -542,15 +553,25 @@ def test_the_needle_still_matches_the_real_reference(tmp_path):
     assert hits, "a normalized needle must still find the unit"
 
 
-def test_an_unreadable_file_is_a_status_note(tmp_path):
+def test_an_unreadable_file_is_a_status_note(tmp_path, monkeypatch):
     """Stat-readable but not content-readable must not read as clean."""
     target = tmp_path / "svc.service"
     target.write_text("WorkingDirectory=/srv/old\n")
-    target.chmod(0o000)
+
+    # Simulated, not chmod: under root DAC override a chmod(0o000) file stays readable, so the
+    # regression test would fail on a correct scanner in a privileged container.
+    real_read = Path.read_text
+
+    def denied(self, *args, **kwargs):
+        if self.name == "svc.service":
+            raise PermissionError(13, "Permission denied")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", denied)
     try:
         hits = audit.scan_file(target, "/srv/old")
     finally:
-        target.chmod(0o644)
+        monkeypatch.undo()
 
     assert hits and hits[0].get("status"), hits
 
