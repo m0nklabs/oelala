@@ -162,6 +162,22 @@ preflight() {
     fi
   done
   [ "$missing" -eq 0 ] || exit 3
+  # A concern directory that is a symlink defeats the whole point: `oelala-prd -> the production
+  # checkout` would make the installer pull into the tree it is supposed to replace, and a linked
+  # data/comfy directory would silently keep writing into the old layout.
+  local linked=()
+  local concern
+  for concern in "${CONCERNS[@]}"; do
+    if [ -L "${CENTER}/${concern}" ]; then
+      linked+=("${concern} -> $(readlink "${CENTER}/${concern}")")
+    fi
+  done
+  if [ ${#linked[@]} -gt 0 ]; then
+    warn "these concern directories are symlinks; this layout is meant to have none:"
+    printf '  %s\n' "${linked[@]}" >&2
+    exit 3
+  fi
+
   log "   ok (center: ${CENTER})"
 }
 

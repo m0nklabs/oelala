@@ -354,3 +354,19 @@ def test_git_is_only_required_when_the_clone_runs(tmp_path):
     assert "git is not installed" not in result.stdout + result.stderr, result.stdout[
         -400:
     ]
+
+
+def test_a_symlinked_concern_directory_is_refused(tmp_path):
+    """`oelala-prd -> the production checkout` would make the installer pull into that tree."""
+    center = tmp_path / "center"
+    center.mkdir()
+    elsewhere = tmp_path / "prod-checkout"
+    elsewhere.mkdir()
+    subprocess.run(["git", "init", "-q", str(elsewhere)], check=True)
+    (center / "oelala-prd").symlink_to(elsewhere)
+
+    result = run("--center", str(center))
+
+    assert result.returncode == 3, result
+    assert "symlinks" in result.stderr
+    assert "oelala-prd" in result.stderr
