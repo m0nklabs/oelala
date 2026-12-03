@@ -1,0 +1,754 @@
+#!/usr/bin/env python3
+"""Prove that nothing still references a path that is about to be deleted.
+
+Before an old checkout can be removed, something has to answer "is anything still pointing at
+it?" — services, timers, cron jobs, dotfiles, running processes, other repositories. Doing that by
+eye is how a decommission takes production down a week later.
+
+This scans those places for one path and exits non-zero when it finds a reference, so it can gate
+the deletion in a script:
+
+    scripts/audit_legacy_references.py --path /path/to/old/checkout
+    scripts/audit_legacy_references.py --path ... --json --repos-root ~/src
+
+Every root is injectable (``--units-dir``, ``--cron-dir``, ``--proc-root``) so the tool is testable
+without touching the host it runs on.
+
+Exit codes:
+    0  complete audit, nothing references the path
+    1  references found
+    2  usage error
+    6  incomplete audit — a root was not scanned, so "clean" was NOT established
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+#: Directories that never belong in a reference scan. Model weights and caches are the big ones:
+#: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
+SKIP_DIR_NAMES = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    "models",
+    "checkpoints",
+    "loras",
+    "venvs",
+    ".cache",
+    ".local",
+    ".npm-global",
+    ".npm-global-dshtest",
+    "ComfyUI",
+    "site-packages",
+    "dist",
+    "build",
+    ".next",
+}
+
+#: Where a host keeps its unit files and its cron jobs. /etc/crontab is the *system* crontab
+#: file rather than a directory, and distro/admin jobs usually live there — a scan that only
+#: walked the cron directories missed it.
+#: A vendor unit enabled only through a `.wants` symlink lives here, and /etc/cron.weekly and
+#: /etc/cron.monthly hold jobs a weekly or monthly run would otherwise never see.
+DEFAULT_UNIT_DIRS = (
+    "/etc/systemd/system",
+    "/usr/lib/systemd/system",
+    "~/.config/systemd/user",
+)
+DEFAULT_CRON_ROOTS = (
+    "/etc/crontab",
+    "/etc/cron.d",
+    "/etc/cron.daily",
+    "/etc/cron.hourly",
+    "/etc/cron.weekly",
+    "/etc/cron.monthly",
+)
+
+
+#: This script names the path on its own command line, so a scan would always report itself
+#: (and the shell that started it) as a live reference. Ignoring it is not a blind spot: it ends
+#: when the audit ends.
+def _UNAUDITED(root: Path, pid: str, reason: str) -> dict:
+    """A category entry that says "this could not be inspected" instead of staying silent."""
+    return {"file": f"{root}/{pid}/<unaudited>", "line": 0, "text": reason}
+
+
+#: The exact script path, not the bare basename: `tail -f …/audit_legacy_references.py.log` is a
+#: real dependency on the tree and must not be exempted just because it mentions the name.
+SELF_EXCLUDE = str(Path(__file__).resolve())
+SELF_PIDS = {os.getpid(), os.getppid()}
+
+#: Only what is expensive and can never contain a checkout of its own.
+#: `_work` is where GitHub Actions keeps its ephemeral checkouts of this very repository. A
+#: reference inside a build copy is not a reference from another project — and without this the
+#: audit reported 1040 hits against copies of the tree it was about to delete.
+REPO_SEARCH_SKIP = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    "_work",
+    ".venv",
+    "venv",
+    "site-packages",
+}
+
+TEXT_SUFFIXES = {
+    ".service",
+    ".timer",
+    ".socket",
+    ".target",
+    ".conf",
+    ".sh",
+    ".bash",
+    ".py",
+    ".js",
+    ".jsx",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".env",
+    ".md",
+    ".txt",
+    "",
+}
+
+
+def _is_probably_text(path: Path) -> bool | None:
+    """True/False, or **None** when the file could not be probed at all.
+
+    ``None`` must not collapse into ``False``: "I could not look" and "this is binary data" are
+    different facts, and only the second is allowed to pass silently.
+    """
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        return True
+    try:
+        with path.open("rb") as handle:
+            return b"\x00" not in handle.read(2048)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+#: Every systemd unit type. `.path` and `.mount` name directories directly, so omitting them
+#: would leave a live reference unscanned.
+UNIT_SUFFIXES = {
+    ".service",
+    ".socket",
+    ".timer",
+    ".target",
+    ".path",
+    ".mount",
+    ".automount",
+    ".slice",
+    ".scope",
+    ".swap",
+    ".device",
+}
+
+#: A config or unit file is small. Anything larger is data, and reading a 26 GB model to find a
+#: path string turns a five-second audit into a ten-minute one.
+MAX_SCAN_BYTES = 2 * 1024 * 1024
+
+
+def _matches(text: str, needle: str) -> bool:
+    """True when ``needle`` appears as a path, not as a prefix of a longer name.
+
+    A plain substring test makes ``/srv/old`` match ``/srv/old-loop`` — which, on a real host,
+    turned a sibling working directory into eight phantom "references". The needle must not be
+    followed by a path-continuation character.
+    """
+    return re.search(re.escape(needle) + r"(?![A-Za-z0-9_.\-])", text) is not None
+
+
+def scan_file(path: Path, needle: str) -> list[dict]:
+    """Return every line of ``path`` that mentions ``needle``.
+
+    Only regular files are read: opening a FIFO with no writer blocks forever, and a
+    device node would never end.
+    """
+    hits: list[dict] = []
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return hits  # vanished between listing and stat: nothing to inspect
+    except OSError as exc:
+        # A directory can be listable while search permission on it is denied, which makes every
+        # file's stat fail. Silence here would call an uninspected tree clean.
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if not stat.S_ISREG(mode):
+        return hits
+    try:
+        if path.stat().st_size > MAX_SCAN_BYTES:
+            # Skipping it silently would call an uninspected file clean.
+            return [
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": f"larger than {MAX_SCAN_BYTES} bytes; NOT audited",
+                }
+            ]
+    except FileNotFoundError:
+        return hits
+    except OSError as exc:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"size could not be read ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    probe = _is_probably_text(path)
+    if probe is None:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "could not be probed for content; NOT audited",
+            }
+        ]
+    if not probe:
+        return hits
+    try:
+        text = path.read_text(errors="ignore")
+    except OSError as exc:
+        # Readable enough to stat but not to read: reporting nothing would call this clean.
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"could not read this file ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    for number, line in enumerate(text.splitlines(), start=1):
+        if _matches(line, needle):
+            hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
+    return hits
+
+
+def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict]:
+    """Scan every text file under ``root``, skipping VCS/vendor directories."""
+    hits: list[dict] = []
+    if not root.is_dir():
+        return hits
+    root = root.resolve()
+    skipped_dirs = 0
+    unreadable_dirs: list[str] = []
+
+    def on_error(error: OSError) -> None:
+        # os.walk silently prunes a directory it cannot list, which reads as "clean".
+        unreadable_dirs.append(str(getattr(error, "filename", "?")))
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=on_error):
+        skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
+        current = Path(dirpath)
+        if exclude and (current == exclude or exclude in current.parents):
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            hits.extend(scan_file(current / name, needle))
+    if unreadable_dirs:
+        hits.append(
+            {
+                "file": f"{root}/<{len(unreadable_dirs)} unreadable directories>",
+                "status": True,
+                "line": 0,
+                "text": (
+                    "directories that could not be listed were NOT scanned: "
+                    + ", ".join(unreadable_dirs[:5])
+                ),
+            }
+        )
+    if skipped_dirs:
+        hits.append(
+            {
+                "file": f"{root}/<{skipped_dirs} pruned directories>",
+                "status": True,
+                "line": 0,
+                "text": (
+                    "vendor/cache directories were pruned by name (SKIP_DIR_NAMES) and were not "
+                    "scanned; pass an explicit root if one of them matters"
+                ),
+            }
+        )
+    return hits
+
+
+def scan_units(dirs, needle: str) -> list[dict]:
+    """Scan systemd unit files *and drop-ins* in the given directories.
+
+    Drop-ins (``<unit>.service.d/override.conf``) are the standard way to override
+    ``WorkingDirectory`` or ``EnvironmentFile`` without editing the unit, so skipping them
+    would report a unit clean while it still starts from the deleted path.
+    """
+    hits: list[dict] = []
+    for directory in dirs:
+        base = Path(directory).expanduser()
+        if not base.is_dir():
+            continue
+        try:
+            entries = sorted(base.iterdir())
+        except OSError as exc:
+            hits.append(
+                {
+                    "file": str(base),
+                    "line": 0,
+                    "status": True,
+                    "text": f"unit directory could not be listed ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        # Every unit type, not just services: a `.path` unit watching a directory under the
+        # deleted tree, or a `.mount` unit naming it, is a live reference.
+        for entry in entries:
+            if entry.is_dir() and entry.suffix == ".d":
+                try:
+                    # Path.glob swallows an unlistable directory, so the except below would never
+                    # fire; iterdir propagates the error instead.
+                    dropins = sorted(
+                        d
+                        for d in entry.iterdir()
+                        if d.is_file() and d.suffix == ".conf"
+                    )
+                except OSError:
+                    dropins = []
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": "drop-in directory could not be listed; NOT audited",
+                        }
+                    )
+                for conf in dropins:
+                    hits.extend(scan_file(conf, needle))
+            elif entry.is_file() and entry.suffix in UNIT_SUFFIXES:
+                hits.extend(scan_file(entry, needle))
+    return hits
+
+
+def scan_cron(dirs, crontab_lines, needle: str) -> list[dict]:
+    """Scan cron roots (directories *or* files such as /etc/crontab) and the user crontab."""
+    hits: list[dict] = []
+    for entry in dirs:
+        path = Path(entry).expanduser()
+        if path.is_file():
+            hits.extend(scan_file(path, needle))
+        else:
+            hits.extend(scan_tree(path, needle))
+    for number, line in enumerate(crontab_lines, start=1):
+        if _matches(line, needle):
+            hits.append({"file": "crontab", "line": number, "text": line.strip()[:200]})
+    return hits
+
+
+def scan_processes(proc_root: Path, needle: str) -> list[dict]:
+    """Find running processes whose cwd or command line mentions the path.
+
+    A process that was started from the directory keeps the directory alive even after the
+    files are gone — and it is the classic reason a "deleted" tree is still in use.
+    """
+    hits: list[dict] = []
+    unreadable = 0
+    root = Path(proc_root)
+    if not root.is_dir():
+        return hits
+    for entry in root.iterdir():
+        if not entry.name.isdigit() or entry.name in {str(p) for p in SELF_PIDS}:
+            continue
+        cwd = ""
+        try:
+            cwd = os.readlink(entry / "cwd")
+        except (FileNotFoundError, ProcessLookupError):
+            pass  # the process ended or has no cwd: nothing to inspect
+        except OSError:
+            # Permission denied or hidepid: the process was NOT inspected, and reading that as
+            # "no match" is the fail-open a deletion gate must never take.
+            unreadable += 1
+        if _matches(cwd, needle):
+            hits.append({"file": f"{root}/{entry.name}/cwd", "line": 0, "text": cwd})
+            continue
+        try:
+            cmdline = (
+                (entry / "cmdline")
+                .read_bytes()
+                .replace(b"\x00", b" ")
+                .decode(errors="ignore")
+            )
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the process ended between listing and reading: nothing to inspect
+        except OSError:
+            # Readable cwd but an unreadable command line: counting it as "no match" would call
+            # a possibly-live reference clean.
+            unreadable += 1
+            continue
+        if SELF_EXCLUDE in cmdline:
+            continue
+        if _matches(cmdline, needle):
+            hits.append(
+                {
+                    "file": f"{root}/{entry.name}/cmdline",
+                    "line": 0,
+                    "text": cmdline.strip()[:200],
+                }
+            )
+    if unreadable:
+        hits.append(
+            {
+                "file": f"{root}/<{unreadable} processes>",
+                "status": True,
+                "line": 0,
+                "text": (
+                    f"{unreadable} process(es) could not be inspected (permission or hidepid); "
+                    "run the audit as a user that can read their cwd"
+                ),
+            }
+        )
+    return hits
+
+
+def find_repos(
+    repos_root: Path, exclude: Path | None = None, unreadable: list[str] | None = None
+) -> list[Path]:
+    """Every git checkout at or below ``repos_root`` (nested ones included).
+
+    A checkout one level deeper than ``repos_root`` used to be skipped silently, which let
+    the gate report "safe to remove" while a live reference sat in a nested repository.
+    """
+    found: list[Path] = []
+    root = Path(repos_root)
+    if not root.is_dir():
+        return found
+
+    # Deliberately narrower than SKIP_DIR_NAMES: pruning ".local"/".cache" here hid real
+    # checkouts, and a repository is cheap to find compared to missing one entirely.
+    def on_error(error: OSError) -> None:
+        # The caller's collector, not a local list: a local one would be filled and dropped.
+        if unreadable is not None:
+            unreadable.append(str(getattr(error, "filename", "?")))
+
+    for dirpath, dirnames, _ in os.walk(root, onerror=on_error):
+        dirnames[:] = [d for d in dirnames if d not in REPO_SEARCH_SKIP]
+        current = Path(dirpath)
+        if exclude and (current == exclude or exclude in current.parents):
+            dirnames[:] = []
+            continue
+        if ".git" in os.listdir(current) if _can_list(current) else False:
+            found.append(current)
+            # Keep descending: an independent clone can live *inside* another checkout
+            # (tools/dep), and the parent's `git grep` cannot see it because those files are
+            # untracked there.
+    return found
+
+
+def _can_list(path: Path) -> bool:
+    try:
+        os.listdir(path)
+        return True
+    except OSError:
+        return False
+
+
+def scan_repos(
+    repos_root: Path, needle: str, exclude: Path | None = None
+) -> list[dict]:
+    """Scan every git checkout under ``repos_root`` (tracked files only, via ``git grep``).
+
+    Failures are recorded as findings rather than skipped: ``git grep`` exits 1 on
+    "no match" and >1 on error, and a repo that could not be audited must not read as clean
+    — a deletion gate that fails open is worse than no gate.
+    """
+    hits: list[dict] = []
+    unreadable: list[str] = []
+    found = find_repos(repos_root, exclude=exclude, unreadable=unreadable)
+    if unreadable:
+        # A directory the walk could not list is not "no repositories here".
+        hits.append(
+            {
+                "file": f"{repos_root}/<{len(unreadable)} unreadable directories>",
+                "status": True,
+                "line": 0,
+                "text": "directories that could NOT be searched for repositories: "
+                + ", ".join(unreadable[:5]),
+            }
+        )
+    for candidate in found:
+        # When the audited tree sits inside this checkout, `git grep` would walk into it and report
+        # the tree's own files as external dependencies — defeating the self-exclusion and scanning
+        # its large runtime assets. Exclude that subtree as a pathspec.
+        pathspec: list[str] = []
+        if exclude is not None:
+            try:
+                relative = exclude.resolve().relative_to(candidate.resolve())
+            except (ValueError, OSError):
+                relative = None
+            if relative is not None and relative.parts:
+                pathspec = ["--", f":(exclude){relative.as_posix()}"]
+        try:
+            completed = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(candidate),
+                    "grep",
+                    "-I",
+                    "--line-number",
+                    # --untracked alone still skips .gitignore'd files; a gitignored .env can
+                    # hold the only reference.
+                    "--untracked",
+                    "--no-exclude-standard",
+                    "--fixed-strings",
+                    needle,
+                    *pathspec,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            hits.append(
+                {
+                    "file": f"{candidate.name}/<unaudited>",
+                    "status": True,
+                    "line": 0,
+                    "text": f"git grep failed ({exc.__class__.__name__}); repository not audited",
+                }
+            )
+            continue
+        if completed.returncode == 1:
+            continue  # searched, no match — genuinely clean
+        # returncode 1 is "searched, no match". Anything else — including a negative code from a
+        # signal such as the OOM killer — means the repository was not audited.
+        if completed.returncode not in (0, 1):
+            hits.append(
+                {
+                    "file": f"{candidate.name}/<unaudited>",
+                    "line": 0,
+                    "status": True,
+                    "text": f"git grep exited {completed.returncode}; repository not audited",
+                }
+            )
+            continue
+        for line in completed.stdout.splitlines():
+            # git grep --line-number emits "path:lineno:match"; the number is worth keeping.
+            parts = line.split(":", 2)
+            if len(parts) == 3:
+                location, lineno, text = parts
+                number = int(lineno) if lineno.isdigit() else 0
+            else:
+                location, number, text = parts[0], 0, ""
+            # `git grep --fixed-strings` is a plain substring match, so a needle of /srv/old
+            # also hits /srv/old-loop. The boundary test is what makes the finding real.
+            if not _matches(text, needle):
+                continue
+            hits.append(
+                {
+                    "file": f"{candidate.name}/{location}",
+                    "line": number,
+                    "text": text.strip()[:200],
+                }
+            )
+    return hits
+
+
+def normalize_needle(raw: str) -> str:
+    """The canonical string to search for.
+
+    ``--path "/srv/old "`` with a stray space from a copy-paste matched nothing anywhere and let
+    the gate reach exit 0 "safe to remove" for a tree that live units still reference — the one
+    way this tool must never be wrong. Whitespace is stripped, ``~`` expanded, ``.``/``..``
+    resolved and a trailing slash dropped.
+    """
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    path = Path(cleaned).expanduser()
+    # Lexical only. `resolve()` follows symlinks, which would rewrite the needle: with /srv/old a
+    # link to /mnt/checkout, a unit containing `WorkingDirectory=/srv/old` would be missed and the
+    # gate could answer "safe to remove" for a path a live unit depends on. normpath collapses
+    # "..", "." and duplicate separators without touching a single link.
+    if not path.is_absolute():
+        raise ValueError(
+            f"--path must be absolute, got {raw!r}: a relative needle such as '.' can never match "
+            "a unit's WorkingDirectory, so the run would report a live tree as safe"
+        )
+    needle = os.path.normpath(str(path)).rstrip("/") or "/"
+    return needle
+
+
+def collect(args) -> dict:
+    needle = normalize_needle(str(args.path))
+    root = Path(needle) if needle else Path("/")
+    return {
+        "needle": needle,
+        "units": scan_units(args.units_dir, needle),
+        "cron": scan_cron(args.cron_dir, args.crontab_lines, needle),
+        "processes": scan_processes(Path(args.proc_root), needle),
+        # None means "not scanned" — reporting it as an empty list would read as "checked,
+        # clean", which is the one mistake a deletion gate must never make.
+        "repos": scan_repos(Path(args.repos_root).expanduser(), needle, exclude=root)
+        if args.repos_root
+        else None,
+        "dotfiles": scan_tree(Path(args.home).expanduser(), needle, exclude=root)
+        if args.home
+        else None,
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--path", required=True, help="the absolute path that must disappear"
+    )
+    # No list defaults here: with action="append", argparse appends to the default, so a
+    # caller scoping the scan would silently ALSO scan the host's real unit directories.
+    parser.add_argument(
+        "--units-dir",
+        action="append",
+        default=None,
+        help="systemd unit directories (repeatable; default: the host's)",
+    )
+    parser.add_argument(
+        "--cron-dir",
+        action="append",
+        default=None,
+        help="cron directories (repeatable; default: the host's)",
+    )
+    parser.add_argument("--proc-root", default="/proc", help="process table root")
+    parser.add_argument(
+        "--repos-root", default=None, help="scan git checkouts under this directory"
+    )
+    parser.add_argument(
+        "--home", default=None, help="scan dotfiles/configs under this directory"
+    )
+    parser.add_argument(
+        "--no-crontab",
+        action="store_true",
+        help="skip the current user's crontab (keeps a scan hermetic in tests)",
+    )
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    args = parser.parse_args(argv)
+
+    if not args.path.strip():
+        parser.error("--path must not be empty")
+    if not Path(args.path.strip()).expanduser().is_absolute():
+        parser.error(
+            "--path must be an absolute path: a relative needle such as '.' can never match a "
+            "unit's WorkingDirectory, and the run would declare a live tree safe"
+        )
+
+    if args.units_dir is None:
+        args.units_dir = list(DEFAULT_UNIT_DIRS)
+    if args.cron_dir is None:
+        # /etc/crontab is the *system* crontab file, not a directory, and it is where
+        # distro- and admin-level jobs usually live.
+        args.cron_dir = list(DEFAULT_CRON_ROOTS)
+
+    if args.no_crontab:
+        args.crontab_lines = []
+    else:
+        try:
+            args.crontab_lines = subprocess.run(
+                ["crontab", "-l"], capture_output=True, text=True, timeout=30
+            ).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            args.crontab_lines = []
+
+    report = collect(args)
+    categories = {
+        k: v
+        for k, v in report.items()
+        if k != "needle" and (isinstance(v, list) or v is None)
+    }
+    # Status notes ("<N pruned directories>", "<unaudited>") describe what was NOT scanned. They
+    # must never count as references: otherwise a summary line alone drives exit 1 and the
+    # documented exit 6 ("incomplete audit") becomes unreachable.
+    notes = [h for v in categories.values() if v for h in v if h.get("status")]
+    clean = {
+        key: ([h for h in value if not h.get("status")] if value else value)
+        for key, value in categories.items()
+    }
+    total = sum(len(v) for v in clean.values() if v)
+
+    if args.json:
+        print(
+            json.dumps(
+                {"needle": report["needle"], "total": total, **clean, "notes": notes},
+                indent=2,
+            )
+        )
+        if total:
+            return 1
+        return 6 if notes or any(v is None for v in categories.values()) else 0
+
+    print(f"looking for references to: {report['needle']}\n")
+    labels = {
+        "units": "systemd units",
+        "cron": "cron",
+        "processes": "running processes",
+        "repos": "other git repositories",
+        "dotfiles": "home config files",
+    }
+    for key, hits in clean.items():
+        if hits is None:
+            print(
+                f"{labels.get(key, key):<24} NOT SCANNED (pass --repos-root / --home)"
+            )
+            continue
+        print(f"{labels.get(key, key):<24} {len(hits) if hits else 'none'}")
+        for hit in hits[:10]:
+            print(f"    {hit['file']}:{hit['line']}  {hit['text']}")
+    print()
+    if total:
+        print(f"{total} reference(s) found — do NOT delete the path yet.")
+        return 1
+    if notes:
+        for note in notes:
+            print(f"NOT SCANNED: {note['file']} — {note['text']}")
+        print()
+        print("this is not a clean audit (exit 6).")
+        return 6
+    partial = [key for key, hits in clean.items() if hits is None]
+    if partial:
+        print(
+            "no references found in what was scanned, but "
+            + ", ".join(partial)
+            + " was/were NOT scanned — this is not a clean audit (exit 6)."
+        )
+        return 6
+    print(
+        "no references found — the path is safe to remove (from this host's perspective)."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

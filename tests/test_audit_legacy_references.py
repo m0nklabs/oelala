@@ -1,0 +1,675 @@
+"""The decommission gate must find references, and must not drown in model weights.
+
+Before an old checkout can be deleted, something has to prove that nothing points at it: units,
+cron, running processes, dotfiles, other repositories. These tests pin the three properties that
+make it trustworthy — it finds what is there, it ignores what cannot matter, and its exit code is a
+usable gate (0 clean, 1 references found).
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import audit_legacy_references as audit  # noqa: E402
+
+REPO_NAME_FOR_TEST = "oelala"
+
+NEEDLE = "/srv/old-checkout"
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_scan_file_finds_the_needle(tmp_path):
+    target = _write(tmp_path / "unit.service", f"WorkingDirectory={NEEDLE}/src\n")
+    hits = audit.scan_file(target, NEEDLE)
+    assert len(hits) == 1
+    assert hits[0]["line"] == 1
+
+
+def test_a_sibling_directory_is_not_a_reference(tmp_path):
+    """`/srv/old-loop` is not a reference to `/srv/old` — a prefix match said it was."""
+    assert not audit._matches("/srv/old-loop/src", "/srv/old")
+    assert not audit._matches("/srv/older", "/srv/old")
+    assert audit._matches("/srv/old/src/backend", "/srv/old")
+    assert audit._matches('WorkingDirectory="/srv/old"', "/srv/old")
+
+
+def test_scan_file_ignores_oversized_files(tmp_path, monkeypatch):
+    """A 26 GB model must not be read to look for a string; the cap keeps the audit fast."""
+    monkeypatch.setattr(audit, "MAX_SCAN_BYTES", 10)
+    target = _write(tmp_path / "big.conf", f"{NEEDLE}\n" + "x" * 100)
+    hits = audit.scan_file(target, NEEDLE)
+    assert hits and hits[0].get("status"), hits
+    assert "NOT audited" in hits[0]["text"]
+
+
+def test_scan_file_skips_binary(tmp_path):
+    binary = tmp_path / "blob.dat"
+    binary.write_bytes(b"\x00\x01" + NEEDLE.encode())
+    assert audit.scan_file(binary, NEEDLE) == []
+
+
+def test_scan_tree_skips_vendor_and_model_directories(tmp_path):
+    _write(tmp_path / "keep" / "a.conf", NEEDLE)
+    _write(tmp_path / "models" / "b.conf", NEEDLE)  # skipped by name
+    _write(tmp_path / "node_modules" / "c.conf", NEEDLE)  # skipped by name
+    hits = audit.scan_tree(tmp_path, NEEDLE)
+    real = [h for h in hits if "pruned" not in h["file"]]
+    assert [Path(h["file"]).parent.name for h in real] == ["keep"]
+    # the pruning is reported rather than silent — that is the point of the summary entry
+    assert any("pruned" in h["file"] for h in hits)
+
+
+def test_scan_tree_excludes_the_target_itself(tmp_path):
+    """The directory being deleted obviously contains the string; that is not a reference."""
+    target = tmp_path / "old"
+    _write(target / "inside.conf", NEEDLE)
+    assert audit.scan_tree(tmp_path, NEEDLE, exclude=target) == []
+
+
+def test_scan_units_covers_the_service_suffixes(tmp_path):
+    _write(tmp_path / "a.service", f"ExecStart={NEEDLE}/bin/app")
+    _write(tmp_path / "b.timer", f"Unit={NEEDLE}")
+    _write(tmp_path / "c.txt", NEEDLE)
+    hits = audit.scan_units([tmp_path], NEEDLE)
+    assert {Path(h["file"]).suffix for h in hits} == {".service", ".timer"}
+
+
+def test_scan_cron_covers_directories_and_the_crontab(tmp_path):
+    _write(tmp_path / "cron.d" / "job", f"* * * * * cd {NEEDLE} && run\n")
+    hits = audit.scan_cron(
+        [tmp_path / "cron.d"], [f"0 4 * * * {NEEDLE}/run.sh"], NEEDLE
+    )
+    assert len(hits) == 2
+    assert any(h["file"] == "crontab" for h in hits)
+
+
+def test_scan_processes_reads_cwd_and_cmdline(tmp_path):
+    """A process started from the directory keeps it alive even after the files are gone."""
+    proc = tmp_path / "proc"
+    by_cwd = proc / "111"
+    by_cwd.mkdir(parents=True)
+    (by_cwd / "cwd").symlink_to(f"{NEEDLE}/src/backend")
+    by_cmdline = proc / "222"
+    by_cmdline.mkdir()
+    (by_cmdline / "cmdline").write_bytes(f"python\x00{NEEDLE}/app.py\x00".encode())
+    unrelated = proc / "333"
+    unrelated.mkdir()
+    (unrelated / "cmdline").write_bytes(b"python\x00/other/place/app.py\x00")
+
+    hits = audit.scan_processes(proc, NEEDLE)
+
+    assert {h["file"] for h in hits} == {f"{proc}/111/cwd", f"{proc}/222/cmdline"}
+
+
+def test_the_audit_does_not_report_its_own_process(tmp_path):
+    """The script names the path on its own command line; that is not a reference."""
+    proc = tmp_path / "proc"
+    mine = proc / "4242"
+    mine.mkdir(parents=True)
+    (mine / "cmdline").write_bytes(
+        f"python\x00/home/x/{audit.SELF_EXCLUDE}\x00{NEEDLE}\x00".encode()
+    )
+
+    hits = audit.scan_processes(proc, NEEDLE)
+
+    assert hits == []
+
+
+def test_scan_repos_uses_git_grep(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / "notes.md", f"the old tree lives at {NEEDLE}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+    assert len(hits) == 1
+    assert "notes.md" in hits[0]["file"]
+
+
+def _run_cli(*args):
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "audit_legacy_references.py"), *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_cli_exits_zero_when_clean(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "nothing-here"),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        # a *complete* audit: without these two the run is partial and exits 6, not 0
+        "--repos-root",
+        str(empty),
+        "--home",
+        str(empty),
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "safe to remove" in completed.stdout
+
+
+def test_cli_exits_one_and_lists_the_reference(tmp_path):
+    units = tmp_path / "units"
+    _write(units / "svc.service", f"WorkingDirectory={tmp_path}/old/src\n")
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "old"),
+        "--units-dir",
+        str(units),
+        "--cron-dir",
+        str(tmp_path / "none"),
+        "--proc-root",
+        str(tmp_path / "none"),
+        "--no-crontab",
+    )
+    assert completed.returncode == 1
+    assert "do NOT delete" in completed.stdout
+    assert "svc.service" in completed.stdout
+
+
+def test_cli_json_mode_is_parseable(tmp_path):
+
+    units = tmp_path / "units"
+    _write(units / "svc.service", f"X={tmp_path}/old\n")
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "old"),
+        "--units-dir",
+        str(units),
+        "--cron-dir",
+        str(tmp_path / "none"),
+        "--proc-root",
+        str(tmp_path / "none"),
+        "--no-crontab",
+        "--json",
+    )
+    payload = json.loads(completed.stdout)
+    assert payload["total"] >= 1
+    assert completed.returncode == 1
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed properties: a deletion gate that misses a reference is worse than no gate.
+# ---------------------------------------------------------------------------
+
+
+def test_nested_checkouts_are_found(tmp_path):
+    """A repo one level deeper than --repos-root must still be audited."""
+    deep = tmp_path / "work" / "tools"
+    deep.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(deep)], check=True)
+    _write(deep / "notes.md", f"old tree: {NEEDLE}\n")
+    subprocess.run(["git", "-C", str(deep), "add", "."], check=True)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    assert [h for h in hits if "tools" in h["file"]], "the nested checkout was skipped"
+
+
+def test_systemd_dropins_are_scanned(tmp_path):
+    """`<unit>.service.d/override.conf` is how WorkingDirectory is overridden in practice."""
+    dropin = tmp_path / "app.service.d"
+    _write(dropin / "override.conf", f"[Service]\nWorkingDirectory={NEEDLE}\n")
+
+    hits = audit.scan_units([tmp_path], NEEDLE)
+
+    assert len(hits) == 1
+    assert "override.conf" in hits[0]["file"]
+
+
+def test_a_repo_that_cannot_be_audited_is_reported_not_skipped(tmp_path):
+    """git grep exits >1 on failure; treating that as "no match" fails open."""
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text("this is not a git directory\n")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    assert hits, "an unaudited repository must surface as a finding"
+    assert "unaudited" in hits[0]["file"] or "not audited" in hits[0]["text"]
+
+
+def test_explicit_units_dir_replaces_the_host_defaults(tmp_path):
+    """A scoped scan must not silently also read the host's real unit directories."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "nothing"),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--json",
+    )
+
+    payload = json.loads(completed.stdout)
+    assert payload["units"] == [], "the host's unit dirs leaked into a scoped scan"
+
+
+def test_the_default_cron_roots_include_the_system_crontab():
+    """Scanning only cron *directories* misses /etc/crontab, where admin jobs live."""
+    assert "/etc/crontab" in audit.DEFAULT_CRON_ROOTS
+
+
+def test_a_file_in_the_cron_roots_is_scanned(tmp_path):
+    """/etc/crontab is the system crontab *file*; scanning only directories missed it."""
+    crontab = _write(tmp_path / "crontab", f"0 4 * * * cd {NEEDLE} && run\n")
+    hits = audit.scan_cron([crontab], [], NEEDLE)
+    assert len(hits) == 1
+    assert hits[0]["file"].endswith("crontab")
+
+
+def test_checkout_under_a_dot_directory_is_found(tmp_path):
+    """`.local/src/tool` is a normal place for a checkout; the walk must not prune it."""
+    deep = tmp_path / ".local" / "src" / "tool"
+    deep.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(deep)], check=True)
+    _write(deep / "notes.md", f"{NEEDLE}\n")
+    subprocess.run(["git", "-C", str(deep), "add", "."], check=True)
+
+    assert [p for p in audit.find_repos(tmp_path) if p == deep], (
+        "dot-directory checkout missed"
+    )
+
+
+def test_a_fifo_does_not_hang_the_scan(tmp_path):
+    """Opening a FIFO with no writer blocks forever; only regular files may be read."""
+    fifo = tmp_path / "pipe.conf"
+    os.mkfifo(fifo)
+    assert audit.scan_file(fifo, NEEDLE) == []
+
+
+def test_repo_hits_keep_their_line_number(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / "notes.md", "first line\nsecond line\n" + f"{NEEDLE}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+    assert hits and hits[0]["line"] == 3, hits
+    assert NEEDLE in hits[0]["text"]
+
+
+def test_unscanned_roots_are_reported_as_not_scanned(tmp_path):
+    """An empty list would read as "checked, clean" — the one thing a gate must not fake."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "nothing"),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+    )
+    assert "NOT SCANNED" in completed.stdout
+    # an unscanned root means "not established", never "clean"
+    assert completed.returncode == 6
+
+    payload = json.loads(
+        _run_cli(
+            "--path",
+            str(tmp_path / "nothing"),
+            "--units-dir",
+            str(empty),
+            "--cron-dir",
+            str(empty),
+            "--proc-root",
+            str(empty),
+            "--no-crontab",
+            "--json",
+        ).stdout
+    )
+    assert payload["repos"] is None, "an unscanned root must not look like an empty one"
+    assert payload["dotfiles"] is None
+
+
+def test_a_clone_inside_another_checkout_is_found(tmp_path):
+    """The parent's git grep cannot see a nested clone (untracked), so the walk must descend."""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+    inner = outer / "tools" / "dep"
+    inner.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(inner)], check=True)
+    _write(inner / "notes.md", f"{NEEDLE}\n")
+    subprocess.run(["git", "-C", str(inner), "add", "."], check=True)
+
+    found = audit.find_repos(tmp_path)
+
+    assert outer in found and inner in found, f"missing nested clone, got {found}"
+
+
+def test_an_unreadable_cwd_is_reported_not_ignored(tmp_path, monkeypatch):
+    """Permission denied on /proc/<pid>/cwd must not read as "no match"."""
+    proc = tmp_path / "proc"
+    blocked = proc / "555"
+    blocked.mkdir(parents=True)
+    (blocked / "cmdline").write_bytes(b"python\x00/app.py\x00")
+
+    def denied(self, *args, **kwargs):
+        if self.name == "cwd":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_readlink(self, *args, **kwargs)
+
+    import os as _os
+
+    real_readlink = _os.readlink
+    monkeypatch.setattr(_os, "readlink", denied)
+
+    hits = audit.scan_processes(proc, NEEDLE)
+
+    monkeypatch.undo()
+    assert hits, "an uninspected process must surface"
+    assert "could not be inspected" in hits[0]["text"], hits[0]["text"]
+
+
+def test_unreadable_processes_are_summarised_not_listed(tmp_path, monkeypatch):
+    """A host running unprivileged has hundreds of these; 864 identical lines bury the signal."""
+    proc = tmp_path / "proc"
+    for pid in ("1", "2", "3"):
+        entry = proc / pid
+        entry.mkdir(parents=True)
+        (entry / "cmdline").write_bytes(b"x\x00")
+
+    import os as _os
+
+    real_readlink = _os.readlink
+    monkeypatch.setattr(
+        _os,
+        "readlink",
+        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied")),
+    )
+    hits = audit.scan_processes(proc, NEEDLE)
+    monkeypatch.setattr(_os, "readlink", real_readlink)
+
+    assert len(hits) == 1, hits
+    assert "3 process(es)" in hits[0]["text"]
+
+
+def test_a_partial_audit_does_not_exit_zero(tmp_path):
+    """Exit 0 means "clean audit"; a root that was never scanned must not produce it."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "nothing-here"),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+    )
+    assert completed.returncode == 6, completed.stdout
+    assert "not a clean audit" in completed.stdout
+
+
+def test_ci_work_directories_are_not_audited_as_repositories(tmp_path):
+    """A GitHub Actions `_work` checkout is a build copy of this repo, not another project.
+
+    Without this the audit reported 1040 references against copies of the tree it was about to
+    delete — noise that buries the real ones.
+    """
+    runner_copy = (
+        tmp_path / "runners" / "_work" / REPO_NAME_FOR_TEST / REPO_NAME_FOR_TEST
+    )
+    runner_copy.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(runner_copy)], check=True)
+
+    real = tmp_path / "project"
+    real.mkdir()
+    subprocess.run(["git", "init", "-q", str(real)], check=True)
+
+    found = audit.find_repos(tmp_path)
+
+    assert real in found
+    assert runner_copy not in found, "a build copy must not count as another repository"
+
+
+def test_a_sibling_path_is_not_a_reference(tmp_path):
+    """`git grep --fixed-strings` is a substring match: /srv/old-loop is not /srv/old."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "notes.md").write_text(
+        "the sibling lives at /srv/old-loop/data\nand the real one at /srv/old/data\n"
+    )
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(tmp_path, "/srv/old")
+
+    texts = [h["text"] for h in hits if "old" in h["text"]]
+    assert any("/srv/old/data" in t for t in texts), hits
+    assert not any("/srv/old-loop" in t for t in texts), hits
+
+
+def test_an_unreadable_directory_does_not_read_as_no_repositories(tmp_path):
+    """A directory the walk cannot list must surface, not silently yield zero repositories."""
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / "hidden").mkdir()
+    real = tmp_path / "fine"
+    real.mkdir()
+    subprocess.run(["git", "init", "-q", str(real)], check=True)
+
+    unreadable: list[str] = []
+    real_walk = os.walk
+
+    def walk_with_a_failure(root, *args, **kwargs):
+        onerror = kwargs.get("onerror")
+        if onerror:
+            onerror(PermissionError(13, "Permission denied", str(blocked)))
+        return real_walk(root, *args, **kwargs)
+
+    os.walk = walk_with_a_failure
+    try:
+        found = audit.find_repos(tmp_path, unreadable=unreadable)
+    finally:
+        os.walk = real_walk
+
+    assert real in found, "the readable repository must still be found"
+    assert unreadable, "an unlistable directory must be recorded, not ignored"
+
+
+def test_a_summary_note_is_not_a_reference(tmp_path):
+    """A status note must not drive exit 1 — the documented exit 6 has to stay reachable."""
+    home = tmp_path / "home"
+    (home / ".cache" / "x").mkdir(parents=True)
+    (home / "docs").mkdir()
+    (home / "docs" / "readme.md").write_text("nothing relevant here\n")
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(Path(audit.__file__).resolve()),
+            "--path",
+            "/nonexistent-needle",
+            "--home",
+            str(home),
+            "--units-dir",
+            str(home / "docs"),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    payload = json.loads(completed.stdout)
+
+    assert payload["total"] == 0, payload
+    assert payload["notes"], "the pruned directory must be reported as a note"
+    assert completed.returncode == 6, completed.returncode
+
+
+def test_a_needle_with_a_stray_space_is_normalized(tmp_path):
+    """`--path "/srv/old "` matched nothing anywhere and reached "safe to remove"."""
+    assert audit.normalize_needle("  /srv/old  ") == "/srv/old"
+    assert audit.normalize_needle("/srv/old/") == "/srv/old"
+    assert audit.normalize_needle("/srv/x/../old") == "/srv/old"
+    assert audit.normalize_needle("") == ""
+
+
+def test_the_needle_still_matches_the_real_reference(tmp_path):
+    """Normalizing must not break the match it exists to protect."""
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "svc.service").write_text("WorkingDirectory=/srv/old\n")
+
+    hits = audit.scan_units([str(units)], audit.normalize_needle(" /srv/old "))
+
+    assert hits, "a normalized needle must still find the unit"
+
+
+def test_an_unreadable_file_is_a_status_note(tmp_path, monkeypatch):
+    """Stat-readable but not content-readable must not read as clean."""
+    target = tmp_path / "svc.service"
+    target.write_text("WorkingDirectory=/srv/old\n")
+
+    # Simulated, not chmod: under root DAC override a chmod(0o000) file stays readable, so the
+    # regression test would fail on a correct scanner in a privileged container.
+    real_read = Path.read_text
+
+    def denied(self, *args, **kwargs):
+        if self.name == "svc.service":
+            raise PermissionError(13, "Permission denied")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    try:
+        hits = audit.scan_file(target, "/srv/old")
+    finally:
+        monkeypatch.undo()
+
+    assert hits and hits[0].get("status"), hits
+
+
+def test_a_signalled_git_grep_is_unaudited(tmp_path, monkeypatch):
+    """A negative return code (OOM kill) is not "no match"."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+
+    real_run = subprocess.run
+
+    def killed(*args, **kwargs):
+        class Result:
+            returncode = -9
+            stdout = ""
+            stderr = "killed"
+
+        return Result()
+
+    monkeypatch.setattr(audit.subprocess, "run", killed)
+    hits = audit.scan_repos(tmp_path, "/srv/old")
+    monkeypatch.setattr(audit.subprocess, "run", real_run)
+
+    assert any(h.get("status") for h in hits), hits
+
+
+def test_the_defaults_cover_vendor_units_and_periodic_cron():
+    assert "/usr/lib/systemd/system" in audit.DEFAULT_UNIT_DIRS
+    assert "/etc/cron.weekly" in audit.DEFAULT_CRON_ROOTS
+    assert "/etc/cron.monthly" in audit.DEFAULT_CRON_ROOTS
+
+
+def test_the_needle_keeps_the_supplied_spelling_of_a_symlink(tmp_path):
+    """`resolve()` would rewrite /srv/old to its target and miss the unit that names it."""
+    real = tmp_path / "checkout"
+    real.mkdir()
+    link = tmp_path / "old"
+    link.symlink_to(real)
+
+    assert audit.normalize_needle(str(link)) == str(link)
+
+
+def test_an_unprobeable_file_is_a_status_note(tmp_path):
+    """A suffix the scanner does not know, which cannot be probed, must be reported.
+
+    The suffix matters: with no suffix at all, `TEXT_SUFFIXES` contains the empty string and
+    `_is_probably_text` answers True without ever touching the file — the injected failure would
+    then reach `read_text` instead, and the test would still pass if unreadable probes silently
+    returned False again. `.dat` forces the probe path.
+    """
+    target = tmp_path / "unlisted.dat"
+    target.write_text("WorkingDirectory=/srv/old\n")
+    assert target.suffix not in audit.TEXT_SUFFIXES
+
+    real_open = Path.open
+
+    def denied(self, *args, **kwargs):
+        if self.name == "unlisted.dat":
+            raise PermissionError(13, "Permission denied")
+        return real_open(self, *args, **kwargs)
+
+    Path.open = denied
+    try:
+        hits = audit.scan_file(target, "/srv/old")
+    finally:
+        Path.open = real_open
+
+    assert hits and hits[0].get("status"), hits
+
+
+def test_an_unlistable_unit_directory_is_a_status_note(tmp_path):
+    units = tmp_path / "units"
+    units.mkdir()
+    real_iterdir = Path.iterdir
+
+    def denied(self, *args, **kwargs):
+        if self.name == "units":
+            raise PermissionError(13, "Permission denied")
+        return real_iterdir(self, *args, **kwargs)
+
+    Path.iterdir = denied
+    try:
+        hits = audit.scan_units([str(units)], "/srv/old")
+    finally:
+        Path.iterdir = real_iterdir
+
+    assert hits and hits[0].get("status"), hits
+
+
+def test_path_and_mount_units_are_scanned(tmp_path):
+    """A `.path` or `.mount` unit names a directory directly; omitting them loses a reference."""
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "watch.path").write_text("PathExists=/srv/old/data\n")
+    (units / "data.mount").write_text("What=/srv/old\n")
+
+    hits = audit.scan_units([str(units)], "/srv/old")
+
+    found = {Path(h["file"]).name for h in hits}
+    assert {"watch.path", "data.mount"} <= found, found
