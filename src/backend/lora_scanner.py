@@ -36,7 +36,7 @@ def debug_log(msg: str):
 
 # LoRA directories to scan
 LORA_DIRS: List[Path] = [
-    Path("/mnt/ssd/loras"),
+    paths.lora_ssd_dir(),
     paths.comfyui_loras_dir(),
 ]
 

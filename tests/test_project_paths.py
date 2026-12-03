@@ -35,6 +35,8 @@ def clean_env(monkeypatch):
         "OELALA_UPLOAD_DIR",
         "OELALA_GENERATED_DIR",
         "OELALA_TOOLKIT_DIR",
+        "LORA_SSD_DIR",
+        "OELALA_LORA_SSD_DIR",
     ):
         monkeypatch.delenv(var, raising=False)
     # Module-global state too: one test's relative override must not silence another test's
@@ -213,3 +215,29 @@ def test_explicit_output_override_beats_the_comfyui_root(clean_env, tmp_path):
     clean_env.setenv("COMFYUI_DIR", str(tmp_path / "comfy"))
     clean_env.setenv("COMFYUI_OUTPUT_DIR", str(tmp_path / "elsewhere"))
     assert project_paths.comfyui_output_dir() == tmp_path / "elsewhere"
+
+
+def test_the_lora_ssd_root_keeps_its_historical_default(clean_env):
+    """Outside the checkout on purpose: the Wan LoRA library lives on its own volume."""
+    assert project_paths.lora_ssd_dir() == Path("/mnt/ssd/loras")
+
+
+@pytest.mark.parametrize("var", ["LORA_SSD_DIR", "OELALA_LORA_SSD_DIR"])
+def test_either_lora_ssd_name_is_honoured(clean_env, tmp_path, var):
+    """`LORA_SSD_DIR` is what lora_utils already used; the namespaced name is the alternative."""
+    target = tmp_path / "ssd-loras"
+    clean_env.setenv(var, str(target))
+    assert project_paths.lora_ssd_dir() == target
+
+
+def test_the_lora_ssd_override_follows_the_seam(clean_env, caplog):
+    """Blank is unset and a relative value is refused — the same contract as every other key."""
+    clean_env.setenv("LORA_SSD_DIR", "   ")
+    assert project_paths.lora_ssd_dir() == Path("/mnt/ssd/loras")
+
+    clean_env.setenv("LORA_SSD_DIR", "relative/loras")
+    project_paths._WARNED_RELATIVE.clear()
+    with caplog.at_level("WARNING"):
+        resolved = project_paths.lora_ssd_dir()
+    assert resolved == Path("/mnt/ssd/loras")
+    assert any("not an absolute path" in r.getMessage() for r in caplog.records)

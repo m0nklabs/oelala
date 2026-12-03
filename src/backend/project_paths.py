@@ -153,6 +153,23 @@ def toolkit_dir() -> Path:
     return _override("OELALA_TOOLKIT_DIR", CHECKOUT_ROOT / "external" / "ai-toolkit")
 
 
+def lora_ssd_dir() -> Path:
+    """The SSD volume that holds the parked Wan LoRA library.
+
+    ``LORA_SSD_DIR`` is the name ``generation/lora_utils.py`` already honours and stays supported;
+    ``OELALA_LORA_SSD_DIR`` is the namespaced alternative. Whichever is set goes through the same
+    seam as every other key, so a blank value means "unset" and a relative one is refused.
+
+    The default is the historical ``/mnt/ssd/loras`` — outside the checkout on purpose, because
+    the library lives on a separate volume.
+    """
+    default = Path("/mnt/ssd/loras")
+    for name in ("LORA_SSD_DIR", "OELALA_LORA_SSD_DIR"):
+        if os.environ.get(name, "").strip():
+            return _override(name, default)
+    return default
+
+
 def media_generated_dir() -> Path:
     """Generated media on local storage.
 

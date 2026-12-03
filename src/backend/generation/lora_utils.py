@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+
+import project_paths as paths
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -30,7 +32,7 @@ _CHECKOUT_ROOT = Path(__file__).resolve().parents[3]
 LORA_DIR = Path(
     os.getenv("LORA_DIR", str(_CHECKOUT_ROOT / "ComfyUI" / "models" / "loras"))
 )
-LORA_SSD_DIR = Path(os.getenv("LORA_SSD_DIR", "/mnt/ssd/loras"))
+LORA_SSD_DIR = paths.lora_ssd_dir()
 
 # ── Third-party LoRA source index ──────────────────────────────────
 # Third-party public dumps are preferred over our own mirrors so download

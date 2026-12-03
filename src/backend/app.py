@@ -2203,7 +2203,7 @@ async def list_loras():
     Includes NSFW detection based on filename patterns.
     """
     loras_dir = paths.comfyui_loras_dir()
-    ssd_loras_dir = Path("/mnt/ssd/loras")
+    ssd_loras_dir = paths.lora_ssd_dir()
 
     lora_dirs = [d for d in [loras_dir, ssd_loras_dir] if d.exists()]
 
@@ -3329,7 +3329,7 @@ def record_generation_complete(
 
 
 # LoRA source directory (SSD)
-LORA_DIR = Path("/mnt/ssd/loras")
+LORA_DIR = paths.lora_ssd_dir()
 
 # HuggingFace CDN sources for LoRAs — faster than self-hosted download.
 # Map: resolved_filename → {"repo": "user/repo", "path": "file_in_repo.safetensors"}
