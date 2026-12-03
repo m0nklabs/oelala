@@ -84,7 +84,10 @@ def _UNAUDITED(root: Path, pid: str, reason: str) -> dict:
     return {"file": f"{root}/{pid}/<unaudited>", "line": 0, "text": reason}
 
 
-SELF_EXCLUDE = "audit_legacy_references.py"
+#: The exact script path, not the bare basename: `tail -f …/audit_legacy_references.py.log` is a
+#: real dependency on the tree and must not be exempted just because it mentions the name.
+SELF_EXCLUDE = str(Path(__file__).resolve())
+SELF_PIDS = {os.getpid(), os.getppid()}
 
 #: Only what is expensive and can never contain a checkout of its own.
 #: `_work` is where GitHub Actions keeps its ephemeral checkouts of this very repository. A
@@ -180,9 +183,21 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     """
     hits: list[dict] = []
     try:
-        if not stat.S_ISREG(path.stat().st_mode):
-            return hits
-    except OSError:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return hits  # vanished between listing and stat: nothing to inspect
+    except OSError as exc:
+        # A directory can be listable while search permission on it is denied, which makes every
+        # file's stat fail. Silence here would call an uninspected tree clean.
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if not stat.S_ISREG(mode):
         return hits
     try:
         if path.stat().st_size > MAX_SCAN_BYTES:
@@ -195,8 +210,17 @@ def scan_file(path: Path, needle: str) -> list[dict]:
                     "text": f"larger than {MAX_SCAN_BYTES} bytes; NOT audited",
                 }
             ]
-    except OSError:
+    except FileNotFoundError:
         return hits
+    except OSError as exc:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"size could not be read ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
     probe = _is_probably_text(path)
     if probe is None:
         return [
@@ -305,7 +329,13 @@ def scan_units(dirs, needle: str) -> list[dict]:
         for entry in entries:
             if entry.is_dir() and entry.suffix == ".d":
                 try:
-                    dropins = sorted(entry.glob("*.conf"))
+                    # Path.glob swallows an unlistable directory, so the except below would never
+                    # fire; iterdir propagates the error instead.
+                    dropins = sorted(
+                        d
+                        for d in entry.iterdir()
+                        if d.is_file() and d.suffix == ".conf"
+                    )
                 except OSError:
                     dropins = []
                     hits.append(
@@ -350,7 +380,7 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     if not root.is_dir():
         return hits
     for entry in root.iterdir():
-        if not entry.name.isdigit() or entry.name == str(os.getpid()):
+        if not entry.name.isdigit() or entry.name in {str(p) for p in SELF_PIDS}:
             continue
         cwd = ""
         try:
@@ -469,6 +499,17 @@ def scan_repos(
             }
         )
     for candidate in found:
+        # When the audited tree sits inside this checkout, `git grep` would walk into it and report
+        # the tree's own files as external dependencies — defeating the self-exclusion and scanning
+        # its large runtime assets. Exclude that subtree as a pathspec.
+        pathspec: list[str] = []
+        if exclude is not None:
+            try:
+                relative = exclude.resolve().relative_to(candidate.resolve())
+            except (ValueError, OSError):
+                relative = None
+            if relative is not None and relative.parts:
+                pathspec = ["--", f":(exclude){relative.as_posix()}"]
         try:
             completed = subprocess.run(
                 [
@@ -484,6 +525,7 @@ def scan_repos(
                     "--no-exclude-standard",
                     "--fixed-strings",
                     needle,
+                    *pathspec,
                 ],
                 capture_output=True,
                 text=True,

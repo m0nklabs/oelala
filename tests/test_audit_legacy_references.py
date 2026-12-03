@@ -616,14 +616,21 @@ def test_the_needle_keeps_the_supplied_spelling_of_a_symlink(tmp_path):
 
 
 def test_an_unprobeable_file_is_a_status_note(tmp_path):
-    """A suffix-less file that cannot be probed must not be graded as binary and skipped."""
-    target = tmp_path / "noext"
+    """A suffix the scanner does not know, which cannot be probed, must be reported.
+
+    The suffix matters: with no suffix at all, `TEXT_SUFFIXES` contains the empty string and
+    `_is_probably_text` answers True without ever touching the file — the injected failure would
+    then reach `read_text` instead, and the test would still pass if unreadable probes silently
+    returned False again. `.dat` forces the probe path.
+    """
+    target = tmp_path / "unlisted.dat"
     target.write_text("WorkingDirectory=/srv/old\n")
+    assert target.suffix not in audit.TEXT_SUFFIXES
 
     real_open = Path.open
 
     def denied(self, *args, **kwargs):
-        if self.name == "noext":
+        if self.name == "unlisted.dat":
             raise PermissionError(13, "Permission denied")
         return real_open(self, *args, **kwargs)
 
