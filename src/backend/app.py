@@ -253,6 +253,22 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
+def resolve_yt_dlp() -> str:
+    """Return the yt-dlp executable to run.
+
+    ``YT_DLP_PATH`` wins when set, then whatever is on ``PATH``, then the binary next to the
+    interpreter running this backend — which is the right guess for a virtualenv deployment and
+    stops naming one specific venv that a rebuild would rename (AGENTS.md rule 6).
+    """
+    override = os.getenv("YT_DLP_PATH")
+    if override:
+        return override
+    found = shutil.which("yt-dlp")
+    if found:
+        return found
+    return str(Path(sys.executable).parent / "yt-dlp")
+
+
 def _strip_think_tags(text: str) -> str:
     """Strip <think>...</think> reasoning blocks from LLM output.
     Handles both closed and unclosed <think> tags.
@@ -698,12 +714,14 @@ from src.backend.generation.v2_api import router as v2_generation_router
 app.include_router(v2_generation_router)  # V2 generation at /v2/*
 
 # Create directories
-UPLOAD_DIR = Path("/tmp/oelala_uploads")
-OUTPUT_DIR = Path("/tmp/oelala_generated")
+# Both go through project_paths so a deployment can point them at persistent storage; the
+# defaults are the historical /tmp locations (OELALA_UPLOAD_DIR / OELALA_GENERATED_DIR).
+UPLOAD_DIR = paths.uploads_dir()
+OUTPUT_DIR = paths.generated_dir()
 FRONTEND_DIR = paths.frontend_dir()
 COMFYUI_OUTPUT_DIR = paths.comfyui_output_dir()
-UPLOAD_DIR.mkdir(exist_ok=True)
-OUTPUT_DIR.mkdir(exist_ok=True)
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 SAFE_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@()+,= -]{0,254}$")
 SAFE_EXTERNAL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -5746,8 +5764,16 @@ async def get_user_media(
         )
 
     except Exception as e:
-        logger.error(f"Failed to get user media: {e}")
-        raise HTTPException(status_code=404, detail="Media not found")
+        # A missing object is a client-facing 404, not a server fault: a
+        # NoSuchKey for a filename the client guessed (the profile stores no
+        # media type) must not flood the log at ERROR. Real storage failures
+        # keep the error level.
+        storage_code = getattr(e, "code", None)
+        if storage_code == "NoSuchKey" or "NoSuchKey" in str(e):
+            logger.warning(f"User media not found: {media_type}/{filename}")
+        else:
+            logger.error(f"Failed to get user media: {e}")
+        raise HTTPException(status_code=404, detail="Media not found") from e
 
 
 # URL registration for this handler lives in the get_user_media_workflow_route
@@ -9464,7 +9490,6 @@ async def youtube_info(
     Returns: title, channel, duration, thumbnail, view_count, etc.
     """
     import subprocess
-    import shutil
 
     url = _validate_youtube_url(request.url)
     if not url:
@@ -9473,7 +9498,7 @@ async def youtube_info(
     logger.info(f"🎬 YouTube info request: {url}")
 
     # Find yt-dlp binary
-    yt_dlp_path = shutil.which("yt-dlp") or "/home/flip/venvs/torch-sm120/bin/yt-dlp"
+    yt_dlp_path = resolve_yt_dlp()
 
     try:
         # Use yt-dlp to extract info without downloading
@@ -9521,7 +9546,6 @@ async def youtube_download(
     Returns: path to downloaded file.
     """
     import subprocess
-    import shutil
 
     url = _validate_youtube_url(request.url)
     if not url:
@@ -9532,7 +9556,7 @@ async def youtube_download(
     )
 
     # Find yt-dlp binary
-    yt_dlp_path = shutil.which("yt-dlp") or "/home/flip/venvs/torch-sm120/bin/yt-dlp"
+    yt_dlp_path = resolve_yt_dlp()
 
     # Create output filename
     output_id = uuid.uuid4().hex[:8]
