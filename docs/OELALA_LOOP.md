@@ -133,8 +133,11 @@ The loop is the project manager of this repository, so every run looks at the wh
 touching anything. Cheap and read-only; five commands, not an audit:
 
 ```bash
-gh issue list -R m0nklabs/oelala --state open --limit 40 \
-  --json number,title,labels,createdAt,updatedAt     # the backlog, oldest and labelled first
+# the *complete* backlog, oldest first. `gh issue list --limit N` returns the NEWEST N and asking
+# for createdAt does not reorder it, so a truncated call loses exactly the issues that have been
+# waiting longest — the ones this survey exists to find. Paginate instead.
+gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
+  --jq '[.[] | select(.pull_request == null)] | length'   # count; drop the --jq to see them all
 gh pr list   -R m0nklabs/oelala --state open --json number,title,reviewDecision,mergeStateStatus,updatedAt
 gh api repos/m0nklabs/oelala/commits/main --jq '.sha[0:7]'   # did the base move since last run?
 gh run list  -R m0nklabs/oelala --limit 10 --json name,status,conclusion,createdAt
