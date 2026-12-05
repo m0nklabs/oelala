@@ -108,7 +108,6 @@ Four runs a day multiply everything, so the budget is **per run** and deliberate
 - **the loop's own open pull requests are capped at 6, and the cap bites at 6.** With six already
   open it opens no seventh: it lands or closes one first, and says so in the report. "Above that"
   would only stop the *eighth*, which is not a cap;
-
 - no speculative refactors, dependency bumps or cleanup outside the task at hand.
 
 A finished short run beats a long speculative one. "Nothing to do" is a valid,
