@@ -105,8 +105,10 @@ Four runs a day multiply everything, so the budget is **per run** and deliberate
   even when several pull requests are parked. The old rule here said "no new PR while 3 or more
   loop PRs are open", and it produced two weeks of pull-request-only runs while ten issues sat
   untouched — the operator corrected that on 2026-12-03;
-- **cap the loop's own open pull requests at 6.** Above that, land or close before opening, and
-  say so in the report;
+- **the loop's own open pull requests are capped at 6, and the cap bites at 6.** With six already
+  open it opens no seventh: it lands or closes one first, and says so in the report. "Above that"
+  would only stop the *eighth*, which is not a cap;
+
 - no speculative refactors, dependency bumps or cleanup outside the task at hand.
 
 A finished short run beats a long speculative one. "Nothing to do" is a valid,
@@ -136,8 +138,11 @@ touching anything. Cheap and read-only; five commands, not an audit:
 # the *complete* backlog, oldest first. `gh issue list --limit N` returns the NEWEST N and asking
 # for createdAt does not reorder it, so a truncated call loses exactly the issues that have been
 # waiting longest — the ones this survey exists to find. Paginate instead.
+# Returns the *records*, not a count: the per-issue verdicts below need number, title and labels
+# for every issue, and `gh issue list` alone would show the newest 30 and hide the rest.
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
-  --jq '[.[] | select(.pull_request == null)] | length'   # count; drop the --jq to see them all
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.title)"' \
+  | sort -n
 gh pr list   -R m0nklabs/oelala --state open --json number,title,reviewDecision,mergeStateStatus,updatedAt
 gh api repos/m0nklabs/oelala/commits/main --jq '.sha[0:7]'   # did the base move since last run?
 gh run list  -R m0nklabs/oelala --limit 10 --json name,status,conclusion,createdAt
