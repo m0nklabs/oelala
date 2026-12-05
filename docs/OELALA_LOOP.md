@@ -9,7 +9,18 @@
 > repository only** (2026-10-25); cadence **4× per day** (2026-10-27, replacing the
 > single 04:00 UTC nightly run — the guardian loop still runs once at 04:00 UTC).
 
-## 0. Environment (verified 2026-10-25)
+## 0. Role — project manager of this shop
+
+The loop is not a pull-request repair desk. It looks after everything that makes oelala work: the
+issue backlog, the open pull requests, CI and the review pipeline, the production services on this
+host, the documentation the next person inherits, the dependency and model inventory, and the epic
+that ties them together (#280).
+
+That framing changes what a run does, not how carefully it does it: the survey in §4.1 comes
+first, the ranked queue decides what the run spends its budget on, and a run that only fixes the
+things a reviewer already found is leaving the shop unattended.
+
+## 1. Environment (verified 2026-10-25)
 
 | Fact | Value |
 |---|---|
@@ -33,9 +44,9 @@ git switch loop/workspace && git pull --ff-only
 
 The cleanliness check comes **first**. `git switch` and `git pull` both succeed with local
 edits present as long as they do not overlap the incoming changes, so a dirty worktree
-would otherwise be modified before §3 gets a chance to stop the run.
+would otherwise be modified before §4 gets a chance to stop the run.
 
-## 1. Scope and autonomy boundary
+## 2. Scope and autonomy boundary
 
 **In scope:** `m0nklabs/oelala` only — backend, frontend, workflows, compute
 backends, docs, CI. Anything else (including `oelala-storage`, the guardian
@@ -53,7 +64,7 @@ gateway, the DSH harness) is out of scope, even when it looks related.
 
 **Not granted (hard stops):**
 
-1. **Merging is allowed only under §4.2** (after the waiting window — 24 h default, this account 1 h since 2026-11-28 — with the
+1. **Merging is allowed only under §5.2** (after the waiting window — 24 h default, this account 1 h since 2026-11-28 — with the
    latest activity read and the merge re-verified at merge time). Never approve a PR, never dismiss a
    review, never resolve a thread that still has an unanswered finding. Everything else is
    left ready for the human merge.
@@ -80,23 +91,29 @@ gateway, the DSH harness) is out of scope, even when it looks related.
    `git stash store -m "<message>" <sha>` using the sha the drop printed; after pruning
    the work is gone, so recovery is a race, not a guarantee.)
 
-## 2. Budget per run
+## 3. Budget per run
 
 Four runs a day multiply everything, so the budget is **per run** and deliberately small:
 
 - **all** open-PR remediation (batched: one coherent tested push per PR head);
 - **at most one** new implementation (one issue or one roadmap step), from a branch
   off `origin/main`;
-- **at most one** pipeline-seeding action (§5) when PRs and issues are empty;
-- **no new PR while 3 or more loop PRs are already open awaiting human merge** — the
-  merge queue, not the agent, is the bottleneck. In that state, deepen what is open
-  (findings, verification, evidence) and report the queue instead of opening more;
+- **at most one** pipeline-seeding action (§6) when PRs and issues are empty;
+- **issue work does not stop because pull requests are open.** A pull request waiting for a
+  human review or merge is *not* work the agent can advance; a pull request with open findings
+  is. So: remediate what has findings, and spend the remaining budget on one executable issue
+  even when several pull requests are parked. The old rule here said "no new PR while 3 or more
+  loop PRs are open", and it produced two weeks of pull-request-only runs while ten issues sat
+  untouched — the operator corrected that on 2026-12-03;
+- **the loop's own open pull requests are capped at 6, and the cap bites at 6.** With six already
+  open it opens no seventh: it lands or closes one first, and says so in the report. "Above that"
+  would only stop the *eighth*, which is not a cap;
 - no speculative refactors, dependency bumps or cleanup outside the task at hand.
 
 A finished short run beats a long speculative one. "Nothing to do" is a valid,
 reportable outcome.
 
-## 3. Phase 0 — Preflight (evidence only, no writes)
+## 4. Phase 0 — Preflight (evidence only, no writes)
 
 ```bash
 cd "$WT" && git status --porcelain     # must be empty; dirty = report and stop
@@ -107,11 +124,43 @@ systemctl is-active oelala-backend oelala-frontend comfyui minio
 ```
 
 - Dirty loop worktree → report and stop; never clean someone else's work.
-- A service down → report it, but do **not** restart it (§1.3).
+- A service down → report it, but do **not** restart it (§2.3).
 - Read `docs/HANDOFF.md` (current state) and `docs/ROADMAP.md` (next product step)
   on demand — cold files, not by habit in full.
 
-## 4. Phase 1 — Open PRs (highest priority)
+### 4.1 Project survey — the shop, not only the queue
+
+The loop is the project manager of this repository, so every run looks at the whole shop before
+touching anything. Cheap and read-only; five commands, not an audit:
+
+```bash
+# the *complete* backlog, oldest first. `gh issue list --limit N` returns the NEWEST N and asking
+# for createdAt does not reorder it, so a truncated call loses exactly the issues that have been
+# waiting longest — the ones this survey exists to find. Paginate instead.
+# Returns the *records*, not a count: the per-issue verdicts below need number, title and labels
+# for every issue, and `gh issue list` alone would show the newest 30 and hide the rest.
+gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.title)"' \
+  | sort -n
+gh pr list   -R m0nklabs/oelala --state open --json number,title,reviewDecision,mergeStateStatus,updatedAt
+gh api repos/m0nklabs/oelala/commits/main --jq '.sha[0:7]'   # did the base move since last run?
+gh run list  -R m0nklabs/oelala --limit 10 --json name,status,conclusion,createdAt
+systemctl is-active oelala-backend oelala-frontend comfyui minio
+```
+
+Write the result down as a table in the run report (§8). Two rules keep it honest:
+
+- **Every open issue gets a verdict every run**, in one line: `actionable now`, `needs a decision`
+  (say which), `blocked by #N`, `covered by PR #N` or `done, evidence <link>` — and a *done* verdict
+  is reported on the issue itself, never closed by the loop.
+- **The queue is ranked, not listed.** Name the top three things this shop should do next and why,
+  including the ones the loop will not do itself. A ranked queue that stays identical for three
+  runs is itself a finding: either the ranking is wrong or something is stuck.
+
+Then the run's own plan follows from that table: PR remediation first (it is highest value when
+findings exist), then one executable issue (§6).
+
+## 5. Phase 1 — Open PRs (highest priority)
 
 For each open PR, oldest-updated first:
 
@@ -141,7 +190,7 @@ test "$(git rev-parse HEAD)" = "<headRefOid>" || { echo "head mismatch"; exit 1;
 git push origin HEAD:<headRefName>
 ```
 
-### 4.1 Check what changed since the last run — before fixing anything
+### 5.1 Check what changed since the last run — before fixing anything
 
 An open PR is not static: the base branch moves, reviewers comment, bots push, and a merged
 PR can invalidate the premise of an open one. Start every run by diffing the world since the
@@ -206,9 +255,9 @@ gh pr comment <N> -R m0nklabs/oelala --body '/review'
 
 When a PR is settled (CI green, latest review covers the merge head, every finding
 resolved or answered), leave one closing comment: what changed, the evidence, and
-`Ready for human merge`. Merging follows §4.2 only. Draft PRs stay draft until validated.
+`Ready for human merge`. Merging follows §5.2 only. Draft PRs stay draft until validated.
 
-### 4.2 Merge readiness and the waiting window
+### 5.2 Merge readiness and the waiting window
 
 Merge-readiness means the review is **finished**, not merely quiet: every outstanding review is
 closed out — with a fix, or with a reply that explains with evidence why the change is not needed.
@@ -332,7 +381,7 @@ the run moved on without closing it out, so the human had to ask. Revised 2026-1
 made the record explicit but non-blocking — the window, silence is permission, and a quiet PR is not
 a stalled one.)
 
-## 5. Phase 2 — Open issues, then pipeline seeding
+## 6. Phase 2 — Open issues, then pipeline seeding
 
 ```bash
 gh issue list -R m0nklabs/oelala --state open --json number,title,labels,updatedAt
@@ -343,6 +392,16 @@ gh issue list -R m0nklabs/oelala --state open --json number,title,labels,updated
 - Pick the highest-value *executable* issue that is not already in a PR; implement on
   `feat/<slug>-<issue>` or `fix/<slug>-<issue>` off `origin/main`, add tests that pin
   the changed contract, open the PR (`Closes #N`), then post `/review`.
+
+**Triage is mandatory every run, even when the pull-request queue is full.** The §4.1 table goes
+into the report; "no executable issue" is a verdict that needs a reason per issue, not a sentence.
+The failure this rule exists to prevent is recent and real: between 2026-11-19 and 2026-12-03 every
+run reported "no new implementation — the PR queue is the queue", ten issues sat untouched, and one
+of them (#226) turned out to be a four-line fix.
+
+When several issues are actionable, prefer the one that is (a) a hard rule violation, (b) blocks
+another issue, or (c) has a testable contract. Never open an issue implementation in the same files
+as an open pull request's pending findings — merge that first or wait.
 
 **If no open PR or executable issue exists**, seed the pipeline from the unmerged
 remote branches (state 2026-10-25, ahead/behind vs `origin/main`):
@@ -363,7 +422,7 @@ remote branches (state 2026-10-25, ahead/behind vs `origin/main`):
 Per branch, oldest first, decide with evidence and report the decision:
 
 - **still wanted** → rebase onto `origin/main` and push the result to a **new** branch
-  (e.g. `revive/<slug>`) — never force-push the existing remote branch, see §1.2 — then
+  (e.g. `revive/<slug>`) — never force-push the existing remote branch, see §2.2 — then
   verify and open one PR (`Closes #<issue>`, creating the issue first when none exists);
 - **already superseded** (its change is on `main` in another form, or the model/feature
   was retired — e.g. Wan 2.2 retired 2026-10-01) → report it as superseded with the
@@ -373,13 +432,13 @@ Per branch, oldest first, decide with evidence and report the decision:
 `+0` branches are already contained in `origin/main` — verify with
 `git log origin/main --oneline --grep`/`git cherry` before calling them dead.
 
-## 6. Phase 3 — Advance the roadmap (only if budget remains)
+## 7. Phase 3 — Advance the roadmap (only if budget remains)
 
 Pick the next step from `docs/ROADMAP.md` (and `docs/TODO_LIST.md` for concrete
 leftovers), write a falsifiable issue (problem statement, acceptance criteria,
 evidence links), then implement it in the same run — **one step maximum**.
 
-## 7. Phase 4 — Report
+## 8. Phase 4 — Report
 
 Post one comment on the tracking issue **#210** in `m0nklabs/oelala`
 (`gh issue comment 210 --body-file <tmp>`). With four runs a day the heading must carry
@@ -388,9 +447,12 @@ the actual run time, otherwise the log becomes unreadable:
 ```markdown
 ## Run <YYYY-MM-DD HH:MM> UTC
 - window: <start> → <end> UTC
+- survey: <base SHA> · <open PRs> · <open issues> · <CI> · <services> — one line
+- queue: 1) <the most valuable next thing> 2) … 3) … (unchanged for three runs is itself a finding)
 - PRs: #<n> <one line: what changed / settled / blocked> (or "none open")
-- issues: #<n> <state after the run> (or "no executable issue")
-- pipeline: <branch decisions from §5, or "not needed">
+- issues: every open issue gets a verdict line — actionable / needs a decision / blocked by #N /
+  covered by PR #N / done with an evidence link
+- pipeline: <branch decisions from §6, or "not needed">
 - evidence: <commit SHAs, PR links, test counts, CI state>
 - next intended action: <one line>
 - blockers / operator decisions needed: <one line or "none">
@@ -401,7 +463,7 @@ Report facts, not intentions: failed or unrun checks are named as such. Also sen
 MoniFuse agent-activity events (`task_started`, then `task_achieved` / `task_failed` /
 `blocked`) per the `agent-activity-log` skill (fail-open).
 
-## 8. Repo conventions that bite
+## 9. Repo conventions that bite
 
 - **Changelog**: every PR adds `changelog/{NNN}-{desc}.md` with `### Added/Fixed/Changed`.
   Never edit root `CHANGELOG.md` — `scripts/merge_changelog.py` merges on release.
@@ -414,7 +476,7 @@ MoniFuse agent-activity events (`task_started`, then `task_achieved` / `task_fai
 - **No hardcoded addresses** in committed code, tests or docs — use env/config.
 - **Debug logging** in this repo uses emoji prefixes (🐛🔍⚠️❌✅) with timestamps.
 
-## 9. Failure handling
+## 10. Failure handling
 
 - Uncertain finding or unclear intent → fail closed: leave it for the human with evidence.
 - Red CI caused by the loop's own push → fix it in the same run when in scope; otherwise
@@ -423,7 +485,7 @@ MoniFuse agent-activity events (`task_started`, then `task_achieved` / `task_fai
 - GitHub, the runner pool or the worktree unavailable → report blocked, make no changes.
 - A run that produces nothing is a valid outcome: say so plainly.
 
-## 10. Scheduling (one-time setup, done by the operator's session)
+## 11. Scheduling (one-time setup, done by the operator's session)
 
 The reminder is a durable DSH Schedule task bound to the loop Session, created with
 the `schedule_create` tool (mounted by the `standard`, `cordis` and `ptc` presets —
@@ -473,5 +535,5 @@ The reminder prompt resolves this file in order, and **only** from permitted sou
 3. `git show origin/docs/oelala-loop-procedure:docs/OELALA_LOOP.md` — this branch on
    `origin` while the PR is still open.
 
-The operator clone `$HOME/oelala` is **never** consulted (§1.4), not even read-only. If
-none of the three resolve, report blocked (§9) instead of looking elsewhere.
+The operator clone `$HOME/oelala` is **never** consulted (§2.4), not even read-only. If
+none of the three resolve, report blocked (§10) instead of looking elsewhere.
