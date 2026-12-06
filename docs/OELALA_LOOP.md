@@ -142,7 +142,11 @@ touching anything. Cheap and read-only; five commands, not an audit:
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
   --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.title)"' \
   | sort -n
-gh pr list   -R m0nklabs/oelala --state open --json number,title,reviewDecision,mergeStateStatus,updatedAt
+# Same truncation trap as the backlog: `gh pr list` shows the newest 30 by default, so with a
+# busy repository the OLDEST pull request — the one whose findings have been waiting longest —
+# drops out of the survey and out of the same-file conflict check. Paginate both.
+gh api --paginate "repos/m0nklabs/oelala/pulls?state=open&sort=created&direction=asc&per_page=100" \
+  --jq '.[] | "\(.number)\t\(.created_at[0:10])\t\(.draft)\t\(.title)"' | sort -n
 gh api repos/m0nklabs/oelala/commits/main --jq '.sha[0:7]'   # did the base move since last run?
 gh run list  -R m0nklabs/oelala --limit 10 --json name,status,conclusion,createdAt
 systemctl is-active oelala-backend oelala-frontend comfyui minio

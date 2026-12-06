@@ -15,3 +15,6 @@
 - Issue triage is mandatory every run, with the preference order (hard-rule violation → unblocks
   another issue → testable contract) and a conflict rule: never implement in the same files as an
   open pull request's pending findings.
+- Both survey inventories paginate. `gh issue list --limit N` returns the newest N and `gh pr list`
+  defaults to 30, so in a busy repository the items that have waited longest — exactly those the
+  survey exists to catch — silently drop out of the table and out of the same-file conflict check.
