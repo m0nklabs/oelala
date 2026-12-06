@@ -9,3 +9,6 @@
   `Last-Modified` otherwise, so objects uploaded before this field existed keep their old
   behaviour instead of being given an invented time. Nothing changes for fresh uploads, where the
   two values are the same moment.
+- A ListObjects response does not carry user metadata on this server (measured: an empty map even
+  with `include_user_meta=True`), so the listing reads it with one HEAD per object. That is the
+  price of an order that means something, and a per-user listing is ~150 objects.
