@@ -26,7 +26,7 @@ things a reviewer already found is leaving the shop unattended.
 |---|---|
 | Repository | `m0nklabs/oelala` (public; root `README.md` is a deliberate privacy decoy — never "fix" it) |
 | Tracking issue | **#210** — the run log (one report per run, heading carries the run time) |
-| Loop worktree | `$HOME/oelala-loop` — branch `loop/workspace`, tracks `origin/main` |
+| Loop worktree | `$HOME/oelala-hq/oelala-loop` — branch `loop/workspace`, tracks `origin/main` |
 | Operator clone | `$HOME/oelala` — **hands off**: it carries the operator's uncommitted work |
 | Truth for code | `origin/main` (fetch first; the operator clone is often behind) |
 | Test tooling | `ruff` 0.15.15 on PATH. The system `python3` **cannot** import `app` (no `sentry_sdk`); for a real test run use the read-only GPU venv `$HOME/venvs/gpu/bin/python -m pytest`, or a throwaway venv with the **full recipe**: `pip install -r requirements-web.txt pytest pytest-asyncio pytest-cov "ruff==0.15.0"` — pytest plugins alone do not collect anything (proven 2026-11-21: plugins-only env → 27 collection errors; the full recipe → 705 passed / 8 skipped). No project `.venv` — do not create a heavy one |
@@ -35,7 +35,7 @@ things a reviewer already found is leaving the shop unattended.
 Work only inside the loop worktree:
 
 ```bash
-export WT="${OELALA_LOOP_WT:-$HOME/oelala-loop}"
+export WT="${OELALA_LOOP_WT:-$HOME/oelala-hq/oelala-loop}"
 cd "$WT"
 git status --porcelain          # MUST be empty; anything here = report blocked and stop
 git fetch origin --prune
