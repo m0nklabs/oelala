@@ -21,3 +21,7 @@
 - The loop worktree moved to `$HOME/oelala-hq/oelala-loop`, inside the production home, and is a
   git worktree of `oelala-prd` rather than a second clone: one object store, two checkouts, and
   `~/oelala-loop` no longer exists. `OELALA_LOOP_WT` still overrides the path.
+- The loop no longer keeps its own checkout. `~/oelala-hq/oelala-prd` is the only persistent copy
+  of the code, on `main`; each run works in a **throwaway worktree** next to it and removes it on
+  every exit path, which is what the scratch rule asks for. The test environment is that checkout's
+  `.venv` (a virtualenv cannot be relocated, and a worktree is not worth one).

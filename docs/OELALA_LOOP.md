@@ -26,21 +26,30 @@ things a reviewer already found is leaving the shop unattended.
 |---|---|
 | Repository | `m0nklabs/oelala` (public; root `README.md` is a deliberate privacy decoy — never "fix" it) |
 | Tracking issue | **#210** — the run log (one report per run, heading carries the run time) |
-| Loop worktree | `$HOME/oelala-hq/oelala-loop` — branch `loop/workspace`, tracks `origin/main` |
+| Work checkout | a **throwaway** worktree of the deployment checkout: `~/oelala-hq/oelala-prd` on `main` is the only persistent copy of the code, and each run creates its own branch checkout next to it and deletes it when done |
 | Operator clone | `$HOME/oelala` — **hands off**: it carries the operator's uncommitted work |
 | Truth for code | `origin/main` (fetch first; the operator clone is often behind) |
-| Test tooling | `ruff` 0.15.15 on PATH. The system `python3` **cannot** import `app` (no `sentry_sdk`); for a real test run use the read-only GPU venv `$HOME/venvs/gpu/bin/python -m pytest`, or a throwaway venv with the **full recipe**: `pip install -r requirements-web.txt pytest pytest-asyncio pytest-cov "ruff==0.15.0"` — pytest plugins alone do not collect anything (proven 2026-11-21: plugins-only env → 27 collection errors; the full recipe → 705 passed / 8 skipped). No project `.venv` — do not create a heavy one |
-| GPU venv | `$HOME/venvs/gpu` is production-critical (`chattr +i`) — read-only use only, never delete/move/recreate |
+| Test tooling | `~/oelala-hq/oelala-prd/.venv` — pytest + `ruff==0.15.0`, built once from the **full recipe** (`-r requirements-web.txt pytest pytest-asyncio pytest-cov "ruff==0.15.0"`). pytest plugins alone collect nothing (proven 2026-11-21: plugins-only env → 27 collection errors; full recipe → 705 passed). The pin matters: CI uses 0.15.0 and a newer ruff reports 1610 errors on the same tree. It sits in the deployment checkout because **a venv cannot be relocated** and the throwaway worktrees come and go; every worktree uses it by absolute path |
+| GPU venv | does not exist on aikvm3; the shared ComfyUI has its own (`~/venvs/comfy`). Never recreate `/home/flip/venvs/gpu` here — that was the old host's protected production runtime |
 
-Work only inside the loop worktree:
+Work in a throwaway worktree, never in the deployment checkout:
 
 ```bash
-export WT="${OELALA_LOOP_WT:-$HOME/oelala-hq/oelala-loop}"
+export PRD="$HOME/oelala-hq/oelala-prd"
+git -C "$PRD" fetch origin --prune
+export WT="${OELALA_LOOP_WT:-$(mktemp -d)/oelala-work}"
+git -C "$PRD" worktree add "$WT" -B loop/workspace origin/main
 cd "$WT"
 git status --porcelain          # MUST be empty; anything here = report blocked and stop
-git fetch origin --prune
-git switch loop/workspace && git pull --ff-only
+# … the run …
+cd "$PRD" && git worktree remove --force "$WT"   # always, on every exit path
 ```
+
+Why not one persistent second checkout: the deployment copy has to stay on `main` and stay
+clean — a `git switch` in the directory a service runs from swaps code under a running process,
+and it destroys the one property that makes it useful ("`git status` is a deployment signal"). A
+second permanent clone is 657 MB of duplicate object store that this loop once created and had to
+apologise for. A worktree costs a second to create and nothing to keep.
 
 The cleanliness check comes **first**. `git switch` and `git pull` both succeed with local
 edits present as long as they do not overlap the incoming changes, so a dirty worktree
