@@ -517,9 +517,12 @@ class StorageClient:
                         "key": obj.object_name,
                         "size": obj.size,
                         "content_type": "",
-                        "modified_at": obj.last_modified.isoformat()
-                        if obj.last_modified
-                        else "",
+                        # `modified_at` is what the gallery sorts on, so it must say when the media was MADE,
+                        # not when the bytes were stored. Those differ for anything migrated or copied: S3 stamps
+                        # Last-Modified at upload, so a migrated library collapses onto one timestamp and the
+                        # gallery order becomes arbitrary. Objects written by this app carry x-amz-meta-created;
+                        # it wins when present, and last_modified stays the fallback for older objects.
+                        "modified_at": self._created_at(obj),
                         "hash": obj.etag or "",
                     }
                 )
@@ -724,6 +727,21 @@ class StorageClient:
         bucket = self.user_bucket(user_id)
         key = self.user_key(media_type, filename)
         return self.delete(bucket, key)
+
+    @staticmethod
+    def _created_at(obj: Any) -> str:
+        """When the media was created: object metadata first, upload time as the fallback.
+
+        Migration and copy tools cannot move S3's Last-Modified — the server stamps it at upload —
+        so the real creation time has to travel as metadata. Objects without it (anything uploaded
+        before this field existed) keep the old behaviour rather than inventing a timestamp.
+        """
+        meta = getattr(obj, "metadata", None) or {}
+        for name in ("X-Amz-Meta-Created", "x-amz-meta-created"):
+            value = meta.get(name)
+            if value:
+                return str(value)
+        return obj.last_modified.isoformat() if obj.last_modified else ""
 
     def list_user_media(
         self,
