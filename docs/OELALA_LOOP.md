@@ -137,8 +137,13 @@ reportable outcome.
 ```bash
 cd "$WT" && git status --porcelain     # must be empty; dirty = report and stop
 git fetch origin --prune && git log --oneline -5 origin/main
-gh pr list -R m0nklabs/oelala --state open --json number,title,headRefName,isDraft,reviewDecision
-gh issue list -R m0nklabs/oelala --state open --json number,title,labels,updatedAt
+# Paginated for the same reason §4.1 is: `gh pr list` and `gh issue list` stop at 30 records, so
+# the preflight would quietly disagree with the survey about what is open. One form of the command,
+# always the complete one.
+gh api --paginate "repos/m0nklabs/oelala/pulls?state=open&per_page=100" \
+  --jq '.[] | "\(.number)\t\(.draft)\t\(.head.ref)\t\(.title)"' | sort -n
+gh api --paginate "repos/m0nklabs/oelala/issues?state=open&per_page=100" \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.title)"' | sort -n
 systemctl is-active oelala-backend oelala-frontend comfyui minio
 ```
 
@@ -407,7 +412,11 @@ a stalled one.)
 ## 6. Phase 2 — Open issues, then pipeline seeding
 
 ```bash
-gh issue list -R m0nklabs/oelala --state open --json number,title,labels,updatedAt
+# Complete records, not the newest 30 — a triage over a truncated backlog silently skips the issues
+# that have waited longest, which are the ones most likely to be stale or already fixed.
+gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.title)"' \
+  | sort -n
 ```
 
 - Triage: does it still reproduce? Is it already covered by a PR or a commit on
