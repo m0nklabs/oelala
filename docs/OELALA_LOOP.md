@@ -39,16 +39,45 @@ export PRD="$HOME/oelala-hq/oelala-prd"
 git -C "$PRD" fetch origin --prune
 export WT="${OELALA_LOOP_WT:-$(mktemp -d)/oelala-work}"
 
-# Cleanup on EVERY exit path, including a signal. A worktree left registered on `loop/workspace`
-# makes the next run's `worktree add -B loop/workspace` fail with "already checked out", and the
-# run that inherits it has no idea why. The trap is registered before the worktree exists so a
-# failed creation still cleans up after itself.
-trap 'git -C "$PRD" worktree remove --force "$WT" 2>/dev/null; true' EXIT INT TERM
+# Clean up on every exit path — but ONLY what this run created. `CREATED` is what makes that
+# distinction: a trap that blindly force-removes "$WT" deletes someone else's uncommitted work
+# when the path was already a registered worktree.
+CREATED=0
+cleanup() {
+  [ "$CREATED" = 1 ] || return 0
+  git -C "$PRD" worktree remove --force "$WT" 2>/dev/null
+  CREATED=0
+}
+trap 'cleanup' EXIT
+# A signal must TERMINATE the run, not resume it: `cleanup; exit 130` stops here, whereas a handler
+# that ends in `true` returns to the next command and lets the run continue against a checkout that
+# no longer exists.
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+# Refuse a path this run did not create instead of letting `worktree add` fail into the trap.
+if git -C "$PRD" worktree list --porcelain | grep -qx "worktree $WT"; then
+  echo "refusing: $WT is already a registered worktree — pick another path (or clean it up)" >&2
+  exit 52
+fi
 git -C "$PRD" worktree add "$WT" -B loop/workspace origin/main || exit 1
+CREATED=1
 
 cd "$WT"
 git status --porcelain          # MUST be empty; anything here = report blocked and stop
 # … the run …
+```
+
+Recovering a worktree a crashed run left behind — in this order, because neither command alone works:
+a directory that still exists stays registered through `prune`, and a branch a worktree has checked
+out cannot be deleted.
+
+```bash
+git -C "$PRD" worktree list                 # find which path holds loop/workspace
+git -C "$PRD" worktree remove --force <that path>
+rm -rf <that path>                          # only if the directory survived the removal
+git -C "$PRD" worktree prune                # drops registrations whose directory is gone
+git -C "$PRD" branch -D loop/workspace      # now succeeds: nothing has it checked out
 ```
 
 If a previous run left one behind anyway (a crash that skipped the trap): `git -C "$PRD" worktree
