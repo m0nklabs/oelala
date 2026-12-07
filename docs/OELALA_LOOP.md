@@ -38,12 +38,22 @@ Work in a throwaway worktree, never in the deployment checkout:
 export PRD="$HOME/oelala-hq/oelala-prd"
 git -C "$PRD" fetch origin --prune
 export WT="${OELALA_LOOP_WT:-$(mktemp -d)/oelala-work}"
-git -C "$PRD" worktree add "$WT" -B loop/workspace origin/main
+
+# Cleanup on EVERY exit path, including a signal. A worktree left registered on `loop/workspace`
+# makes the next run's `worktree add -B loop/workspace` fail with "already checked out", and the
+# run that inherits it has no idea why. The trap is registered before the worktree exists so a
+# failed creation still cleans up after itself.
+trap 'git -C "$PRD" worktree remove --force "$WT" 2>/dev/null; true' EXIT INT TERM
+git -C "$PRD" worktree add "$WT" -B loop/workspace origin/main || exit 1
+
 cd "$WT"
 git status --porcelain          # MUST be empty; anything here = report blocked and stop
 # … the run …
-cd "$PRD" && git worktree remove --force "$WT"   # always, on every exit path
 ```
+
+If a previous run left one behind anyway (a crash that skipped the trap): `git -C "$PRD" worktree
+prune` drops the registration, and `git -C "$PRD" branch -D loop/workspace` frees the branch if it
+is still attached.
 
 Why not one persistent second checkout: the deployment copy has to stay on `main` and stay
 clean — a `git switch` in the directory a service runs from swaps code under a running process,
