@@ -26,10 +26,18 @@ logger = logging.getLogger(__name__)
 # `import project_paths` would break when this module is imported as part of the
 # `src.backend` package, so the checkout root is derived here (same idiom as
 # face_service.py).
-_CHECKOUT_ROOT = Path(__file__).resolve().parents[3]
-LORA_DIR = Path(
-    os.getenv("LORA_DIR", str(_CHECKOUT_ROOT / "ComfyUI" / "models" / "loras"))
-)
+try:  # normal path: `src/backend` is on sys.path (the app imports siblings directly)
+    import project_paths as paths
+except ImportError:  # package import: `src.backend.generation.<module>`
+    from .. import project_paths as paths
+
+# One resolver for "where are the LoRAs", not two. `LORA_DIR` stays the explicit, lora-specific
+# switch; without it the shared helper decides, which is what makes `COMFYUI_LORAS_DIR` and
+# `COMFYUI_DIR` apply here as well. Resolving by hand instead of through `paths` is how this module
+# ended up ignoring both overrides: a deployment could point the LoRA library somewhere else and
+# only half the code would follow (measured: tests/test_lora_roots.py fails with
+# COMFYUI_LORAS_DIR set, because the test asserts these two agree).
+LORA_DIR = Path(os.getenv("LORA_DIR") or paths.comfyui_loras_dir())
 # An extra mount is configuration; unset means the checkout directory above is the
 # only source. Absolute host paths do not belong in committed code (AGENTS.md rule 6).
 _LORA_SSD_RAW = os.getenv("LORA_SSD_DIR", "").strip()

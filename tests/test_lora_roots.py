@@ -91,3 +91,35 @@ def test_lora_utils_treats_the_mount_as_optional() -> None:
             )
     finally:
         importlib.reload(lora_utils)
+
+
+def test_lora_dir_follows_the_shared_comfyui_overrides() -> None:
+    """`LORA_DIR` is the explicit switch; without it the shared resolver decides.
+
+    Before this, `lora_utils` built its default by hand and ignored both `COMFYUI_LORAS_DIR` and
+    `COMFYUI_DIR`, so a deployment could move the LoRA library and only half the code would follow.
+    """
+    import generation.lora_utils as lora_utils
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.delenv("LORA_DIR", raising=False)
+            patch.setenv("COMFYUI_LORAS_DIR", "/tmp/elsewhere-loras")
+            reloaded = importlib.reload(lora_utils)
+            assert reloaded.LORA_DIR == Path("/tmp/elsewhere-loras")
+    finally:
+        importlib.reload(lora_utils)
+
+
+def test_lora_dir_override_wins_over_the_shared_resolver() -> None:
+    """The lora-specific switch keeps priority, so an existing deployment does not move silently."""
+    import generation.lora_utils as lora_utils
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("COMFYUI_LORAS_DIR", "/tmp/shared-would-say-this")
+            patch.setenv("LORA_DIR", "/tmp/explicit-loras")
+            reloaded = importlib.reload(lora_utils)
+            assert reloaded.LORA_DIR == Path("/tmp/explicit-loras")
+    finally:
+        importlib.reload(lora_utils)
