@@ -673,3 +673,44 @@ def test_path_and_mount_units_are_scanned(tmp_path):
 
     found = {Path(h["file"]).name for h in hits}
     assert {"watch.path", "data.mount"} <= found, found
+
+
+def test_a_pruned_directory_is_an_incomplete_audit_not_a_reference(tmp_path):
+    """A skipped directory means "not scanned", so the gate must say exit 6 — never "references found".
+
+    Measured on 2026-12-08 while answering a review finding that claimed the opposite: a home
+    containing a SKIP_DIR_NAMES directory and zero real references returned exit 6 with `total: 0`.
+    The reviewer's suggested fix would re-derive that from `line == 0 and "<" in file`, a weaker
+    duplicate of the explicit `status` flag every live status entry already carries — so this test
+    pins the behaviour instead of the heuristic.
+    """
+    needle = str(tmp_path / "old-checkout")
+    home = tmp_path / "home"
+    (home / ".cache" / "junk").mkdir(parents=True)
+    _write(home / ".cache" / "junk" / "x.txt", "nothing to see")
+    (Path(needle)).mkdir()
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "audit_legacy_references.py"),
+            "--path",
+            needle,
+            "--home",
+            str(home),
+            "--units-dir",
+            str(tmp_path / "no-units"),
+            "--cron-dir",
+            str(tmp_path / "no-cron"),
+            "--proc-root",
+            str(tmp_path / "no-proc"),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    payload = json.loads(result.stdout)
+    assert payload["total"] == 0, payload
+    assert payload["notes"], "the pruned directory must be reported as a note"
+    assert result.returncode == 6, result.returncode

@@ -79,11 +79,6 @@ DEFAULT_CRON_ROOTS = (
 #: This script names the path on its own command line, so a scan would always report itself
 #: (and the shell that started it) as a live reference. Ignoring it is not a blind spot: it ends
 #: when the audit ends.
-def _UNAUDITED(root: Path, pid: str, reason: str) -> dict:
-    """A category entry that says "this could not be inspected" instead of staying silent."""
-    return {"file": f"{root}/{pid}/<unaudited>", "line": 0, "text": reason}
-
-
 #: The exact script path, not the bare basename: `tail -f …/audit_legacy_references.py.log` is a
 #: real dependency on the tree and must not be exempted just because it mentions the name.
 SELF_EXCLUDE = str(Path(__file__).resolve())
