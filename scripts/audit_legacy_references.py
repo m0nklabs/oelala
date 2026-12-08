@@ -348,9 +348,18 @@ def scan_units(dirs, needle: str) -> list[dict]:
     return hits
 
 
-def scan_cron(dirs, crontab_lines, needle: str) -> list[dict]:
-    """Scan cron roots (directories *or* files such as /etc/crontab) and the user crontab."""
+def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[dict]:
+    """Scan cron roots (directories *or* files such as /etc/crontab) and the user crontab.
+
+    `crontab_note` is set when the user crontab could not be READ. That is not the same as an empty
+    crontab: an unreadable one is an unscanned category, and a deletion gate that reports "safe to
+    remove" from an unscanned category is the one mistake it must never make.
+    """
     hits: list[dict] = []
+    if crontab_note:
+        hits.append(
+            {"file": "<user crontab>", "status": True, "line": 0, "text": crontab_note}
+        )
     for entry in dirs:
         path = Path(entry).expanduser()
         if path.is_file():
@@ -603,7 +612,9 @@ def collect(args) -> dict:
     return {
         "needle": needle,
         "units": scan_units(args.units_dir, needle),
-        "cron": scan_cron(args.cron_dir, args.crontab_lines, needle),
+        "cron": scan_cron(
+            args.cron_dir, args.crontab_lines, needle, getattr(args, "crontab_note", "")
+        ),
         "processes": scan_processes(Path(args.proc_root), needle),
         # None means "not scanned" — reporting it as an empty list would read as "checked,
         # clean", which is the one mistake a deletion gate must never make.
@@ -670,12 +681,27 @@ def main(argv=None) -> int:
     if args.no_crontab:
         args.crontab_lines = []
     else:
+        # "no crontab for <user>" is a complete answer (this user has none); every other non-zero
+        # exit, and any failure to run the command at all, means the crontab was NOT read. Treating
+        # both as an empty list made a broken `crontab` binary produce "the path is safe to remove"
+        # with exit 0 — measured 2026-12-08 with a stub that exits 1.
+        args.crontab_lines = []
+        args.crontab_note = ""
         try:
-            args.crontab_lines = subprocess.run(
+            completed = subprocess.run(
                 ["crontab", "-l"], capture_output=True, text=True, timeout=30
-            ).stdout.splitlines()
-        except (OSError, subprocess.SubprocessError):
-            args.crontab_lines = []
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            args.crontab_note = f"the user crontab could not be read ({error.__class__.__name__})"
+        else:
+            stderr = (completed.stderr or "").strip()
+            if completed.returncode == 0:
+                args.crontab_lines = completed.stdout.splitlines()
+            elif "no crontab for" in stderr.lower():
+                pass  # a real, empty answer
+            else:
+                detail = stderr.splitlines()[0][:120] if stderr else f"exit {completed.returncode}"
+                args.crontab_note = f"the user crontab could not be read ({detail})"
 
     report = collect(args)
     categories = {

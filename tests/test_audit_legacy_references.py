@@ -714,3 +714,61 @@ def test_a_pruned_directory_is_an_incomplete_audit_not_a_reference(tmp_path):
     assert payload["total"] == 0, payload
     assert payload["notes"], "the pruned directory must be reported as a note"
     assert result.returncode == 6, result.returncode
+
+
+def _run_with_crontab(tmp_path, crontab_script: str) -> subprocess.CompletedProcess:
+    """Run the audit with a stub `crontab` on PATH, so the unreadable case is reproducible."""
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir(parents=True, exist_ok=True)
+    stub = stub_dir / "crontab"
+    stub.write_text(crontab_script)
+    stub.chmod(0o755)
+    old = tmp_path / "old-checkout"
+    old.mkdir(exist_ok=True)
+    for name in ("units", "cron", "proc", "home", "repos"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "audit_legacy_references.py"),
+            "--path",
+            str(old),
+            "--units-dir",
+            str(tmp_path / "units"),
+            "--cron-dir",
+            str(tmp_path / "cron"),
+            "--proc-root",
+            str(tmp_path / "proc"),
+            "--home",
+            str(tmp_path / "home"),
+            "--repos-root",
+            str(tmp_path / "repos"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PATH": f"{stub_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
+    )
+
+
+def test_an_unreadable_crontab_is_an_incomplete_audit(tmp_path):
+    """A failing `crontab` is not an empty crontab.
+
+    Measured before the fix: a stub exiting 1 with "cannot open" produced
+    "no references found — the path is safe to remove" and **exit 0**, meaning a deletion gate
+    declared a tree safe after failing to read the crontab at all.
+    """
+    result = _run_with_crontab(tmp_path, "#!/bin/sh\necho 'crontab: cannot open' >&2\nexit 1\n")
+    assert result.returncode == 6, (result.returncode, result.stdout[-400:])
+    assert "could not be read" in result.stdout
+
+
+def test_no_crontab_for_this_user_is_a_complete_answer(tmp_path):
+    """"no crontab for <user>" means there is none to scan — that stays a clean audit."""
+    result = _run_with_crontab(tmp_path, "#!/bin/sh\necho 'no crontab for tester' >&2\nexit 1\n")
+    assert result.returncode == 0, (result.returncode, result.stdout[-400:])
+
+
+def test_a_readable_crontab_is_scanned(tmp_path):
+    result = _run_with_crontab(tmp_path, "#!/bin/sh\nexit 0\n")
+    assert result.returncode == 0, (result.returncode, result.stdout[-400:])
