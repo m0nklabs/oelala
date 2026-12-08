@@ -113,17 +113,49 @@ def test_scan_processes_reads_cwd_and_cmdline(tmp_path):
 
 
 def test_the_audit_does_not_report_its_own_process(tmp_path):
-    """The script names the path on its own command line; that is not a reference."""
+    """The audit names the path on its own command line; that is not a reference.
+
+    Exemption is by PID. It used to be a substring test on the script name, which silently skipped
+    any *other* long-lived process that merely mentioned it — `tail -f …/audit_legacy_references
+    .py.log /srv/old/data` is a real dependency.
+    """
     proc = tmp_path / "proc"
-    mine = proc / "4242"
+    mine = proc / str(os.getpid())
     mine.mkdir(parents=True)
     (mine / "cmdline").write_bytes(
         f"python\x00/home/x/{audit.SELF_EXCLUDE}\x00{NEEDLE}\x00".encode()
     )
 
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_process_that_merely_mentions_the_script_is_still_a_reference(tmp_path):
+    """A different PID whose command line contains the script name is not exempt."""
+    proc = tmp_path / "proc"
+    other = proc / "4242"
+    other.mkdir(parents=True)
+    (other / "cmdline").write_bytes(
+        f"tail\x00-f\x00{audit.SELF_EXCLUDE}.log\x00{NEEDLE}/data\x00".encode()
+    )
+
     hits = audit.scan_processes(proc, NEEDLE)
 
-    assert hits == []
+    assert len(hits) == 1, hits
+
+
+def test_a_parent_process_inside_the_tree_is_a_reference(tmp_path):
+    """The supervisor survives the audit, so its cwd inside the tree is a live dependency."""
+    proc = tmp_path / "proc"
+    parent = proc / str(os.getppid())
+    parent.mkdir(parents=True)
+    old_tree = tmp_path / "old-checkout"
+    old_tree.mkdir()
+    (old_tree / "keep.txt").write_text("x")
+    os.symlink(old_tree, parent / "cwd")
+
+    hits = audit.scan_processes(proc, str(old_tree))
+
+    assert hits, "the parent's cwd inside the tree must be reported"
 
 
 def test_scan_repos_uses_git_grep(tmp_path):
@@ -772,3 +804,78 @@ def test_no_crontab_for_this_user_is_a_complete_answer(tmp_path):
 def test_a_readable_crontab_is_scanned(tmp_path):
     result = _run_with_crontab(tmp_path, "#!/bin/sh\nexit 0\n")
     assert result.returncode == 0, (result.returncode, result.stdout[-400:])
+
+
+def test_admin_user_units_are_scanned_by_default():
+    """An inactive user service in /etc/systemd/user starts later and pulls the tree back."""
+    assert "/etc/systemd/user" in audit.DEFAULT_UNIT_DIRS
+    assert "/run/systemd/user" in audit.DEFAULT_UNIT_DIRS
+
+
+def test_a_similar_absolute_path_is_not_a_reference():
+    """Both boundaries matter: `/backup/srv/old` is a different path from `/srv/old`."""
+    assert audit._matches(f"WorkingDirectory={NEEDLE}", NEEDLE)
+    assert not audit._matches(f"WorkingDirectory={NEEDLE}-loop", NEEDLE)
+    assert not audit._matches(f"WorkingDirectory=/backup{NEEDLE}", NEEDLE)
+
+
+def test_a_directory_symlink_is_reported_and_its_target_matched(tmp_path):
+    """os.walk does not descend directory symlinks, so they must be reported, not silently skipped."""
+    tree = tmp_path / "home"
+    tree.mkdir()
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    (old / "keep.txt").write_text("x")
+    (tree / "appdata").symlink_to(old)
+
+    hits = audit.scan_tree(tree, str(old))
+
+    files = [hit for hit in hits if not hit.get("status")]
+    notes = [hit for hit in hits if hit.get("status")]
+    assert files, "the symlink itself points into the tree and is a reference"
+    assert notes, "either way, the omission must be reported"
+
+
+def test_a_symlinked_file_is_a_reference_through_its_target(tmp_path):
+    """The needle can live in the link target while the file's own content says nothing."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    (old / "deploy.service").write_text("[Unit]\n")
+    unit_dir = tmp_path / "units"
+    unit_dir.mkdir()
+    (unit_dir / "foo.service").symlink_to(old / "deploy.service")
+
+    hits = audit.scan_file(unit_dir / "foo.service", str(old))
+
+    assert any("symlink" in hit["text"] for hit in hits), hits
+
+
+def test_an_explicit_root_that_does_not_exist_is_not_clean(tmp_path):
+    """A typo'd root used to print "none" and still exit 0 ("safe to remove")."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    missing_home = tmp_path / "hom"  # deliberately not created
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "audit_legacy_references.py"),
+            "--path",
+            str(old),
+            "--home",
+            str(missing_home),
+            "--units-dir",
+            str(tmp_path),
+            "--cron-dir",
+            str(tmp_path),
+            "--proc-root",
+            str(tmp_path),
+            "--repos-root",
+            str(tmp_path),
+            "--no-crontab",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 6, (result.returncode, result.stdout[-400:])
+    assert "does not exist" in result.stdout
