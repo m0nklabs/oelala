@@ -23,13 +23,11 @@ BACKEND_DIR = Path(__file__).parent.parent / "src" / "backend"
 
 #: Remaining absolute host paths per module. Shrink this; never grow it.
 ALLOWED = {
-    # The /home/ generation is gone since #239 and #252. What is left is the LoRA
-    # library location, which slice 2c (#256) turns into LORA_SSD_DIR configuration:
-    # when that PR lands, this allowlist becomes empty. Until then these four are
-    # frozen - a new absolute path anywhere else in the backend fails this test.
-    "app.py": 2,
-    "lora_scanner.py": 1,
-    "generation/lora_utils.py": 1,
+    # Empty, which is what this allowlist was written to become. #239 and #252 took the /home/
+    # generation, and #256 took the last of it: every reader resolves the LoRA library through
+    # project_paths, so `src/backend` holds no absolute host path at all — not even in the seam,
+    # whose defaults are derived rather than written down. A single new literal anywhere in the
+    # backend now fails this test.
 }
 
 # Two arms, deliberately:
