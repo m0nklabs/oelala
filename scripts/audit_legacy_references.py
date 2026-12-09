@@ -231,8 +231,17 @@ def scan_file(path: Path, needle: str) -> list[dict]:
             target = os.readlink(path)
         except OSError:
             target = ""
-        if target and _matches(target, needle):
-            hits.append({"file": str(path), "line": 0, "text": f"symlink -> {target}"})
+        if target:
+            # A relative target (`../../../srv/old/deploy/foo.service`) starts with dots, so the
+            # leading-boundary check rejected it and the unit read as clean. Resolve it against the
+            # link's own directory before matching, and keep the raw form as a second chance.
+            # normpath, not just a join: `units/../srv/old` still contains ".." and the needle
+            # `/…/srv/old` does not appear literally in it until the path is normalised.
+            resolved = os.path.normpath(
+                target if Path(target).is_absolute() else str(path.parent / target)
+            )
+            if _matches(resolved, needle) or _matches(target, needle):
+                hits.append({"file": str(path), "line": 0, "text": f"symlink -> {target}"})
     try:
         mode = path.stat().st_mode
     except FileNotFoundError:
@@ -317,6 +326,13 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
 
     linked_dirs: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root, onerror=on_error):
+        current = Path(dirpath)
+        # Exclusion FIRST. Counting prunes or inspecting symlinks before this check made the excluded
+        # checkout's own `models/` directory produce an "incomplete audit" note about itself, and a
+        # directory symlink inside it a self-reference — exit 6 or 1 caused by the tree we skip.
+        if exclude and (current == exclude or exclude in current.parents):
+            dirnames[:] = []
+            continue
         # os.walk does not descend into directory symlinks, and they are absent from `filenames`,
         # so they were neither scanned nor counted as pruned: `~/.config/app -> /srv/old` produced a
         # silent clean result in both directions.
@@ -324,7 +340,11 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
             candidate = Path(dirpath) / name
             if candidate.is_symlink():
                 linked_dirs.append(str(candidate))
-                if _matches(os.readlink(candidate), needle):
+                raw = os.readlink(candidate)
+                resolved = os.path.normpath(
+                    raw if Path(raw).is_absolute() else str(candidate.parent / raw)
+                )
+                if _matches(resolved, needle) or _matches(raw, needle):
                     hits.append(
                         {
                             "file": str(candidate),
@@ -499,7 +519,11 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
         # PID exclusion above says "this is us"; a substring test on the script name does not.
         # `tail -f …/audit_legacy_references.py.log /srv/old/data` is a real dependency and was
         # skipped merely for mentioning the script.
-        if int(entry.name) in CMDLINE_EXEMPT_PIDS:
+        # Only skip an ancestor's command line when it actually contains our own invocation. A
+        # supervisor that happens to sit in the ancestry and runs `/srv/old/supervisor.py` from a
+        # different directory has an independent dependency, and skipping its command line
+        # discarded exactly that.
+        if int(entry.name) in CMDLINE_EXEMPT_PIDS and SELF_EXCLUDE in cmdline:
             continue
         if _matches(cmdline, needle):
             hits.append(
@@ -546,17 +570,28 @@ def find_repos(
         if unreadable is not None:
             unreadable.append(str(getattr(error, "filename", "?")))
 
+    linked: list[str] = []
     for dirpath, dirnames, _ in os.walk(root, onerror=on_error):
-        dirnames[:] = [d for d in dirnames if d not in REPO_SEARCH_SKIP]
+        # A directory symlink is not descended by os.walk, so a checkout reachable only through it
+        # was neither searched nor recorded — the same blind spot scan_tree had. Exclusion comes
+        # first so the tree we deliberately skip cannot report itself.
         current = Path(dirpath)
         if exclude and (current == exclude or exclude in current.parents):
             dirnames[:] = []
             continue
+        for name in dirnames:
+            if (current / name).is_symlink():
+                linked.append(str(current / name))
+        dirnames[:] = [d for d in dirnames if d not in REPO_SEARCH_SKIP]
         if ".git" in os.listdir(current) if _can_list(current) else False:
             found.append(current)
             # Keep descending: an independent clone can live *inside* another checkout
             # (tools/dep), and the parent's `git grep` cannot see it because those files are
             # untracked there.
+    if linked and unreadable is not None:
+        unreadable.append(
+            f"<{len(linked)} symlinked directories not searched>: " + ", ".join(linked[:5])
+        )
     return found
 
 
@@ -610,6 +645,10 @@ def scan_repos(
                     "-C",
                     str(candidate),
                     "grep",
+                    # `color.grep=always` wraps matches in ANSI escapes; the escape before the needle
+                    # ends in `m`, which the leading-boundary check reads as a path character, so a
+                    # real reference `git` found was reported by this scanner as absent.
+                    "--color=never",
                     "-I",
                     "--line-number",
                     # --untracked alone still skips .gitignore'd files; a gitignored .env can
@@ -801,6 +840,23 @@ def main(argv=None) -> int:
     # A root the caller named explicitly but that does not exist must not read as "none, clean":
     # a typo'd `--home /home/flpi` produced a final exit 0 "safe to remove". Defaults are exempt —
     # /etc/cron.monthly legitimately need not exist.
+    # Existence is not enough: a regular FILE passed as --home / --repos-root / --units-dir exists,
+    # so the check passed while the scanner returned an empty list for it — a clean result for an
+    # unscanned category. `--cron-dir` legitimately accepts files (/etc/crontab) and `--proc-root`
+    # was never validated at all.
+    def _bad_root(key: str, value, explicit: bool) -> bool:
+        if not explicit or not value:
+            return False
+        entries = value if isinstance(value, list) else [value]
+        wants_dir = key in {"units", "dotfiles", "repos", "processes"}
+        for entry in entries:
+            path = Path(entry).expanduser()
+            if not path.exists():
+                return True
+            if wants_dir and not path.is_dir():
+                return True
+        return False
+
     missing = [
         (key, value)
         for key, value, explicit in (
@@ -808,10 +864,9 @@ def main(argv=None) -> int:
             ("cron", args.cron_dir, args.cron_explicit),
             ("dotfiles", args.home, args.home_explicit),
             ("repos", args.repos_root, args.repos_explicit),
+            ("processes", args.proc_root, True),
         )
-        if explicit
-        and value
-        and not all(Path(entry).expanduser().exists() for entry in (value if isinstance(value, list) else [value]))
+        if _bad_root(key, value, explicit)
     ]
     for key, value in missing:
         shown = ", ".join(str(entry) for entry in (value if isinstance(value, list) else [value]))
@@ -820,8 +875,8 @@ def main(argv=None) -> int:
             "status": True,
             "line": 0,
             "text": (
-                f"a root you named explicitly does not exist: {shown} — nothing was scanned there, "
-                "so this is not a clean audit"
+                f"a root you named explicitly is missing or is not a directory: {shown} — nothing "
+                "was scanned there, so this is not a clean audit"
             ),
         }
         report[key] = (report[key] or []) + [note]

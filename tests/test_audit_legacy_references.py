@@ -878,4 +878,144 @@ def test_an_explicit_root_that_does_not_exist_is_not_clean(tmp_path):
         check=False,
     )
     assert result.returncode == 6, (result.returncode, result.stdout[-400:])
-    assert "does not exist" in result.stdout
+    assert "missing or is not a directory" in result.stdout
+
+
+def test_a_regular_file_is_not_a_valid_directory_root(tmp_path):
+    """A file passed as --home exists, so the old check accepted it — and scanned nothing."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    a_file = _write(tmp_path / "not-a-dir", "x")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "audit_legacy_references.py"),
+            "--path",
+            str(old),
+            "--home",
+            str(a_file),
+            "--units-dir",
+            str(tmp_path),
+            "--cron-dir",
+            str(tmp_path),
+            "--proc-root",
+            str(tmp_path),
+            "--repos-root",
+            str(tmp_path),
+            "--no-crontab",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 6, (result.returncode, result.stdout[-400:])
+    assert "not a directory" in result.stdout
+
+
+def test_git_grep_runs_without_colour(tmp_path, monkeypatch):
+    """`color.grep=always` wrapped matches in ANSI, and the escape broke the boundary check."""
+    seen: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "grep" in cmd:
+            seen.append(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(audit.subprocess, "run", spy)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    real_run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / "notes.md", f"the old tree lives at {NEEDLE}\n")
+    real_run(["git", "-C", str(repo), "add", "."], check=True)
+
+    audit.scan_repos(tmp_path, NEEDLE)
+
+    assert any("--color=never" in cmd for cmd in seen), seen
+
+
+def test_a_relative_symlink_target_is_matched(tmp_path):
+    """`../../../srv/old/deploy/x.service` starts with dots; the raw target failed the boundary."""
+    old_tree = tmp_path / "srv" / "old"
+    old_tree.mkdir(parents=True)
+    (old_tree / "deploy.service").write_text("[Unit]\n")
+    units = tmp_path / "units"
+    units.mkdir()
+    link = units / "foo.service"
+    link.symlink_to(Path("..") / "srv" / "old" / "deploy.service")
+
+    hits = audit.scan_file(link, str(old_tree))
+
+    assert any("symlink" in hit["text"] for hit in hits), hits
+
+
+def test_a_device_symlink_inside_a_repo_root_is_reported(tmp_path):
+    """A checkout reachable only through a symlink must be an omission, not silence."""
+    outside = tmp_path / "outside"
+    repo = outside / "checkout"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / "notes.md", f"old tree: {NEEDLE}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    root = tmp_path / "repos"
+    root.mkdir()
+    (root / "linked").symlink_to(repo)
+
+    unreadable: list[str] = []
+    audit.find_repos(root, unreadable=unreadable)
+
+    assert any("symlinked" in entry for entry in unreadable), unreadable
+
+
+def test_the_excluded_checkout_does_not_report_itself(tmp_path):
+    """Pruning inside the excluded tree used to leak out as an "incomplete audit" note."""
+    old = tmp_path / "old-checkout"
+    (old / "models").mkdir(parents=True)
+    _write(old / "models" / "w.bin", "weights")
+    home = tmp_path / "home"
+    home.mkdir()
+
+    hits = audit.scan_tree(home, str(old), exclude=old)
+    nested = audit.scan_tree(old, str(old), exclude=old)
+
+    assert not [h for h in hits if h.get("status")], hits
+    assert nested == [], nested
+
+
+def test_a_crontab_line_that_references_the_tree_is_reported(tmp_path):
+    """The empty-crontab test above would still pass if successful output were thrown away."""
+    needle = str(tmp_path / "old-checkout")
+    (tmp_path / "old-checkout").mkdir()
+    for name in ("units", "cron", "proc", "home", "repos"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    stub = stub_dir / "crontab"
+    # a successful read containing a real reference
+    stub.write_text(f"#!/bin/sh\necho '* * * * * /usr/bin/backup {needle}/data'\nexit 0\n")
+    stub.chmod(0o755)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "audit_legacy_references.py"),
+            "--path",
+            needle,
+            "--units-dir",
+            str(tmp_path / "units"),
+            "--cron-dir",
+            str(tmp_path / "cron"),
+            "--proc-root",
+            str(tmp_path / "proc"),
+            "--home",
+            str(tmp_path / "home"),
+            "--repos-root",
+            str(tmp_path / "repos"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PATH": f"{stub_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
+    )
+    assert result.returncode == 1, (result.returncode, result.stdout[-400:])
+    assert "crontab" in result.stdout
