@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -243,6 +243,9 @@ UNIT_SUFFIXES = {
 #: path string turns a five-second audit into a ten-minute one.
 MAX_SCAN_BYTES = 2 * 1024 * 1024
 
+#: A `.git` file holds one `gitdir:` pointer line. Anything longer is not that file.
+MAX_GITFILE_BYTES = 4096
+
 
 def _matches(text: str, needle: str) -> bool:
     """True when ``needle`` appears as a path, not as a prefix of a longer name.
@@ -267,65 +270,163 @@ def _matches(text: str, needle: str) -> bool:
 
 
 def _link_hits(path: Path, needle: str) -> list[dict]:
-    """Findings for ``path`` itself when it is a symlink that reaches the audited tree.
+    """Findings for ``path`` itself when it leads into the audited tree.
 
-    Two things are judged, because a link can reach the tree either way. Its literal target may
-    name the tree (`foo.service -> /srv/old/deploy/foo.service`), or it may reach it through
-    another link: `app.service -> /opt/active/app.service` while `/opt/active -> /srv/old`.
-    In the second case neither string that describes the first hop contains the audited path, and
-    the file it serves need not contain it either — only the fully resolved chain shows that a
-    live unit depends on the tree being deleted.
+    A dependency does not have to look like one, so two shapes are judged and both need the
+    resolved path rather than the last component:
+
+    * the last component is a symlink — to the tree (`app.service -> /srv/old/app.service`), or to
+      it through a further link (`app.service -> /opt/active/app.service` while
+      `/opt/active -> /srv/old`), where neither string describing the first hop contains the
+      audited path and the file it serves need not contain it either;
+    * the last component is an ordinary name under a linked parent — `/opt/active/units`, where
+      only `/opt/active` is the link. `is_symlink()` is false there, so a guard on it discarded the
+      only evidence that the root, and every file reached through it, lives in the tree.
     """
-    if not path.is_symlink():
-        return []
+    lexical = os.path.abspath(path)
+    target = ""
+    if path.is_symlink():
+        try:
+            target = os.readlink(path)
+        except OSError as exc:
+            return [
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": f"symlink target could not be read ({exc.__class__.__name__}); NOT audited",
+                }
+            ]
+        if target:
+            # A relative target (`../../../srv/old/deploy/foo.service`) starts with dots, so the
+            # leading-boundary check rejected it and the unit read as clean. Resolve it against the
+            # link's own directory before matching, and keep the raw form as a second chance.
+            # normpath, not just a join: `units/../srv/old` still contains ".." and the needle
+            # `/…/srv/old` does not appear literally in it until the path is normalised.
+            first_hop = os.path.abspath(
+                os.path.normpath(
+                    target if Path(target).is_absolute() else str(path.parent / target)
+                )
+            )
+            if _matches(first_hop, needle) or _matches(target, needle):
+                return [{"file": str(path), "line": 0, "text": f"symlink -> {target}"}]
+    # The whole chain, not just the first hop. Non-strict resolve() also resolves a link whose
+    # final target is already gone, which is right: the dependency existed and the unit still
+    # points at where it used to be. An ordinary path under a linked parent resolves away from its
+    # lexical spelling here too, which is the only place that link shows up.
     try:
-        target = os.readlink(path)
+        real = str(path.resolve())
+    except (OSError, RuntimeError):
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "the path chain could not be resolved; NOT audited",
+            }
+        ]
+    if real == lexical or not _matches(real, needle):
+        return []
+    if target:
+        return [
+            {"file": str(path), "line": 0, "text": f"symlink -> {target} (resolves to {real})"}
+        ]
+    return [
+        {
+            "file": str(path),
+            "line": 0,
+            "text": f"resolves to {real} (a parent directory links into the audited tree)",
+        }
+    ]
+
+
+def scan_git_pointer(repository: Path, needle: str) -> list[dict]:
+    """Findings for a checkout whose ``.git`` is a *file*: a linked worktree or a submodule.
+
+    Such a checkout keeps its refs and object database elsewhere, and that file is the pointer:
+    ``gitdir: <path>``, relative to the checkout for a submodule (``../../.git/modules/x``).
+    ``git grep`` and ``git ls-files`` read the worktree and never that pointer, so a worktree whose
+    own files are clean certified a repository whose Git metadata lives in the tree being deleted —
+    and deleting it destroys the surviving checkout's history and refs. The pointer is resolved,
+    not walked: the git history is never traversed here.
+    """
+    pointer = repository / ".git"
+    if pointer.is_symlink():
+        return _link_hits(pointer, needle)
+    try:
+        info = pointer.stat()
+    except FileNotFoundError:
+        return []  # vanished between discovery and inspection: nothing left to read
     except OSError as exc:
         return [
             {
-                "file": str(path),
+                "file": str(pointer),
                 "line": 0,
                 "status": True,
-                "text": f"symlink target could not be read ({exc.__class__.__name__}); NOT audited",
+                "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
             }
         ]
-    if not target:
+    if not stat.S_ISREG(info.st_mode):
         return []
-    # A relative target (`../../../srv/old/deploy/foo.service`) starts with dots, so the
-    # leading-boundary check rejected it and the unit read as clean. Resolve it against the link's
-    # own directory before matching, and keep the raw form as a second chance.
-    # normpath, not just a join: `units/../srv/old` still contains ".." and the needle
-    # `/…/srv/old` does not appear literally in it until the path is normalised.
-    lexical = os.path.abspath(
-        os.path.normpath(target if Path(target).is_absolute() else str(path.parent / target))
-    )
-    if _matches(lexical, needle) or _matches(target, needle):
-        return [{"file": str(path), "line": 0, "text": f"symlink -> {target}"}]
-    # The whole chain, not just the first hop. Non-strict resolve() also resolves a link whose
-    # final target is already gone, which is right: the dependency existed and the unit still
-    # points at where it used to be.
     try:
-        real = str(path.resolve())
-    except (OSError, RuntimeError) as exc:
+        with pointer.open("rb") as handle:
+            raw = handle.read(MAX_GITFILE_BYTES + 1)
+    except OSError as exc:
         return [
             {
-                "file": str(path),
+                "file": str(pointer),
                 "line": 0,
                 "status": True,
-                "text": (
-                    f"symlink chain could not be resolved ({exc.__class__.__name__}); NOT audited"
-                ),
+                "text": f"could not be read ({exc.__class__.__name__}); NOT audited",
             }
         ]
-    if real != lexical and _matches(real, needle):
+    if len(raw) > MAX_GITFILE_BYTES:
         return [
             {
-                "file": str(path),
+                "file": str(pointer),
                 "line": 0,
-                "text": f"symlink -> {target} (resolves to {real})",
+                "status": True,
+                "text": f"larger than {MAX_GITFILE_BYTES} bytes; NOT audited",
             }
         ]
-    return []
+    for line in raw.decode("utf-8", "ignore").splitlines():
+        directive, _, value = line.partition(":")
+        if directive.strip() != "gitdir" or not value.strip():
+            continue
+        target = value.strip()
+        lexical = os.path.abspath(
+            os.path.normpath(target if Path(target).is_absolute() else str(repository / target))
+        )
+        if _matches(lexical, needle) or _matches(target, needle):
+            return [{"file": str(pointer), "line": 0, "text": f"gitdir -> {target}"}]
+        try:
+            real = str(Path(lexical).resolve())
+        except (OSError, RuntimeError):
+            return [
+                {
+                    "file": str(pointer),
+                    "line": 0,
+                    "status": True,
+                    "text": "the gitdir chain could not be resolved; NOT audited",
+                }
+            ]
+        if real != lexical and _matches(real, needle):
+            return [
+                {
+                    "file": str(pointer),
+                    "line": 0,
+                    "text": f"gitdir -> {target} (resolves to {real})",
+                }
+            ]
+        return []
+    return [
+        {
+            "file": str(pointer),
+            "line": 0,
+            "status": True,
+            "text": "no gitdir line in the .git file; NOT audited",
+        }
+    ]
 
 
 def scan_file(path: Path, needle: str) -> list[dict]:
@@ -414,7 +515,10 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
     # Inspect the external name before resolve/exclude erase a root link into the audited tree.
     # The excluded tree's own path is not an external dependency, even if it is itself a link.
     lexical_root = Path(os.path.abspath(root))
-    if root.is_symlink() and (exclude is None or lexical_root != exclude):
+    # Not only when the root is a link: `/opt/active/home` is a plain directory whose *parent*
+    # links into the tree, and the resolve() below erases that before os.walk sees anything.
+    # scan_file, not the link check alone: a root that is a link to a file still has content.
+    if exclude is None or lexical_root != exclude:
         hits.extend(scan_file(root, needle))
     if not root.is_dir():
         return hits
@@ -755,6 +859,9 @@ def scan_repos(
             }
         )
     for candidate in found:
+        # A linked worktree or a submodule is a checkout whose Git metadata lives elsewhere. The
+        # pointer is the only trace of that dependency, and git grep never reads it.
+        hits.extend(scan_git_pointer(candidate, needle))
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.

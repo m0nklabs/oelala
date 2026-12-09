@@ -282,7 +282,9 @@ def test_a_repo_that_cannot_be_audited_is_reported_not_skipped(tmp_path):
     hits = audit.scan_repos(tmp_path, NEEDLE)
 
     assert hits, "an unaudited repository must surface as a finding"
-    assert "unaudited" in hits[0]["file"] or "not audited" in hits[0]["text"]
+    # The grep failure is what this test protects. An unreadable `.git` pointer is reported first
+    # as well now, so the assertion must not depend on which note lands in hits[0].
+    assert any("unaudited" in hit["file"] for hit in hits), hits
 
 
 def test_explicit_units_dir_replaces_the_host_defaults(tmp_path):
@@ -1542,3 +1544,218 @@ def test_a_directory_symlink_through_a_linked_parent_is_a_reference(tmp_path):
     hits = audit.scan_tree(home, str(old))
 
     assert any(not hit.get("status") for hit in hits), hits
+
+
+# ---------------------------------------------------------------------------
+# Dependencies that are not the last path component: a worktree's `.git`
+# pointer, and a plain directory reached through a linked parent.
+# ---------------------------------------------------------------------------
+
+
+def _make_worktree_of_the_tree(tmp_path: Path) -> tuple[Path, Path]:
+    """A checkout of a repository whose Git metadata lives inside the old checkout."""
+    old = tmp_path / "old-checkout"
+    main = old / "project"
+    main.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    _write(main / "readme.md", "main\n")
+    subprocess.run(["git", "-C", str(main), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(main), "-c", "user.email=test@example.invalid",
+         "-c", "user.name=test", "commit", "-qm", "init"],
+        check=True,
+    )
+    worktrees = tmp_path / "worktrees"
+    worktrees.mkdir()
+    worktree = worktrees / "wt"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(worktree)], check=True)
+    _write(worktree / "readme.md", "clean worktree content\n")
+    return old, worktree
+
+
+def test_a_linked_worktree_reports_its_gitdir_dependency(tmp_path):
+    """A worktree's `.git` is a file; git grep and git ls-files never read it."""
+    old, worktree = _make_worktree_of_the_tree(tmp_path)
+
+    hits = audit.scan_repos(tmp_path / "worktrees", str(old))
+
+    assert any(
+        hit["file"] == str(worktree / ".git")
+        and "gitdir" in hit["text"]
+        and not hit.get("status")
+        for hit in hits
+    ), hits
+
+
+def test_the_cli_reports_a_linked_worktree_as_a_reference(tmp_path):
+    """Clean worktree content carried the run to exit 0 while its Git metadata sat in the tree."""
+    old, worktree = _make_worktree_of_the_tree(tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(tmp_path / "worktrees"),
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        hit["file"] == str(worktree / ".git")
+        and "gitdir" in hit["text"]
+        and not hit.get("status")
+        for hit in report["repos"]
+    ), report
+
+
+def test_a_relative_gitdir_behind_a_linked_parent_is_a_reference(tmp_path):
+    """git writes `../../.git/modules/x` for a submodule; two hops later it is the old checkout."""
+    old = tmp_path / "old-checkout"
+    (old / "super" / ".git" / "modules" / "vendor" / "lib").mkdir(parents=True)
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    checkout = tmp_path / "vendor" / "lib"
+    checkout.mkdir(parents=True)
+    _write(checkout / ".git", "gitdir: ../../active/super/.git/modules/vendor/lib\n")
+
+    hits = audit.scan_git_pointer(checkout, str(old))
+
+    assert any("gitdir" in hit["text"] and not hit.get("status") for hit in hits), hits
+
+
+def test_a_units_dir_under_a_linked_parent_is_inspected(tmp_path):
+    """`--units-dir /opt/active/units` is a plain directory; only its parent is the link."""
+    old = tmp_path / "old-checkout"
+    _write(old / "units" / "app.service", "[Service]\nExecStart=/usr/bin/app\n")
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(active / "units"),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(empty),
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        hit["file"] == str(active / "units")
+        and "resolves to" in hit["text"]
+        and not hit.get("status")
+        for hit in report["units"]
+    ), report
+
+
+def test_a_home_root_under_a_linked_parent_is_inspected(tmp_path):
+    """The dotfiles root is resolved away before os.walk, so its link must be judged first."""
+    old = tmp_path / "old-checkout"
+    _write(old / "home" / ".bashrc", "export PATH=$PATH\n")
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(empty),
+        "--home",
+        str(active / "home"),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        hit["file"] == str(active / "home")
+        and "resolves to" in hit["text"]
+        and not hit.get("status")
+        for hit in report["dotfiles"]
+    ), report
+
+
+def test_a_repos_root_under_a_linked_parent_is_inspected(tmp_path):
+    """`--repos-root /opt/active/repos`: resolution lands in the tree and the walk skips it all."""
+    old = tmp_path / "old-checkout"
+    (old / "repos").mkdir(parents=True)
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(active / "repos"),
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        hit["file"] == str(active / "repos")
+        and "resolves to" in hit["text"]
+        and not hit.get("status")
+        for hit in report["repos"]
+    ), report
+
+
+def test_a_resolution_failure_is_not_a_clean_file(tmp_path, monkeypatch):
+    """A chain that cannot be resolved was not audited; that is not the same as "no link"."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    target = _write(tmp_path / "home" / ".config", "clean content\n")
+
+    def unresolvable(self, *args, **kwargs):
+        raise OSError(40, "Too many levels of symbolic links")
+
+    with monkeypatch.context() as patch:
+        # Scoped to the one call under test: Path.resolve is shared with pytest itself.
+        patch.setattr(audit.Path, "resolve", unresolvable)
+        hits = audit.scan_file(target, str(old))
+
+    assert hits and hits[0].get("status"), hits
+    assert "NOT audited" in hits[0]["text"]
