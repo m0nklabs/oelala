@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -266,6 +266,68 @@ def _matches(text: str, needle: str) -> bool:
     )
 
 
+def _link_hits(path: Path, needle: str) -> list[dict]:
+    """Findings for ``path`` itself when it is a symlink that reaches the audited tree.
+
+    Two things are judged, because a link can reach the tree either way. Its literal target may
+    name the tree (`foo.service -> /srv/old/deploy/foo.service`), or it may reach it through
+    another link: `app.service -> /opt/active/app.service` while `/opt/active -> /srv/old`.
+    In the second case neither string that describes the first hop contains the audited path, and
+    the file it serves need not contain it either — only the fully resolved chain shows that a
+    live unit depends on the tree being deleted.
+    """
+    if not path.is_symlink():
+        return []
+    try:
+        target = os.readlink(path)
+    except OSError as exc:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"symlink target could not be read ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if not target:
+        return []
+    # A relative target (`../../../srv/old/deploy/foo.service`) starts with dots, so the
+    # leading-boundary check rejected it and the unit read as clean. Resolve it against the link's
+    # own directory before matching, and keep the raw form as a second chance.
+    # normpath, not just a join: `units/../srv/old` still contains ".." and the needle
+    # `/…/srv/old` does not appear literally in it until the path is normalised.
+    lexical = os.path.abspath(
+        os.path.normpath(target if Path(target).is_absolute() else str(path.parent / target))
+    )
+    if _matches(lexical, needle) or _matches(target, needle):
+        return [{"file": str(path), "line": 0, "text": f"symlink -> {target}"}]
+    # The whole chain, not just the first hop. Non-strict resolve() also resolves a link whose
+    # final target is already gone, which is right: the dependency existed and the unit still
+    # points at where it used to be.
+    try:
+        real = str(path.resolve())
+    except (OSError, RuntimeError) as exc:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"symlink chain could not be resolved ({exc.__class__.__name__}); NOT audited"
+                ),
+            }
+        ]
+    if real != lexical and _matches(real, needle):
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "text": f"symlink -> {target} (resolves to {real})",
+            }
+        ]
+    return []
+
+
 def scan_file(path: Path, needle: str) -> list[dict]:
     """Return every line of ``path`` that mentions ``needle``.
 
@@ -274,33 +336,9 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     """
     hits: list[dict] = []
     # A symlink INTO the tree is a dependency even when its own content says nothing: the needle sits
-    # in the link target. `/etc/systemd/system/foo.service -> /srv/old/deploy/foo.service` was clean.
-    if path.is_symlink():
-        try:
-            target = os.readlink(path)
-        except OSError as exc:
-            hits.append(
-                {
-                    "file": str(path),
-                    "line": 0,
-                    "status": True,
-                    "text": f"symlink target could not be read ({exc.__class__.__name__}); NOT audited",
-                }
-            )
-            target = ""
-        if target:
-            # A relative target (`../../../srv/old/deploy/foo.service`) starts with dots, so the
-            # leading-boundary check rejected it and the unit read as clean. Resolve it against the
-            # link's own directory before matching, and keep the raw form as a second chance.
-            # normpath, not just a join: `units/../srv/old` still contains ".." and the needle
-            # `/…/srv/old` does not appear literally in it until the path is normalised.
-            resolved = os.path.abspath(
-                os.path.normpath(
-                    target if Path(target).is_absolute() else str(path.parent / target)
-                )
-            )
-            if _matches(resolved, needle) or _matches(target, needle):
-                hits.append({"file": str(path), "line": 0, "text": f"symlink -> {target}"})
+    # in the link target, directly or through a further link.
+    # `/etc/systemd/system/foo.service -> /srv/old/deploy/foo.service` was clean.
+    hits.extend(_link_hits(path, needle))
     try:
         mode = path.stat().st_mode
     except FileNotFoundError:
@@ -404,20 +442,7 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
             candidate = Path(dirpath) / name
             if candidate.is_symlink():
                 linked_dirs.append(str(candidate))
-                raw = os.readlink(candidate)
-                resolved = os.path.abspath(
-                    os.path.normpath(
-                        raw if Path(raw).is_absolute() else str(candidate.parent / raw)
-                    )
-                )
-                if _matches(resolved, needle) or _matches(raw, needle):
-                    hits.append(
-                        {
-                            "file": str(candidate),
-                            "line": 0,
-                            "text": f"symlink -> {os.readlink(candidate)}",
-                        }
-                    )
+                hits.extend(_link_hits(candidate, needle))
         skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
         current = Path(dirpath)
@@ -475,6 +500,11 @@ def scan_units(dirs, needle: str) -> list[dict]:
     hits: list[dict] = []
     for directory in dirs:
         base = Path(directory).expanduser()
+        # The root can be the dependency itself: `--units-dir -> /srv/old/systemd`. iterdir()
+        # follows that link, so the tree's units were listed and read while the link — the one
+        # external dependency in this scan — was never judged, and the units themselves need not
+        # spell the audited path. Inspect it before is_dir(), which also drops a dangling link.
+        hits.extend(_link_hits(base, needle))
         if not base.is_dir():
             continue
         try:
@@ -644,6 +674,13 @@ def find_repos(
     root = Path(repos_root).expanduser().resolve()
     if not root.is_dir():
         return found
+    if exclude is not None and root == exclude:
+        # The caller pointed the search at the tree that is about to be deleted, and the walk below
+        # excludes exactly that tree. Returning an empty list would certify a search that inspected
+        # nothing outside the tree — the fail-open this gate exists to prevent.
+        if unreadable is not None:
+            unreadable.append(f"{root} (the repository root IS the audited tree)")
+        return found
 
     # Deliberately narrower than SKIP_DIR_NAMES: pruning ".local"/".cache" here hid real
     # checkouts, and a repository is cheap to find compared to missing one entirely.
@@ -700,16 +737,20 @@ def scan_repos(
     — a deletion gate that fails open is worse than no gate.
     """
     hits: list[dict] = []
+    # The repository root can be a link into the tree as well. find_repos() resolves it before
+    # walking, so that link was erased before anything judged it, and the exclusion then skipped
+    # every entry: a clean "no repositories" for a root that points straight into the tree.
+    hits.extend(_link_hits(Path(os.path.abspath(Path(repos_root).expanduser())), needle))
     unreadable: list[str] = []
     found = find_repos(repos_root, exclude=exclude, unreadable=unreadable)
     if unreadable:
         # A directory the walk could not list is not "no repositories here".
         hits.append(
             {
-                "file": f"{repos_root}/<{len(unreadable)} unreadable directories>",
+                "file": f"{repos_root}/<{len(unreadable)} unscanned directories>",
                 "status": True,
                 "line": 0,
-                "text": "directories that could NOT be searched for repositories: "
+                "text": "directories that were NOT searched for repositories: "
                 + ", ".join(unreadable[:5]),
             }
         )

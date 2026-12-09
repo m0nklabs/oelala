@@ -1389,3 +1389,156 @@ def test_an_unrelated_process_naming_the_script_is_still_reported(tmp_path):
     hits = audit.scan_processes(proc, str(old_tree))
 
     assert len(hits) == 1, hits
+
+
+# ---------------------------------------------------------------------------
+# A root that IS a link into the tree — and a link two hops away from it.
+# "I traversed it" is not "I inspected it": the link is the dependency, and the
+# files inside need not spell the audited path at all.
+# ---------------------------------------------------------------------------
+
+
+def test_a_linked_units_dir_is_inspected_before_traversal(tmp_path):
+    """`--units-dir -> /srv/old/systemd` was listed through the link and never judged itself."""
+    old = tmp_path / "old-checkout"
+    _write(old / "systemd" / "app.service", "[Service]\nExecStart=/usr/bin/app\n")
+    units_link = tmp_path / "units-link"
+    units_link.symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(units_link),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(empty),
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        hit["file"] == str(units_link)
+        and "symlink" in hit["text"]
+        and not hit.get("status")
+        for hit in report["units"]
+    ), report
+
+
+def test_a_linked_repos_root_is_not_silently_excluded(tmp_path):
+    """`--repos-root -> /srv/old` resolved straight onto the exclude and searched nothing."""
+    old = tmp_path / "old-checkout"
+    _write(old / "notes.md", "no checkout path here\n")
+    repos_link = tmp_path / "repos-link"
+    repos_link.symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(repos_link),
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        hit["file"] == str(repos_link)
+        and "symlink" in hit["text"]
+        and not hit.get("status")
+        for hit in report["repos"]
+    ), report
+
+
+def test_a_repos_root_that_resolves_to_the_audited_tree_is_not_clean(tmp_path):
+    """Auditing only the tree that is about to be deleted says nothing about its consumers."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(old),
+        "--home",
+        str(empty),
+    )
+
+    assert completed.returncode == 6, (completed.returncode, completed.stdout[-400:])
+
+
+def test_a_unit_symlink_through_a_linked_parent_is_a_reference(tmp_path):
+    """`app.service -> /opt/active/app.service` where `/opt/active -> /srv/old`: neither hop names it."""
+    old = tmp_path / "old-checkout"
+    _write(old / "app.service", "[Service]\nExecStart=/usr/bin/app\n")
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "app.service").symlink_to(active / "app.service")
+
+    hits = audit.scan_file(units / "app.service", str(old))
+
+    assert any("symlink" in hit["text"] and not hit.get("status") for hit in hits), hits
+
+
+def test_a_repo_file_symlink_through_a_linked_parent_is_a_reference(tmp_path):
+    """The same two hops inside a checkout: git grep skips links, so the link itself must be judged."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    old = tmp_path / "old-checkout"
+    _write(old / "conf.ini", "key=value\n")
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    (repo / "config.ini").symlink_to(active / "conf.ini")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(repo, str(old))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any("symlink" in hit["text"] for hit in hits), hits
+
+
+def test_a_directory_symlink_through_a_linked_parent_is_a_reference(tmp_path):
+    """A scanned tree's directory link is the same two hops; it was reported as unsearched only."""
+    old = tmp_path / "old-checkout"
+    _write(old / "data" / "x.txt", "x")
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "appdata").symlink_to(active)
+
+    hits = audit.scan_tree(home, str(old))
+
+    assert any(not hit.get("status") for hit in hits), hits
