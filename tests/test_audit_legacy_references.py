@@ -1234,3 +1234,40 @@ def test_git_grep_read_errors_cannot_masquerade_as_no_matches(tmp_path, monkeypa
     hits = audit.scan_repos(repo, NEEDLE)
 
     assert any(hit.get("status") for hit in hits), hits
+
+
+def test_relative_invocation_of_the_audit_is_exempt_as_an_ancestor(tmp_path, monkeypatch):
+    """`python3 scripts/audit_legacy_references.py --path …` must not report itself.
+
+    Measured on d93983a: invoked with a *relative* script path the audit reported its own invoking
+    shell as a live reference, because the ancestor exemption matched only the absolute script path.
+    The bare filename is enough for an ancestor, whose PID membership already proves the chain.
+    """
+    proc = tmp_path / "proc"
+    ancestor = proc / str(os.getppid())
+    ancestor.mkdir(parents=True)
+    old_tree = tmp_path / "old-checkout"
+    old_tree.mkdir()
+    (ancestor / "cmdline").write_bytes(
+        f"python3\x00scripts/{audit.SELF_NAME}\x00--path\x00{old_tree}\x00".encode()
+    )
+
+    hits = audit.scan_processes(proc, str(old_tree))
+
+    assert hits == [], hits
+
+
+def test_an_unrelated_process_naming_the_script_is_still_reported(tmp_path):
+    """The bare-name exemption is for ancestors only; `tail -f …audit….log` stays a reference."""
+    proc = tmp_path / "proc"
+    other = proc / "4242"
+    other.mkdir(parents=True)
+    old_tree = tmp_path / "old-checkout"
+    old_tree.mkdir()
+    (other / "cmdline").write_bytes(
+        f"tail\x00-f\x00{audit.SELF_NAME}.log\x00{old_tree}/data\x00".encode()
+    )
+
+    hits = audit.scan_processes(proc, str(old_tree))
+
+    assert len(hits) == 1, hits

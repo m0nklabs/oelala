@@ -89,6 +89,8 @@ DEFAULT_CRON_ROOTS = (
 #: The exact script path, not the bare basename: `tail -f …/audit_legacy_references.py.log` is a
 #: real dependency on the tree and must not be exempted just because it mentions the name.
 SELF_EXCLUDE = str(Path(__file__).resolve())
+#: The bare filename, used only to recognise our own *ancestors* (see CMDLINE_EXEMPT_PIDS).
+SELF_NAME = Path(SELF_EXCLUDE).name
 #: Only this process is exempt from inspection. Its parent is NOT: a supervisor that launches the
 #: audit from inside the tree being deleted is a live dependency, and excluding the parent before
 #: looking at its cwd hid exactly that. The parent's *command line* is still skipped — it names the
@@ -548,7 +550,14 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
         # supervisor that happens to sit in the ancestry and runs `/srv/old/supervisor.py` from a
         # different directory has an independent dependency, and skipping its command line
         # discarded exactly that.
-        if int(entry.name) in CMDLINE_EXEMPT_PIDS and SELF_EXCLUDE in cmdline:
+        # For an ANCESTOR the script's name is enough: it is our own invoker by construction, so
+        # `python3 scripts/audit_legacy_references.py --path …` (relative, the documented invocation)
+        # must be exempt just like the absolute form. Matching the bare name was wrong for arbitrary
+        # processes — `tail -f …/audit_legacy_references.py.log` is a real dependency — which is why
+        # that removal stands; here the PID set already proves the process is in our own chain.
+        if int(entry.name) in CMDLINE_EXEMPT_PIDS and (
+            SELF_EXCLUDE in cmdline or SELF_NAME in cmdline
+        ):
             continue
         if _matches(cmdline, needle):
             hits.append(
