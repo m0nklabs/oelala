@@ -1064,11 +1064,13 @@ def test_a_relative_units_dir_still_matches_a_relative_symlink(tmp_path, monkeyp
     (units / "app.service").symlink_to(Path("..") / "old-checkout" / "app.service")
 
     monkeypatch.chdir(tmp_path)
-    hits = audit.scan_tree(Path("units"), str(old))
+    hits = audit.scan_units([Path("units")], str(old))
 
     assert any("symlink" in hit["text"] for hit in hits), hits
 
 
+# grep.heading is intentionally a negative probe: Git accepts unknown config keys, but the
+# installed Git does not apply this key. Keep actual match content/line numbers in the contract.
 @pytest.mark.parametrize("setting", ["grep.column", "grep.heading", "core.quotePath"])
 def test_repo_output_settings_cannot_hide_a_reference(tmp_path, setting):
     repo = tmp_path / "repo"
@@ -1080,7 +1082,50 @@ def test_repo_output_settings_cannot_hide_a_reference(tmp_path, setting):
 
     hits = audit.scan_repos(repo, NEEDLE)
 
-    assert any(not hit.get("status") for hit in hits), hits
+    assert any(
+        not hit.get("status") and hit["line"] == 1 and NEEDLE in hit["text"]
+        for hit in hits
+    ), hits
+
+
+def test_runtime_system_unit_defaults_are_actually_scanned(tmp_path, monkeypatch, capsys):
+    runtime = tmp_path / "runtime-system"
+    _write(runtime / "app.service.d" / "override.conf", f"WorkingDirectory={NEEDLE}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    real_scan_units = audit.scan_units
+
+    def isolated_scan(dirs, needle):
+        # Exercise main's real defaults without reading or writing host unit directories.
+        redirected = [runtime if str(path) == "/run/systemd/system" else empty for path in dirs]
+        return real_scan_units(redirected, needle)
+
+    monkeypatch.setattr(audit, "scan_units", isolated_scan)
+    code = audit.main([
+        "--path", NEEDLE, "--cron-dir", str(empty), "--proc-root", str(empty),
+        "--home", str(empty), "--repos-root", str(empty), "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any("override.conf" in hit["file"] for hit in report["units"]), report
+
+
+@pytest.mark.parametrize("suffix", [".d", ".wants", ".requires"])
+def test_linked_unit_directories_reference_their_target(tmp_path, suffix):
+    old = tmp_path / "old-checkout"
+    target = old / "config"
+    target.mkdir(parents=True)
+    filename = "override.conf" if suffix == ".d" else "app.service"
+    _write(target / filename, "[Unit]\nDescription=No literal checkout path\n")
+    units = tmp_path / "units"
+    units.mkdir()
+    link = units / f"app.service{suffix}"
+    link.symlink_to(target, target_is_directory=True)
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(hit["file"] == str(link) and "symlink" in hit["text"] for hit in hits), hits
 
 
 @pytest.mark.parametrize("tracked", [False, True])

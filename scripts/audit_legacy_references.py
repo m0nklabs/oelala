@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -65,6 +65,7 @@ SKIP_DIR_NAMES = {
 #: /etc/cron.monthly hold jobs a weekly or monthly run would otherwise never see.
 DEFAULT_UNIT_DIRS = (
     "/etc/systemd/system",
+    "/run/systemd/system",
     "/usr/lib/systemd/system",
     "~/.config/systemd/user",
     # Admin-installed *user* units. Not covered by /etc/systemd/system, and not by the home scan
@@ -448,6 +449,10 @@ def scan_units(dirs, needle: str) -> list[dict]:
         # Every unit type, not just services: a `.path` unit watching a directory under the
         # deleted tree, or a `.mount` unit naming it, is a live reference.
         for entry in entries:
+            # Directory links themselves can depend on the old tree even when their files do not
+            # spell its path. Inspect before is_dir(), which also filters out dangling links.
+            if entry.suffix in {".d", ".wants", ".requires"} and entry.is_symlink():
+                hits.extend(scan_file(entry, needle))
             if entry.is_dir() and entry.suffix in {".d", ".wants", ".requires"}:
                 try:
                     # Path.glob swallows an unlistable directory, so the except below would never
