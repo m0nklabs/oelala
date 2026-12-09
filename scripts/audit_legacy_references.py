@@ -211,9 +211,15 @@ def _matches(text: str, needle: str) -> bool:
     # Both boundaries. The trailing one stops `/srv/old` matching `/srv/old-loop`; the leading one
     # stops it matching `/backup/srv/old`, a different absolute path that otherwise reads as a
     # reference in all five scanning categories.
+    escaped = re.escape(needle)
+    if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + r"(?![A-Za-z0-9_.\-])", text):
+        return True
+    # systemd marks an ignored failure by prefixing the *value* with `-`:
+    # `ExecStart=-/srv/old/bin/app`, `EnvironmentFile=-/srv/old/.env`. Treating that dash as a
+    # path-continuation character hid a real dependency, so a dash that itself starts a token is
+    # allowed. `a-/srv/old` stays rejected: there the dash continues a path segment.
     return (
-        re.search(r"(?<![A-Za-z0-9_.\-])" + re.escape(needle) + r"(?![A-Za-z0-9_.\-])", text)
-        is not None
+        re.search(r"(?<![A-Za-z0-9_.\-])-" + escaped + r"(?![A-Za-z0-9_.\-])", text) is not None
     )
 
 
@@ -237,8 +243,10 @@ def scan_file(path: Path, needle: str) -> list[dict]:
             # link's own directory before matching, and keep the raw form as a second chance.
             # normpath, not just a join: `units/../srv/old` still contains ".." and the needle
             # `/…/srv/old` does not appear literally in it until the path is normalised.
-            resolved = os.path.normpath(
-                target if Path(target).is_absolute() else str(path.parent / target)
+            resolved = os.path.abspath(
+                os.path.normpath(
+                    target if Path(target).is_absolute() else str(path.parent / target)
+                )
             )
             if _matches(resolved, needle) or _matches(target, needle):
                 hits.append({"file": str(path), "line": 0, "text": f"symlink -> {target}"})
@@ -341,8 +349,10 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
             if candidate.is_symlink():
                 linked_dirs.append(str(candidate))
                 raw = os.readlink(candidate)
-                resolved = os.path.normpath(
-                    raw if Path(raw).is_absolute() else str(candidate.parent / raw)
+                resolved = os.path.abspath(
+                    os.path.normpath(
+                        raw if Path(raw).is_absolute() else str(candidate.parent / raw)
+                    )
                 )
                 if _matches(resolved, needle) or _matches(raw, needle):
                     hits.append(
@@ -673,6 +683,43 @@ def scan_repos(
                 }
             )
             continue
+        # `git grep` skips symbolic-link entries, so a tracked symlink pointing into the tree was
+        # neither matched nor recorded: its *target* is the dependency, not its content.
+        try:
+            links = subprocess.run(
+                ["git", "-C", str(candidate), "ls-files", "-s", "-z"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError):
+            links = None
+        if links is not None and links.returncode == 0:
+            for entry in links.stdout.split("\0"):
+                if not entry.startswith("120000 "):
+                    continue
+                _, _, path = entry.partition("\t")
+                if not path:
+                    continue
+                link = candidate / path
+                try:
+                    target = os.readlink(link)
+                except OSError:
+                    continue
+                resolved = os.path.abspath(
+                    os.path.normpath(
+                        target if os.path.isabs(target) else str(link.parent / target)
+                    )
+                )
+                if _matches(resolved, needle) or _matches(target, needle):
+                    hits.append(
+                        {
+                            "file": f"{candidate}/{path}",
+                            "line": 0,
+                            "text": f"symlink -> {target}",
+                        }
+                    )
+
         if completed.returncode == 1:
             continue  # searched, no match — genuinely clean
         # returncode 1 is "searched, no match". Anything else — including a negative code from a

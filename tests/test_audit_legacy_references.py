@@ -1019,3 +1019,49 @@ def test_a_crontab_line_that_references_the_tree_is_reported(tmp_path):
     )
     assert result.returncode == 1, (result.returncode, result.stdout[-400:])
     assert "crontab" in result.stdout
+
+
+def test_a_systemd_ignored_failure_prefix_is_still_a_reference(tmp_path):
+    """`ExecStart=-/srv/old/bin/app` marks "ignore failure" — the dash is not a path character."""
+    unit = _write(tmp_path / "a.service", f"ExecStart=-{NEEDLE}/bin/app\n")
+    env_file = _write(tmp_path / "b.service", f"EnvironmentFile=-{NEEDLE}/.env\n")
+
+    assert audit.scan_file(unit, NEEDLE), "the prefixed ExecStart must match"
+    assert audit.scan_file(env_file, NEEDLE), "the prefixed EnvironmentFile must match"
+
+
+def test_a_dash_inside_a_path_segment_still_blocks_the_match():
+    """Only a dash that starts a token is allowed; `a-/srv/old` is a different path."""
+    assert audit._matches(f"ExecStart=-{NEEDLE}/app", NEEDLE)
+    assert not audit._matches("x-/srv/old", NEEDLE)
+
+
+def test_a_tracked_file_symlink_into_the_tree_is_found(tmp_path):
+    """`git grep` skips symlink entries, so the target has to be inspected explicitly."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    (old / "deploy.sh").write_text("#!/bin/sh\n")
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "scripts" / "deploy.sh").symlink_to(old / "deploy.sh")
+    subprocess.run(["git", "-C", str(repo), "add", "scripts/deploy.sh"], check=True)
+
+    hits = audit.scan_repos(tmp_path, str(old))
+
+    assert any("symlink" in hit["text"] for hit in hits), hits
+
+
+def test_a_relative_units_dir_still_matches_a_relative_symlink(tmp_path, monkeypatch):
+    """A relative root used to produce a relative target that can never match an absolute needle."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    (old / "app.service").write_text("[Unit]\n")
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "app.service").symlink_to(Path("..") / "old-checkout" / "app.service")
+
+    monkeypatch.chdir(tmp_path)
+    hits = audit.scan_tree(Path("units"), str(old))
+
+    assert any("symlink" in hit["text"] for hit in hits), hits
