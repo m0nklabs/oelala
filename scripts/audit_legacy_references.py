@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -63,17 +63,55 @@ SKIP_DIR_NAMES = {
 #: walked the cron directories missed it.
 #: A vendor unit enabled only through a `.wants` symlink lives here, and /etc/cron.weekly and
 #: /etc/cron.monthly hold jobs a weekly or monthly run would otherwise never see.
+# Standard system/user search paths from systemd.unit(5), including control, attached and
+# generated units. Missing optional default directories are normal, unlike explicit CLI roots.
 DEFAULT_UNIT_DIRS = (
+    "/etc/systemd/system.control",
+    "/run/systemd/system.control",
+    "/run/systemd/transient",
+    "/run/systemd/generator.early",
     "/etc/systemd/system",
+    "/etc/systemd/system.attached",
     "/run/systemd/system",
+    "/run/systemd/system.attached",
+    "/run/systemd/generator",
+    "/usr/local/lib/systemd/system",
     "/usr/lib/systemd/system",
+    "/run/systemd/generator.late",
+    "~/.config/systemd/user.control",
     "~/.config/systemd/user",
-    # Admin-installed *user* units. Not covered by /etc/systemd/system, and not by the home scan
-    # unless the home in question is this user's: an inactive service here starts later and pulls
-    # the old tree back, so leaving it out produced a clean exit 0 on an unscanned category.
     "/etc/systemd/user",
     "/run/systemd/user",
+    "~/.local/share/systemd/user",
+    "/usr/local/share/systemd/user",
+    "/usr/share/systemd/user",
+    "/usr/local/lib/systemd/user",
+    "/usr/lib/systemd/user",
 )
+
+
+def default_unit_dirs() -> list[str]:
+    """Standard paths plus environment-selected systemd/XDG locations, evaluated per run.
+
+    This is a conservative union: an audit must not miss inactive units simply because another
+    manager uses the standard path while this shell overrides it. --units-dir still replaces all.
+    """
+    directories = list(DEFAULT_UNIT_DIRS)
+    for variable, fallback, suffixes in (
+        ("XDG_CONFIG_HOME", "~/.config", ("systemd/user", "systemd/user.control")),
+        ("XDG_CONFIG_DIRS", "/etc/xdg", ("systemd/user",)),
+        ("XDG_DATA_HOME", "~/.local/share", ("systemd/user",)),
+        ("XDG_DATA_DIRS", "/usr/local/share:/usr/share", ("systemd/user",)),
+        ("XDG_RUNTIME_DIR", "", ("systemd/user", "systemd/user.control", "systemd/transient",
+                                 "systemd/generator.early", "systemd/generator", "systemd/generator.late")),
+        ("SYSTEMD_UNIT_PATH", "", ("",)),
+    ):
+        for root in (os.environ.get(variable) or fallback).split(os.pathsep):
+            if root:
+                directories.extend(str(Path(root).expanduser() / suffix) for suffix in suffixes)
+    return list(dict.fromkeys(directories))
+
+
 DEFAULT_CRON_ROOTS = (
     "/etc/crontab",
     "/etc/cron.d",
@@ -335,6 +373,11 @@ def scan_file(path: Path, needle: str) -> list[dict]:
 def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict]:
     """Scan every text file under ``root``, skipping VCS/vendor directories."""
     hits: list[dict] = []
+    # Inspect the external name before resolve/exclude erase a root link into the audited tree.
+    # The excluded tree's own path is not an external dependency, even if it is itself a link.
+    lexical_root = Path(os.path.abspath(root))
+    if root.is_symlink() and (exclude is None or lexical_root != exclude):
+        hits.extend(scan_file(root, needle))
     if not root.is_dir():
         return hits
     root = root.resolve()
@@ -903,7 +946,7 @@ def main(argv=None) -> int:
     args.home_explicit = args.home is not None
     args.repos_explicit = args.repos_root is not None
     if args.units_dir is None:
-        args.units_dir = list(DEFAULT_UNIT_DIRS)
+        args.units_dir = default_unit_dirs()
     if args.cron_dir is None:
         # /etc/crontab is the *system* crontab file, not a directory, and it is where
         # distro- and admin-level jobs usually live.

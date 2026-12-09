@@ -709,7 +709,7 @@ def test_path_and_mount_units_are_scanned(tmp_path):
     assert {"watch.path", "data.mount"} <= found, found
 
 
-def test_a_pruned_directory_is_an_incomplete_audit_not_a_reference(tmp_path):
+def test_a_pruned_directory_is_an_incomplete_audit_not_a_reference(tmp_path, capsys):
     """A skipped directory means "not scanned", so the gate must say exit 6 — never "references found".
 
     Measured on 2026-12-08 while answering a review finding that claimed the opposite: a home
@@ -724,30 +724,18 @@ def test_a_pruned_directory_is_an_incomplete_audit_not_a_reference(tmp_path):
     _write(home / ".cache" / "junk" / "x.txt", "nothing to see")
     (Path(needle)).mkdir()
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPTS_DIR / "audit_legacy_references.py"),
-            "--path",
-            needle,
-            "--home",
-            str(home),
-            "--units-dir",
-            str(tmp_path / "no-units"),
-            "--cron-dir",
-            str(tmp_path / "no-cron"),
-            "--proc-root",
-            str(tmp_path / "no-proc"),
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    payload = json.loads(result.stdout)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code = audit.main([
+        "--path", needle, "--home", str(home), "--units-dir", str(empty),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    payload = json.loads(capsys.readouterr().out)
     assert payload["total"] == 0, payload
-    assert payload["notes"], "the pruned directory must be reported as a note"
-    assert result.returncode == 6, result.returncode
+    assert len(payload["notes"]) == 1, payload
+    assert "pruned directories" in payload["notes"][0]["file"], payload
+    assert code == 6, payload
 
 
 def _run_with_crontab(tmp_path, crontab_script: str) -> subprocess.CompletedProcess:
@@ -1126,6 +1114,91 @@ def test_linked_unit_directories_reference_their_target(tmp_path, suffix):
     hits = audit.scan_units([units], str(old))
 
     assert any(hit["file"] == str(link) and "symlink" in hit["text"] for hit in hits), hits
+
+
+@pytest.mark.parametrize("category", ["dotfiles", "cron"])
+def test_linked_scan_roots_cannot_resolve_away_dependencies(tmp_path, monkeypatch, capsys, category):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    _write(old / "empty.conf", "no checkout path here\n")
+    link = tmp_path / "external-link"
+    link.symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    # Keep the category under test isolated, including the process table and repo discovery.
+    arguments = ["--path", str(old), "--units-dir", str(empty), "--proc-root", str(empty),
+                 "--repos-root", str(empty), "--no-crontab", "--json"]
+    arguments.extend(["--home", str(link if category == "dotfiles" else empty)])
+    arguments.extend(["--cron-dir", str(link if category == "cron" else empty)])
+
+    code = audit.main(arguments)
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(hit["file"] == str(link) and "symlink" in hit["text"]
+               for hit in report[category]), report
+
+
+@pytest.mark.parametrize("directory", [
+    "/usr/lib/systemd/user", "/usr/local/lib/systemd/user", "/usr/local/lib/systemd/system",
+    "/usr/share/systemd/user", "/usr/local/share/systemd/user",
+    "/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient",
+    "/run/systemd/generator.early", "/run/systemd/generator", "/run/systemd/generator.late",
+    "/etc/systemd/system.attached", "/run/systemd/system.attached",
+])
+def test_documented_systemd_default_locations_are_scanned(tmp_path, monkeypatch, capsys, directory):
+    target = tmp_path / "units"
+    _write(target / "app.service", f"WorkingDirectory={NEEDLE}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    real_scan_units = audit.scan_units
+
+    def isolated_scan(dirs, needle):
+        return real_scan_units([target if str(path) == directory else empty for path in dirs], needle)
+
+    monkeypatch.setattr(audit, "scan_units", isolated_scan)
+    code = audit.main(["--path", NEEDLE, "--cron-dir", str(empty), "--proc-root", str(empty),
+                       "--home", str(empty), "--repos-root", str(empty), "--no-crontab", "--json"])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert report["units"], report
+
+
+@pytest.mark.parametrize("source", ["config-home", "config-dirs", "data-home", "data-dirs",
+                                    "runtime-user", "runtime-control", "runtime-transient",
+                                    "runtime-early", "runtime-generator", "runtime-late", "unit-path"])
+def test_environment_systemd_locations_are_scanned(tmp_path, monkeypatch, capsys, source):
+    root = tmp_path / "custom"
+    suffix = {
+        "config-home": "systemd/user", "config-dirs": "systemd/user",
+        "data-home": "systemd/user", "data-dirs": "systemd/user",
+        "runtime-user": "systemd/user", "runtime-control": "systemd/user.control",
+        "runtime-transient": "systemd/transient", "runtime-early": "systemd/generator.early",
+        "runtime-generator": "systemd/generator", "runtime-late": "systemd/generator.late",
+        "unit-path": "",
+    }[source]
+    variable = {
+        "config-home": "XDG_CONFIG_HOME", "config-dirs": "XDG_CONFIG_DIRS",
+        "data-home": "XDG_DATA_HOME", "data-dirs": "XDG_DATA_DIRS", "unit-path": "SYSTEMD_UNIT_PATH",
+    }.get(source, "XDG_RUNTIME_DIR")
+    monkeypatch.setenv(variable, str(root))
+    _write(root / suffix / "app.service", f"WorkingDirectory={NEEDLE}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    real_scan_units = audit.scan_units
+
+    def isolated_scan(dirs, needle):
+        return real_scan_units([path if Path(path).is_relative_to(root) else empty
+                                for path in dirs], needle)
+
+    monkeypatch.setattr(audit, "scan_units", isolated_scan)
+    code = audit.main(["--path", NEEDLE, "--cron-dir", str(empty), "--proc-root", str(empty),
+                       "--home", str(empty), "--repos-root", str(empty), "--no-crontab", "--json"])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert report["units"], report
 
 
 @pytest.mark.parametrize("tracked", [False, True])
