@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
@@ -1065,3 +1067,170 @@ def test_a_relative_units_dir_still_matches_a_relative_symlink(tmp_path, monkeyp
     hits = audit.scan_tree(Path("units"), str(old))
 
     assert any("symlink" in hit["text"] for hit in hits), hits
+
+
+@pytest.mark.parametrize("setting", ["grep.column", "grep.heading", "core.quotePath"])
+def test_repo_output_settings_cannot_hide_a_reference(tmp_path, setting):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", setting, "true"], check=True)
+    _write(repo / "notes.md", f"WorkingDirectory={NEEDLE}/app\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(repo, NEEDLE)
+
+    assert any(not hit.get("status") for hit in hits), hits
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_repo_file_symlinks_outside_the_tree_are_not_silently_skipped(tmp_path, tracked):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    target = _write(tmp_path / "external.conf", f"WorkingDirectory={NEEDLE}\n")
+    (repo / "config.conf").symlink_to(target)
+    if tracked:
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(repo, NEEDLE)
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any(NEEDLE in hit["text"] for hit in hits), hits
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout", "readlink"])
+def test_repo_symlink_inspection_failures_are_incomplete(tmp_path, monkeypatch, failure):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    link = repo / "config.conf"
+    link.symlink_to(NEEDLE + "/missing.conf")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    real_run = subprocess.run
+    real_readlink = os.readlink
+
+    def run(cmd, *args, **kwargs):
+        if "ls-files" in cmd:
+            if failure == "exit":
+                return subprocess.CompletedProcess(cmd, 128, "", "index unreadable")
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(cmd, 120)
+        return real_run(cmd, *args, **kwargs)
+
+    def readlink(path, *args, **kwargs):
+        if Path(path) == link and failure == "readlink":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(audit.subprocess, "run", run)
+    monkeypatch.setattr(audit.os, "readlink", readlink)
+
+    hits = audit.scan_repos(repo, NEEDLE)
+
+    assert any(hit.get("status") for hit in hits), hits
+
+
+@pytest.mark.parametrize("dropin", [False, True])
+def test_dangling_unit_symlinks_still_reference_the_tree(tmp_path, dropin):
+    units = tmp_path / "units"
+    relative = "app.service.d/override.conf" if dropin else "app.service"
+    link = units / relative
+    link.parent.mkdir(parents=True)
+    link.symlink_to(NEEDLE + "/missing.conf")
+
+    hits = audit.scan_units([units], NEEDLE)
+
+    assert any(not hit.get("status") for hit in hits), hits
+
+
+def test_pruned_repository_search_directories_make_the_audit_incomplete(tmp_path):
+    repo = tmp_path / "_work" / "consumer"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / "config.conf", f"WorkingDirectory={NEEDLE}\n")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    assert any(hit.get("status") for hit in hits), hits
+
+
+@pytest.mark.parametrize("option", ["--home", "--repos-root"])
+def test_empty_explicit_optional_roots_are_not_clean(tmp_path, option):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    arguments = ["--path", NEEDLE, "--no-crontab", "--json"]
+    for flag in ("--units-dir", "--cron-dir", "--proc-root", "--home", "--repos-root"):
+        arguments.extend([flag, "" if flag == option else str(empty)])
+
+    result = _run_cli(*arguments)
+
+    assert result.returncode == 6, result.stdout + result.stderr
+
+
+def test_a_symlink_read_failure_is_not_a_clean_file(tmp_path, monkeypatch):
+    old = tmp_path / "old-checkout"
+    target = _write(old / "empty.conf", "no literal reference\n")
+    link = tmp_path / "link.conf"
+    link.symlink_to(target)
+    real_readlink = os.readlink
+
+    def denied(path, *args, **kwargs):
+        if Path(path) == link:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(audit.os, "readlink", denied)
+
+    hits = audit.scan_file(link, str(old))
+
+    assert any(hit.get("status") for hit in hits), hits
+
+
+@pytest.mark.parametrize("relation", ["wants", "requires"])
+def test_unit_dependency_directory_links_are_scanned(tmp_path, relation):
+    units = tmp_path / "units"
+    link = units / f"multi-user.target.{relation}" / "app.service"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(NEEDLE + "/missing.service")
+
+    hits = audit.scan_units([units], NEEDLE)
+
+    assert any(not hit.get("status") for hit in hits), hits
+
+
+def test_repository_discovery_rechecks_cannot_swallow_listing_errors(tmp_path, monkeypatch):
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    real_listdir = os.listdir
+
+    def denied(path):
+        if Path(path) == repo:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_listdir(path)
+
+    monkeypatch.setattr(audit.os, "listdir", denied)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    assert any(hit.get("status") for hit in hits), hits
+
+
+def test_git_grep_read_errors_cannot_masquerade_as_no_matches(tmp_path, monkeypatch):
+    repo = tmp_path / "consumer"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    real_run = subprocess.run
+
+    def unreadable(cmd, *args, **kwargs):
+        if "grep" in cmd:
+            # Git reports unreadable worktree files on stderr but can still exit 1 (no matches).
+            return subprocess.CompletedProcess(cmd, 1, "", "error: config.conf: Permission denied\n")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(audit.subprocess, "run", unreadable)
+
+    hits = audit.scan_repos(repo, NEEDLE)
+
+    assert any(hit.get("status") for hit in hits), hits

@@ -31,6 +31,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+VERSION = "1.0.1"
+
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
 SKIP_DIR_NAMES = {
@@ -235,7 +237,15 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     if path.is_symlink():
         try:
             target = os.readlink(path)
-        except OSError:
+        except OSError as exc:
+            hits.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": f"symlink target could not be read ({exc.__class__.__name__}); NOT audited",
+                }
+            )
             target = ""
         if target:
             # A relative target (`../../../srv/old/deploy/foo.service`) starts with dots, so the
@@ -436,14 +446,19 @@ def scan_units(dirs, needle: str) -> list[dict]:
         # Every unit type, not just services: a `.path` unit watching a directory under the
         # deleted tree, or a `.mount` unit naming it, is a live reference.
         for entry in entries:
-            if entry.is_dir() and entry.suffix == ".d":
+            if entry.is_dir() and entry.suffix in {".d", ".wants", ".requires"}:
                 try:
                     # Path.glob swallows an unlistable directory, so the except below would never
                     # fire; iterdir propagates the error instead.
                     dropins = sorted(
                         d
                         for d in entry.iterdir()
-                        if d.is_file() and d.suffix == ".conf"
+                        if (
+                            d.suffix == ".conf"
+                            if entry.suffix == ".d"
+                            else d.suffix in UNIT_SUFFIXES
+                        )
+                        and (d.is_symlink() or d.is_file())
                     )
                 except OSError:
                     dropins = []
@@ -457,7 +472,7 @@ def scan_units(dirs, needle: str) -> list[dict]:
                     )
                 for conf in dropins:
                     hits.extend(scan_file(conf, needle))
-            elif entry.is_file() and entry.suffix in UNIT_SUFFIXES:
+            elif entry.suffix in UNIT_SUFFIXES and (entry.is_symlink() or entry.is_file()):
                 hits.extend(scan_file(entry, needle))
     return hits
 
@@ -581,6 +596,7 @@ def find_repos(
             unreadable.append(str(getattr(error, "filename", "?")))
 
     linked: list[str] = []
+    pruned: list[str] = []
     for dirpath, dirnames, _ in os.walk(root, onerror=on_error):
         # A directory symlink is not descended by os.walk, so a checkout reachable only through it
         # was neither searched nor recorded — the same blind spot scan_tree had. Exclusion comes
@@ -592,8 +608,16 @@ def find_repos(
         for name in dirnames:
             if (current / name).is_symlink():
                 linked.append(str(current / name))
+        # .git is repository metadata, not another checkout. Other pruned names can hide real
+        # consumers: retain the performance bound, but never certify their omission as clean.
+        pruned.extend(str(current / d) for d in dirnames if d in REPO_SEARCH_SKIP - {".git"})
         dirnames[:] = [d for d in dirnames if d not in REPO_SEARCH_SKIP]
-        if ".git" in os.listdir(current) if _can_list(current) else False:
+        try:
+            entries = os.listdir(current)
+        except OSError as exc:
+            on_error(exc)
+            continue
+        if ".git" in entries:
             found.append(current)
             # Keep descending: an independent clone can live *inside* another checkout
             # (tools/dep), and the parent's `git grep` cannot see it because those files are
@@ -602,21 +626,17 @@ def find_repos(
         unreadable.append(
             f"<{len(linked)} symlinked directories not searched>: " + ", ".join(linked[:5])
         )
+    if pruned and unreadable is not None:
+        unreadable.append(
+            f"<{len(pruned)} pruned directories not searched>: " + ", ".join(pruned[:5])
+        )
     return found
-
-
-def _can_list(path: Path) -> bool:
-    try:
-        os.listdir(path)
-        return True
-    except OSError:
-        return False
 
 
 def scan_repos(
     repos_root: Path, needle: str, exclude: Path | None = None
 ) -> list[dict]:
-    """Scan every git checkout under ``repos_root`` (tracked files only, via ``git grep``).
+    """Scan tracked, untracked and ignored files in every checkout under ``repos_root``.
 
     Failures are recorded as findings rather than skipped: ``git grep`` exits 1 on
     "no match" and >1 on error, and a repo that could not be audited must not read as clean
@@ -683,45 +703,62 @@ def scan_repos(
                 }
             )
             continue
-        # `git grep` skips symbolic-link entries, so a tracked symlink pointing into the tree was
-        # neither matched nor recorded: its *target* is the dependency, not its content.
+        # git grep never reads symlinks, tracked OR untracked. Inventory both (including ignored
+        # files), then scan each link's target and content. A failed inventory is not a clean repo.
         try:
             links = subprocess.run(
-                ["git", "-C", str(candidate), "ls-files", "-s", "-z"],
+                ["git", "-C", str(candidate), "ls-files", "--cached", "--others", "-z", *pathspec],
                 capture_output=True,
                 text=True,
                 timeout=120,
             )
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
             links = None
-        if links is not None and links.returncode == 0:
-            for entry in links.stdout.split("\0"):
-                if not entry.startswith("120000 "):
-                    continue
-                _, _, path = entry.partition("\t")
-                if not path:
-                    continue
+            detail = exc.__class__.__name__
+        else:
+            detail = f"exit {links.returncode}"
+        if links is None or links.returncode != 0:
+            hits.append(
+                {
+                    "file": f"{candidate}/<unaudited symlinks>",
+                    "line": 0,
+                    "status": True,
+                    "text": f"git ls-files failed ({detail}); symlinks NOT audited",
+                }
+            )
+        else:
+            for path in set(links.stdout.split("\0")) - {""}:
                 link = candidate / path
                 try:
-                    target = os.readlink(link)
-                except OSError:
-                    continue
-                resolved = os.path.abspath(
-                    os.path.normpath(
-                        target if os.path.isabs(target) else str(link.parent / target)
-                    )
-                )
-                if _matches(resolved, needle) or _matches(target, needle):
+                    mode = link.lstat().st_mode
+                except FileNotFoundError:
+                    continue  # a tracked file can legitimately be deleted in the worktree
+                except OSError as exc:
                     hits.append(
                         {
-                            "file": f"{candidate}/{path}",
+                            "file": str(link),
                             "line": 0,
-                            "text": f"symlink -> {target}",
+                            "status": True,
+                            "text": f"file type could not be read ({exc.__class__.__name__}); NOT audited",
                         }
                     )
+                    continue
+                if stat.S_ISLNK(mode):
+                    hits.extend(scan_file(link, needle))
 
+        # Git can emit read/stat errors yet exit 1 (no matches) or 0 (another file matched).
+        # Exit status alone therefore cannot establish a complete scan. Keep actual hits too.
+        if completed.stderr.strip():
+            hits.append(
+                {
+                    "file": f"{candidate}/<unaudited content>",
+                    "line": 0,
+                    "status": True,
+                    "text": "git grep reported diagnostics; repository NOT fully audited",
+                }
+            )
         if completed.returncode == 1:
-            continue  # searched, no match — genuinely clean
+            continue  # no matches; any diagnostics above still prevent a clean audit
         # returncode 1 is "searched, no match". Anything else — including a negative code from a
         # signal such as the OOM killer — means the repository was not audited.
         if completed.returncode not in (0, 1):
@@ -806,6 +843,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     parser.add_argument(
         "--path", required=True, help="the absolute path that must disappear"
     )
