@@ -1759,3 +1759,120 @@ def test_a_resolution_failure_is_not_a_clean_file(tmp_path, monkeypatch):
 
     assert hits and hits[0].get("status"), hits
     assert "NOT audited" in hits[0]["text"]
+
+
+# ---------------------------------------------------------------------------
+# A root the caller named inside the tree. Everything it holds disappears
+# along with the path, so a clean result there is not evidence about anything.
+# ---------------------------------------------------------------------------
+
+ROOT_OPTIONS = {
+    "units": "--units-dir",
+    "cron": "--cron-dir",
+    "dotfiles": "--home",
+    "repos": "--repos-root",
+    "processes": "--proc-root",
+}
+
+
+def _roots_with(flagged: Path, empty: Path, category: str) -> list[str]:
+    """All five roots, with the one under test pointed at ``flagged``."""
+    arguments: list[str] = []
+    for key, option in ROOT_OPTIONS.items():
+        arguments.extend([option, str(flagged if key == category else empty)])
+    return arguments
+
+
+@pytest.mark.parametrize("category", sorted(ROOT_OPTIONS))
+def test_an_explicit_root_inside_the_tree_is_not_clean(tmp_path, category):
+    """`--home /srv/old/home` scans what is deleted next, then said "safe to remove"."""
+    old = tmp_path / "old-checkout"
+    inside = old / "inside"
+    inside.mkdir(parents=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path", str(old), "--no-crontab", *_roots_with(inside, empty, category), "--json"
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    notes = [note for note in report["notes"] if note["file"] == str(inside)]
+    assert notes, report
+    assert "lies inside the path that is about to be deleted" in notes[0]["text"], notes
+    assert "not a clean audit" in notes[0]["text"], notes
+
+
+@pytest.mark.parametrize("category", sorted(ROOT_OPTIONS))
+def test_an_explicit_root_that_is_the_tree_itself_is_not_clean(tmp_path, category):
+    """The root and the audited path are the same directory: nothing outside was examined."""
+    old = tmp_path / "old-checkout"
+    (old / "inside").mkdir(parents=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path", str(old), "--no-crontab", *_roots_with(old, empty, category), "--json"
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    notes = [note for note in report["notes"] if note["file"] == str(old)]
+    assert notes, report
+    assert "IS the path that is about to be deleted" in notes[0]["text"], notes
+    assert "not a clean audit" in notes[0]["text"], notes
+
+
+def test_a_default_root_inside_the_tree_does_not_force_incompleteness(tmp_path, monkeypatch, capsys):
+    """Only roots the caller named count: a host default is not a declaration of scope."""
+    old = tmp_path / "old-checkout"
+    (old / "units").mkdir(parents=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(audit, "default_unit_dirs", lambda: [str(old / "units")])
+
+    code = audit.main(
+        [
+            "--path",
+            str(old),
+            "--cron-dir",
+            str(empty),
+            "--proc-root",
+            str(empty),
+            "--repos-root",
+            str(empty),
+            "--home",
+            str(empty),
+            "--no-crontab",
+            "--json",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 0, report
+    assert not [note for note in report["notes"] if note["file"] == str(old / "units")], report
+
+
+def test_a_root_inside_the_tree_is_found_through_a_linked_needle(tmp_path):
+    """`--path` keeps the spelling it was given, so the tree can also be named by a link."""
+    old = tmp_path / "old-checkout"
+    _write(old / "home" / ".bashrc", "export PATH=$PATH\n")
+    alias = tmp_path / "active"
+    alias.symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(alias),
+        "--no-crontab",
+        *_roots_with(old / "home", empty, "dotfiles"),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    notes = [note for note in report["notes"] if note["file"] == str(old / "home")]
+    assert notes, report
+    assert "lies inside the path that is about to be deleted" in notes[0]["text"], notes

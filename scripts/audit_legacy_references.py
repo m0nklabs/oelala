@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1170,6 +1170,67 @@ def main(argv=None) -> int:
             ),
         }
         report[key] = (report[key] or []) + [note]
+
+    # A root the caller named that lies inside the tree is the same non-answer as a missing one.
+    # Everything it holds is deleted along with the path, so a clean result there is not evidence
+    # about what still depends on the path — and it used to end in exit 0 "safe to remove", which
+    # is the one verdict this gate must never reach from a scan that could not prove anything.
+    # Explicit roots only, exactly like the existence check: the host defaults are not the caller's
+    # declaration of scope, and a default that happens to sit inside the tree must not make a
+    # scoped run incomplete.
+    trees = [Path(report["needle"])]
+    try:
+        resolved_tree = Path(report["needle"]).resolve()
+    except (OSError, RuntimeError):
+        resolved_tree = trees[0]
+    if resolved_tree not in trees:
+        trees.append(resolved_tree)
+
+    def _inside_tree(entry) -> tuple[Path, Path, bool] | None:
+        """``(root, tree, is_the_tree)`` when ``entry`` sits at or below the audited path."""
+        path = Path(entry).expanduser()
+        if not path.exists():
+            return None  # the missing-root note above already covers it
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            return None  # it cannot be placed; that is not evidence it is outside the tree
+        for tree in trees:
+            if resolved == tree:
+                return path, tree, True
+            if tree in resolved.parents:
+                return path, tree, False
+        return None
+
+    for key, value, explicit in (
+        ("units", args.units_dir, args.units_explicit),
+        ("cron", args.cron_dir, args.cron_explicit),
+        ("dotfiles", args.home, args.home_explicit),
+        ("repos", args.repos_root, args.repos_explicit),
+        ("processes", args.proc_root, True),
+    ):
+        if not explicit or not value:
+            continue
+        for entry in value if isinstance(value, list) else [value]:
+            relation = _inside_tree(entry)
+            if relation is None:
+                continue
+            path, tree, is_the_tree = relation
+            if is_the_tree:
+                detail = (
+                    f"this root IS the path that is about to be deleted ({path}): nothing outside "
+                    "it was scanned, so no dependency outside that path could have been found — "
+                    "this is not a clean audit"
+                )
+            else:
+                detail = (
+                    "this root lies inside the path that is about to be deleted "
+                    f"({path} → {tree}): it disappears with that path, so a clean result there "
+                    "proves nothing about what still depends on it — this is not a clean audit"
+                )
+            report[key] = (report[key] or []) + [
+                {"file": str(path), "status": True, "line": 0, "text": detail}
+            ]
 
     categories = {
         k: v
