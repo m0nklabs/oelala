@@ -18,6 +18,11 @@ jobs:
 
       - name: Check for changelog fragment
         id: changelog
+        # A dependency bump has no user-facing change to describe: dependabot's own PR body carries
+        # the release notes, so demanding a fragment there produces a permanent red check on every
+        # bump (five were red when this was added). A hand-written dependency change still needs one:
+        # the exemption keys on the actor, not on the files touched.
+        if: ${{ github.actor != 'dependabot[bot]' }}
         run: |
           # Get PR number
           PR_NUMBER="${{ github.event.pull_request.number }}"
