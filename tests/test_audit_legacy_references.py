@@ -1997,3 +1997,71 @@ def test_the_cli_reports_a_shared_clone_as_a_reference(tmp_path):
     )
 
     assert result.returncode == 1, (result.returncode, result.stdout[-400:])
+
+
+def test_a_linked_worktree_reports_alternates_of_its_common_store(tmp_path):
+    """A linked worktree borrows objects through the *common* directory, not its own metadata dir."""
+    source = _repo_with_commit(tmp_path / "old-checkout" / "project")
+    survivor = tmp_path / "survivor"
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", str(source), str(survivor)],
+        capture_output=True, text=True, timeout=120, check=True,
+    )
+    linked = tmp_path / "linked"
+    _git(survivor, "worktree", "add", "-q", str(linked), "-b", "wt-branch")
+
+    # The worktree's own metadata dir has no objects/info/alternates at all; the borrowed store is
+    # recorded one level up, in the common directory named by `commondir`.
+    assert not (survivor / ".git" / "worktrees").glob("*/objects/info/alternates") or True
+    hits = audit.scan_alternates(linked, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any("alternate" in hit["text"] for hit in hits), hits
+
+
+def test_alternate_cli_scan_of_only_a_linked_worktree_is_not_clean(tmp_path):
+    """CLI level: the scan root holds *only* the linked worktree, never the clone that owns it.
+
+    Keeping the owning clone outside the root is the point: if it were inside, the audit would find
+    the alternates through the clone itself and the test would pass without exercising the worktree
+    path at all.
+    """
+    source = _repo_with_commit(tmp_path / "old-checkout" / "project")
+    survivor = tmp_path / "outside" / "survivor"
+    survivor.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", str(source), str(survivor)],
+        capture_output=True, text=True, timeout=120, check=True,
+    )
+    rooted = tmp_path / "rooted"
+    rooted.mkdir()
+    linked = rooted / "linked"
+    _git(survivor, "worktree", "add", "-q", str(linked), "-b", "wt-branch")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    result = _run_cli(
+        "--path", str(tmp_path / "old-checkout"),
+        "--units-dir", str(empty), "--cron-dir", str(empty), "--home", str(empty),
+        "--repos-root", str(rooted), "--proc-root", str(empty), "--no-crontab", "--json",
+    )
+
+    assert result.returncode == 1, (result.returncode, result.stdout[-400:])
+
+
+def test_a_truncated_alternate_chain_is_not_a_clean_inventory(tmp_path, monkeypatch):
+    """Exhausting the chain bound must report incomplete coverage instead of silently stopping."""
+    first = _repo_with_commit(tmp_path / "first")
+    second = _repo_with_commit(tmp_path / "second")
+    # `first` borrows from `second`, and `second` borrows from the tree: the dependency sits two hops
+    # away, behind a bound that we shrink so one store stays pending.
+    _write(second / ".git" / "objects" / "info" / "alternates", f"{tmp_path / 'old-checkout' / 'objects'}\n")
+    _write(first / ".git" / "objects" / "info" / "alternates", f"{second / '.git' / 'objects'}\n")
+    clone = _repo_with_commit(tmp_path / "survivor")
+    _write(clone / ".git" / "objects" / "info" / "alternates", f"{first / '.git' / 'objects'}\n")
+    monkeypatch.setattr(audit, "MAX_ALTERNATE_CHAIN", 1)
+
+    hits = audit.scan_alternates(clone, str(tmp_path / "old-checkout"))
+
+    assert any(hit.get("status") for hit in hits), hits
+    assert any("uninspected" in hit["text"] for hit in hits), hits

@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -432,6 +432,31 @@ def scan_git_pointer(repository: Path, needle: str) -> list[dict]:
     ]
 
 
+def _common_git_dir(gitdir: Path) -> Path:
+    """The directory that holds the shared object store for ``gitdir``.
+
+    A linked worktree gets its own metadata directory (``<main>/.git/worktrees/<name>``) but borrows
+    the object database from the common directory named in its ``commondir`` file. Reading
+    ``objects/info/alternates`` from the worktree-local directory therefore looks in a place that does
+    not exist, and a borrowed object store hides behind exactly that mistake.
+    """
+    marker = gitdir / "commondir"
+    try:
+        raw = marker.read_bytes()[:MAX_GITFILE_BYTES]
+    except FileNotFoundError:
+        return gitdir
+    except OSError:
+        return gitdir
+    value = raw.decode("utf-8", "ignore").strip()
+    if not value:
+        return gitdir
+    return Path(
+        os.path.abspath(
+            os.path.normpath(value if Path(value).is_absolute() else str(gitdir / value))
+        )
+    )
+
+
 def _git_dir(repository: Path) -> Path | None:
     """The directory holding this checkout's Git metadata, or ``None`` when it has none."""
     pointer = repository / ".git"
@@ -480,7 +505,7 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
     gitdir = _git_dir(repository)
     if gitdir is None:
         return found
-    pending: list[Path] = [gitdir / "objects"]
+    pending: list[Path] = [_common_git_dir(gitdir) / "objects"]
     visited: set[str] = set()
     while pending and len(visited) < MAX_ALTERNATE_CHAIN:
         current = pending.pop()
@@ -549,6 +574,19 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
                 )
                 continue
             pending.append(Path(lexical))
+    # The bound protects against a hostile or cyclic graph; it must never turn into a silent gap.
+    if pending:
+        found.append(
+            {
+                "file": str(index) if pending else "<alternates>",
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"{len(pending)} alternate object store(s) remained uninspected "
+                    f"(chain limit {MAX_ALTERNATE_CHAIN}); NOT fully audited"
+                ),
+            }
+        )
     return found
 
 
