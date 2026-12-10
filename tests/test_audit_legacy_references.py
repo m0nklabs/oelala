@@ -1876,3 +1876,124 @@ def test_a_root_inside_the_tree_is_found_through_a_linked_needle(tmp_path):
     notes = [note for note in report["notes"] if note["file"] == str(old / "home")]
     assert notes, report
     assert "lies inside the path that is about to be deleted" in notes[0]["text"], notes
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def _repo_with_commit(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-q")
+    (path / "data.txt").write_text("x\n")
+    _git(path, "add", ".")
+    _git(path, "commit", "-qm", "init")
+    return path
+
+
+def test_a_shared_clone_reports_its_alternate_object_store(tmp_path):
+    """`git clone --shared` borrows objects from a repository; that pointer is not worktree content."""
+    source = _repo_with_commit(tmp_path / "old-checkout" / "project")
+    clone = tmp_path / "survivor"
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", str(source), str(clone)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    # The clone's own files are clean: deleting the source would silently corrupt it.
+    assert not any("old-checkout" in child.read_text() for child in clone.glob("*.txt"))
+
+    # Through the existing scanner: this must fail on a head without alternates support for the
+    # real reason (no hits), not merely because a new helper is absent.
+    hits = audit.scan_repos(tmp_path, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any("alternate" in hit["text"] for hit in hits), hits
+
+
+def test_a_relative_alternate_is_resolved_from_the_object_database(tmp_path):
+    """`objects/info/alternates` paths are relative to the object database, not to the checkout."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    (tmp_path / "old checkout" / "objects").mkdir(parents=True)
+    # `current` is a symlink, so only resolving the path reveals the dependency: the lexical form
+    # never contains the needle. This is what makes the resolve step load-bearing.
+    (tmp_path / "current").symlink_to(tmp_path / "old checkout")
+    _write(clone / ".git" / "objects" / "info" / "alternates", "../../../current/objects\n")
+
+    # The needle must be the resolved location: the lexical form ("…/current/objects") never
+    # contains it, so only the resolve step can find this dependency.
+    hits = audit.scan_alternates(clone, str(tmp_path / "old checkout"))
+
+    assert hits, hits
+    assert any("resolves to" in hit["text"] for hit in hits if not hit.get("status")), hits
+
+
+def test_a_chained_alternate_is_followed(tmp_path, monkeypatch):
+    """An alternate can itself borrow from another store; one hop is not enough.
+
+    Unit level on purpose: `middle` must live outside the scanned root, otherwise the test passes
+    because `middle` itself is scanned rather than because the chain was followed.
+    """
+    middle = _repo_with_commit(tmp_path)
+    _write(
+        middle / ".git" / "objects" / "info" / "alternates",
+        f"{tmp_path / 'old-checkout' / 'objects'}\n",
+    )
+    clone = _repo_with_commit(tmp_path / "survivor")
+    _write(clone / ".git" / "objects" / "info" / "alternates", f"{middle / '.git' / 'objects'}\n")
+
+    hits = audit.scan_alternates(clone, str(tmp_path / "old-checkout"))
+
+    assert any("old-checkout" in hit["text"] for hit in hits if not hit.get("status")), hits
+
+
+def test_an_unreadable_alternates_file_is_not_clean(tmp_path, monkeypatch):
+    """An alternates file that cannot be read must be reported, never skipped."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    index = _write(clone / ".git" / "objects" / "info" / "alternates", "/elsewhere/objects\n")
+    real_read = Path.read_bytes
+
+    def boom(self):
+        if self == index:
+            raise PermissionError("denied")
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", boom)
+
+    hits = audit.scan_alternates(clone, str(tmp_path / "old-checkout"))
+
+    assert hits and hits[0].get("status"), hits
+
+
+def test_the_cli_reports_a_shared_clone_as_a_reference(tmp_path):
+    """CLI level: a shared clone whose files are clean must not let the audit exit 0."""
+    source = _repo_with_commit(tmp_path / "old-checkout" / "project")
+    subprocess.run(
+        ["git", "clone", "-q", "--shared", str(source), str(tmp_path / "survivor")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    result = _run_cli(
+        "--path", str(tmp_path / "old-checkout"),
+        "--units-dir", str(empty),
+        "--cron-dir", str(empty),
+        "--home", str(empty),
+        "--repos-root", str(tmp_path),
+        "--proc-root", str(empty),
+        "--no-crontab",
+        "--json",
+    )
+
+    assert result.returncode == 1, (result.returncode, result.stdout[-400:])

@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -246,6 +246,9 @@ MAX_SCAN_BYTES = 2 * 1024 * 1024
 #: A `.git` file holds one `gitdir:` pointer line. Anything longer is not that file.
 MAX_GITFILE_BYTES = 4096
 
+#: Alternates may chain; a bound keeps a hostile or cyclic graph from running away.
+MAX_ALTERNATE_CHAIN = 32
+
 
 def _matches(text: str, needle: str) -> bool:
     """True when ``needle`` appears as a path, not as a prefix of a longer name.
@@ -427,6 +430,126 @@ def scan_git_pointer(repository: Path, needle: str) -> list[dict]:
             "text": "no gitdir line in the .git file; NOT audited",
         }
     ]
+
+
+def _git_dir(repository: Path) -> Path | None:
+    """The directory holding this checkout's Git metadata, or ``None`` when it has none."""
+    pointer = repository / ".git"
+    if pointer.is_symlink():
+        try:
+            pointer = Path(os.path.realpath(pointer))
+        except OSError:
+            return None
+    try:
+        info = pointer.stat()
+    except OSError:
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        return pointer
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    try:
+        raw = pointer.read_bytes()[:MAX_GITFILE_BYTES]
+    except OSError:
+        return None
+    for line in raw.decode("utf-8", "ignore").splitlines():
+        directive, _, value = line.partition(":")
+        if directive.strip() != "gitdir" or not value.strip():
+            continue
+        target = value.strip()
+        return Path(
+            os.path.abspath(
+                os.path.normpath(target if Path(target).is_absolute() else str(repository / target))
+            )
+        )
+    return None
+
+
+def scan_alternates(repository: Path, needle: str) -> list[dict]:
+    """Findings for a checkout whose object database borrows from another repository.
+
+    ``git clone --shared`` (and ``--reference``) records the borrowed object store in
+    ``<gitdir>/objects/info/alternates``, one path per line. Those paths are relative to the
+    **object database** (``<gitdir>/objects``), not to the checkout, and an alternate may itself
+    carry alternates. ``git grep`` and ``git ls-files`` never read that file, so a surviving clone
+    with clean worktree files certified a repository whose objects live in the tree being deleted —
+    and deleting the tree corrupts the clone. Chains are followed with a bound; Git history is never
+    traversed.
+    """
+    found: list[dict] = []
+    gitdir = _git_dir(repository)
+    if gitdir is None:
+        return found
+    pending: list[Path] = [gitdir / "objects"]
+    visited: set[str] = set()
+    while pending and len(visited) < MAX_ALTERNATE_CHAIN:
+        current = pending.pop()
+        key = str(current)
+        if key in visited:
+            continue
+        visited.add(key)
+        index = current / "info" / "alternates"
+        try:
+            info = index.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(index),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            raw = index.read_bytes()
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(index),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be read ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        for entry in raw.decode("utf-8", "ignore").splitlines():
+            entry = entry.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            lexical = os.path.abspath(
+                os.path.normpath(entry if Path(entry).is_absolute() else str(current / entry))
+            )
+            if _matches(lexical, needle) or _matches(entry, needle):
+                found.append({"file": str(index), "line": 0, "text": f"alternate -> {entry}"})
+                continue
+            try:
+                real = str(Path(lexical).resolve())
+            except (OSError, RuntimeError):
+                found.append(
+                    {
+                        "file": str(index),
+                        "line": 0,
+                        "status": True,
+                        "text": "an alternate object store could not be resolved; NOT audited",
+                    }
+                )
+                continue
+            if real != lexical and _matches(real, needle):
+                found.append(
+                    {
+                        "file": str(index),
+                        "line": 0,
+                        "text": f"alternate -> {entry} (resolves to {real})",
+                    }
+                )
+                continue
+            pending.append(Path(lexical))
+    return found
 
 
 def scan_file(path: Path, needle: str) -> list[dict]:
@@ -862,6 +985,8 @@ def scan_repos(
         # A linked worktree or a submodule is a checkout whose Git metadata lives elsewhere. The
         # pointer is the only trace of that dependency, and git grep never reads it.
         hits.extend(scan_git_pointer(candidate, needle))
+        # A shared/reference clone borrows its object store; that pointer is not worktree content.
+        hits.extend(scan_alternates(candidate, needle))
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.
