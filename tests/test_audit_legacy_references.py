@@ -2065,3 +2065,39 @@ def test_a_truncated_alternate_chain_is_not_a_clean_inventory(tmp_path, monkeypa
 
     assert any(hit.get("status") for hit in hits), hits
     assert any("uninspected" in hit["text"] for hit in hits), hits
+
+
+def test_a_symlinked_object_store_is_a_reference(tmp_path):
+    """`.git/objects` as a directory symlink into the tree: no alternates file records that."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    source_objects = tmp_path / "old-checkout" / "objects"
+    source_objects.mkdir(parents=True)
+    objects = clone / ".git" / "objects"
+    subprocess.run(["rm", "-rf", str(objects)], check=True)
+    objects.symlink_to(source_objects)
+
+    hits = audit.scan_alternates(clone, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any("symlink" in hit["text"] for hit in hits), hits
+
+
+def test_the_cli_reports_a_symlinked_object_store(tmp_path):
+    """CLI level: a clean worktree whose object store is a link must not exit 0."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    source_objects = tmp_path / "old-checkout" / "objects"
+    source_objects.mkdir(parents=True)
+    objects = clone / ".git" / "objects"
+    subprocess.run(["rm", "-rf", str(objects)], check=True)
+    objects.symlink_to(source_objects)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    result = _run_cli(
+        "--path", str(tmp_path / "old-checkout"),
+        "--units-dir", str(empty), "--cron-dir", str(empty), "--home", str(empty),
+        "--repos-root", str(tmp_path / "survivor"), "--proc-root", str(empty),
+        "--no-crontab", "--json",
+    )
+
+    assert result.returncode == 1, (result.returncode, result.stdout[-400:])

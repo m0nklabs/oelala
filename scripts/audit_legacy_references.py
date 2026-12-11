@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -513,6 +513,10 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
         if key in visited:
             continue
         visited.add(key)
+        # The object store itself can be the dependency: `.git/objects` as a directory symlink into
+        # the tree leaves nothing behind in `info/alternates`, and discovery prunes `.git`, so this
+        # was the one hop that neither the link walk nor the alternates walk looked at.
+        found.extend(_link_hits(current, needle))
         index = current / "info" / "alternates"
         try:
             info = index.stat()
