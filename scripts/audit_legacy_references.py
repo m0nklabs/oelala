@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.9"
+VERSION = "1.1.0"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -272,6 +272,39 @@ def _matches(text: str, needle: str) -> bool:
     )
 
 
+def _link_chain(path: Path, limit: int = 40) -> list[tuple[Path, str]]:
+    """Every symlink traversed on the way to ``path``, with its raw target.
+
+    A chain can pass *through* the audited tree and still end outside it:
+    ``app.service -> /opt/active/app.service``, ``/opt/active -> /srv/old/deploy``, and the file there
+    pointing at ``/outside/app.service``. Neither the first hop nor the final target contains the
+    path, yet deleting the tree breaks the unit — only the intermediate stop shows the dependency.
+    """
+    steps = 0
+    found: list[tuple[Path, str]] = []
+    absolute = Path(os.path.abspath(path))
+    pending = list(absolute.parts)[1:] if absolute.is_absolute() else list(absolute.parts)
+    current = Path(absolute.anchor) if absolute.is_absolute() else Path()
+    while pending and steps < limit:
+        steps += 1
+        candidate = current / pending.pop(0)
+        if candidate.is_symlink():
+            try:
+                raw = os.readlink(candidate)
+            except OSError:
+                break
+            found.append((candidate, raw))
+            target = Path(raw) if os.path.isabs(raw) else current / raw
+            absolute_target = Path(os.path.abspath(os.path.normpath(target)))
+            # Keep walking from the target: the next link in the chain lives there, and stopping
+            # after the first hop is exactly the blindness this function exists to remove.
+            pending = list(absolute_target.parts)[1:] + pending
+            current = Path(absolute_target.anchor)
+            continue
+        current = candidate
+    return found
+
+
 def _link_hits(path: Path, needle: str) -> list[dict]:
     """Findings for ``path`` itself when it leads into the audited tree.
 
@@ -329,6 +362,17 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
             }
         ]
     if real == lexical or not _matches(real, needle):
+        # Last resort: a chain that passes *through* the tree and ends outside it. Neither the first
+        # hop nor the final target contains the path, so only the intermediate stop shows it. This
+        # runs after the direct checks so their more specific explanation keeps winning.
+        for link, raw in _link_chain(path):
+            hop = os.path.abspath(
+                os.path.normpath(raw if Path(raw).is_absolute() else str(link.parent / raw))
+            )
+            if _matches(hop, needle) or _matches(raw, needle):
+                return [
+                    {"file": str(path), "line": 0, "text": f"traverses {link} -> {raw}"}
+                ]
         return []
     if target:
         return [
@@ -490,6 +534,109 @@ def _git_dir(repository: Path) -> Path | None:
     return None
 
 
+def scan_git_config(repository: Path, needle: str) -> list[dict]:
+    """Findings for Git configuration that points into the tree.
+
+    Discovery prunes ``.git``, the pointer scan reads only the ``gitdir`` line, and neither
+    ``git grep`` nor ``git ls-files`` reports configuration. A surviving repository with
+    ``core.hooksPath = /srv/old/hooks`` therefore read as clean while deleting the tree removed its
+    hooks. ``include.path``/``includeIf.*.path`` are followed with a bound, since an include is
+    configuration too and can carry the reference.
+    """
+    found: list[dict] = []
+    gitdir = _git_dir(repository)
+    if gitdir is None:
+        return found
+    common = _common_git_dir(gitdir)
+    pending: list[Path] = [common / "config"]
+    worktree_config = gitdir / "config.worktree"
+    if worktree_config.exists():
+        pending.append(worktree_config)
+    visited: set[str] = set()
+    while pending and len(visited) < MAX_ALTERNATE_CHAIN:
+        config = pending.pop()
+        key = str(config)
+        if key in visited:
+            continue
+        visited.add(key)
+        found.extend(_link_hits(config, needle))
+        try:
+            info = config.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(config),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            raw = config.read_bytes()
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(config),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be read ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        for number, line in enumerate(raw.decode("utf-8", "ignore").splitlines(), start=1):
+            text = line.strip()
+            if not text or text.startswith(("#", ";")):
+                continue
+            if _matches(text, needle):
+                found.append({"file": str(config), "line": number, "text": text})
+                continue
+            name, _, value = text.partition("=")
+            if name.strip().lower() not in ("path",) or not value.strip():
+                continue
+            included = value.strip().strip('"')
+            if not included:
+                continue
+            expanded = os.path.expanduser(included)
+            lexical = os.path.abspath(
+                os.path.normpath(
+                    expanded if Path(expanded).is_absolute() else str(config.parent / expanded)
+                )
+            )
+            if _matches(lexical, needle) or _matches(included, needle):
+                found.append(
+                    {"file": str(config), "line": number, "text": f"include -> {included}"}
+                )
+                continue
+            try:
+                real = str(Path(lexical).resolve())
+            except (OSError, RuntimeError):
+                found.append(
+                    {
+                        "file": str(config),
+                        "line": number,
+                        "status": True,
+                        "text": "an included configuration could not be resolved; NOT audited",
+                    }
+                )
+                continue
+            if real != lexical and _matches(real, needle):
+                found.append(
+                    {
+                        "file": str(config),
+                        "line": number,
+                        "text": f"include -> {included} (resolves to {real})",
+                    }
+                )
+                continue
+            pending.append(Path(lexical))
+    return found
+
+
 def scan_alternates(repository: Path, needle: str) -> list[dict]:
     """Findings for a checkout whose object database borrows from another repository.
 
@@ -518,6 +665,9 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
         # was the one hop that neither the link walk nor the alternates walk looked at.
         found.extend(_link_hits(current, needle))
         index = current / "info" / "alternates"
+        # The index file itself can be the dependency: a link to an alternates file means deleting
+        # the tree removes the pointer that keeps the borrowed objects reachable.
+        found.extend(_link_hits(index, needle))
         try:
             info = index.stat()
         except FileNotFoundError:
@@ -1029,6 +1179,8 @@ def scan_repos(
         hits.extend(scan_git_pointer(candidate, needle))
         # A shared/reference clone borrows its object store; that pointer is not worktree content.
         hits.extend(scan_alternates(candidate, needle))
+        # Configuration is a dependency too, and git never reports it as one.
+        hits.extend(scan_git_config(candidate, needle))
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.

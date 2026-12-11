@@ -2011,8 +2011,9 @@ def test_a_linked_worktree_reports_alternates_of_its_common_store(tmp_path):
     _git(survivor, "worktree", "add", "-q", str(linked), "-b", "wt-branch")
 
     # The worktree's own metadata dir has no objects/info/alternates at all; the borrowed store is
-    # recorded one level up, in the common directory named by `commondir`.
-    assert not (survivor / ".git" / "worktrees").glob("*/objects/info/alternates") or True
+    # recorded one level up, in the common directory named by `commondir`. Materialise the iterator:
+    # `glob()` is always truthy, so asserting on it directly would verify nothing.
+    assert list((survivor / ".git" / "worktrees").glob("*/objects/info/alternates")) == []
     hits = audit.scan_alternates(linked, str(tmp_path / "old-checkout"))
 
     assert any(not hit.get("status") for hit in hits), hits
@@ -2101,3 +2102,61 @@ def test_the_cli_reports_a_symlinked_object_store(tmp_path):
     )
 
     assert result.returncode == 1, (result.returncode, result.stdout[-400:])
+
+
+def test_git_config_pointing_into_the_tree_is_a_reference(tmp_path):
+    """`core.hooksPath` is configuration, and neither git subprocess reports it."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    _git(clone, "config", "core.hooksPath", str(tmp_path / "old-checkout" / "hooks"))
+
+    # Through the existing scanner, so a head without configuration support fails on the missing
+    # hit rather than on a missing helper.
+    hits = audit.scan_repos(tmp_path, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any("hooksPath" in hit["text"] for hit in hits), hits
+
+
+def test_an_included_config_file_is_followed(tmp_path):
+    """`include.path` carries configuration too; the reference can live one file further."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    extra = _write(tmp_path / "shared" / "gitconfig", f"[core]\n\thooksPath = {tmp_path / 'old-checkout'}/hooks\n")
+    _git(clone, "config", "include.path", str(extra))
+
+    hits = audit.scan_git_config(clone, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any("hooksPath" in hit["text"] for hit in hits), hits
+
+
+def test_a_symlinked_alternates_file_is_a_reference(tmp_path):
+    """The alternates *file* itself can be a link into the tree, whatever it contains."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    # The link points INTO the tree while its contents name a store elsewhere: the dependency is the
+    # link, which is why reading the file alone was not enough.
+    inside = _write(tmp_path / "old-checkout" / "alternates", "/opt/other/objects\n")
+    index = clone / ".git" / "objects" / "info" / "alternates"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.symlink_to(inside)
+
+    hits = audit.scan_alternates(clone, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+
+
+def test_a_unit_link_that_traverses_the_tree_is_a_reference(tmp_path):
+    """A chain through the tree ending outside it: only the intermediate stop shows the dependency."""
+    outside = _write(tmp_path / "outside" / "app.service", "[Unit]\n")
+    deploy = tmp_path / "old-checkout" / "deploy"
+    deploy.mkdir(parents=True)
+    (deploy / "app.service").symlink_to(outside)
+    (tmp_path / "active").symlink_to(deploy)
+    units = tmp_path / "units"
+    units.mkdir()
+    link = units / "app.service"
+    link.symlink_to(tmp_path / "active" / "app.service")
+
+    hits = audit.scan_file(link, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any("traverses" in hit["text"] for hit in hits), hits
