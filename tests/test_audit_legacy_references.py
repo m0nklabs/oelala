@@ -2221,3 +2221,86 @@ def test_a_truncated_include_graph_is_not_a_clean_configuration(tmp_path, monkey
 
     assert any(hit.get("status") for hit in hits), hits
     assert any("uninspected" in hit["text"] for hit in hits), hits
+
+
+def test_a_relative_hooks_path_into_the_tree_is_a_reference(tmp_path):
+    """`core.hooksPath = ../old/hooks` is relative to where hooks run, not to the config file."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    clone = _repo_with_commit(root / "survivor")
+    _git(clone, "config", "core.hooksPath", "../old/hooks")
+    (root / "old").mkdir()
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(root / "old"),
+        "--repos-root",
+        str(root),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert report["total"] >= 1, report
+    assert any(
+        "hookspath" in hit.get("text", "").lower()
+        for section in ("repos", "units", "cron", "processes", "dotfiles")
+        for hit in report[section]
+    ), report
+
+
+def test_a_deep_path_still_reaches_its_link_chain(tmp_path):
+    """The traversal bound counts links, not ordinary components.
+
+    Same shape as the intermediate-link fixture — a chain through the tree ending outside it — but
+    reached through a long ordinary path. Counting components spent the budget on directory names and
+    never arrived at the links, so the chain was certified clean without being walked.
+    """
+    outside = _write(tmp_path / "outside" / "app.service", "[Unit]\n")
+    deploy = tmp_path / "old-checkout" / "deploy"
+    deploy.mkdir(parents=True)
+    (deploy / "app.service").symlink_to(outside)
+    (tmp_path / "active").symlink_to(deploy)
+    deep_units = tmp_path
+    for number in range(45):
+        deep_units = deep_units / f"d{number}"
+    (deep_units / "units").mkdir(parents=True)
+    link = deep_units / "units" / "app.service"
+    link.symlink_to(tmp_path / "active" / "app.service")
+
+    hits = audit.scan_file(link, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+
+
+def test_a_link_chain_beyond_the_bound_is_not_certified_clean(tmp_path, monkeypatch):
+    """Running out of link traversals must be reported, not treated as a clean chain."""
+    outside = _write(tmp_path / "outside" / "target", "x\n")
+    chain = tmp_path / "chain"
+    chain.mkdir()
+    nxt = outside
+    for number in range(6):
+        link = chain / f"l{number}"
+        link.symlink_to(nxt)
+        nxt = link
+    # A chain the kernel can resolve but longer than the audit's own bound: the OS refuses more than
+    # 40 links in one path, so the bound is lowered instead of the fixture being made unresolvable.
+    monkeypatch.setattr(audit, "MAX_LINK_TRAVERSALS", 3)
+
+    # The newest link starts the chain: l5 -> l4 -> … -> l0 -> outside.
+    hits = audit.scan_file(chain / "l5", str(tmp_path / "old-checkout"))
+
+    assert hits, "a chain past the bound must never come back empty"
+    assert any(hit.get("status") for hit in hits), hits
+    assert any("traversal bound" in hit["text"] for hit in hits), hits

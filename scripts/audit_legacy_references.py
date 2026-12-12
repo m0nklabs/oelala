@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -247,6 +247,8 @@ MAX_SCAN_BYTES = 2 * 1024 * 1024
 MAX_GITFILE_BYTES = 4096
 
 #: Alternates may chain; a bound keeps a hostile or cyclic graph from running away.
+# Bound on symlink hops per chain. The kernel refuses a path with more than 40 links anyway.
+MAX_LINK_TRAVERSALS = 40
 MAX_ALTERNATE_CHAIN = 32
 
 
@@ -272,23 +274,30 @@ def _matches(text: str, needle: str) -> bool:
     )
 
 
-def _link_chain(path: Path, limit: int = 40) -> list[tuple[Path, str]]:
-    """Every symlink traversed on the way to ``path``, with its raw target.
+def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, str]], bool]:
+    """Every symlink traversed to ``path``, with its raw target, and whether ``limit`` cut it short.
+
+    ``limit`` counts link traversals, not path components: a deeply nested path would otherwise
+    spend the whole budget on ordinary names and never reach the links that carry the dependency.
 
     A chain can pass *through* the audited tree and still end outside it:
     ``app.service -> /opt/active/app.service``, ``/opt/active -> /srv/old/deploy``, and the file there
     pointing at ``/outside/app.service``. Neither the first hop nor the final target contains the
     path, yet deleting the tree breaks the unit — only the intermediate stop shows the dependency.
     """
+    if limit is None:
+        limit = MAX_LINK_TRAVERSALS
     steps = 0
     found: list[tuple[Path, str]] = []
     absolute = Path(os.path.abspath(path))
     pending = list(absolute.parts)[1:] if absolute.is_absolute() else list(absolute.parts)
     current = Path(absolute.anchor) if absolute.is_absolute() else Path()
-    while pending and steps < limit:
-        steps += 1
+    while pending:
         candidate = current / pending.pop(0)
         if candidate.is_symlink():
+            if steps >= limit:
+                return found, True
+            steps += 1
             try:
                 raw = os.readlink(candidate)
             except OSError:
@@ -302,7 +311,7 @@ def _link_chain(path: Path, limit: int = 40) -> list[tuple[Path, str]]:
             current = Path(absolute_target.anchor)
             continue
         current = candidate
-    return found
+    return found, False
 
 
 def _link_hits(path: Path, needle: str) -> list[dict]:
@@ -365,7 +374,8 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
         # Last resort: a chain that passes *through* the tree and ends outside it. Neither the first
         # hop nor the final target contains the path, so only the intermediate stop shows it. This
         # runs after the direct checks so their more specific explanation keeps winning.
-        for link, raw in _link_chain(path):
+        chain, truncated = _link_chain(path)
+        for link, raw in chain:
             hop = os.path.abspath(
                 os.path.normpath(raw if Path(raw).is_absolute() else str(link.parent / raw))
             )
@@ -373,6 +383,15 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
                 return [
                     {"file": str(path), "line": 0, "text": f"traverses {link} -> {raw}"}
                 ]
+        if truncated:
+            return [
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": "link chain exceeded the traversal bound; NOT fully audited",
+                }
+            ]
         return []
     if target:
         return [
@@ -555,6 +574,39 @@ def _strip_config_comment(value: str) -> str:
     return value
 
 
+def _resolve_config_path(repository: Path, key: str, value: str) -> str:
+    """The absolute path a path-valued configuration entry refers to, or ``""``.
+
+    Only keys whose value Git interprets as a path are resolved, and only when the value is relative:
+    an absolute value was already compared as text. ``core.hooksPath`` is resolved against the hook
+    execution directory — the worktree root, or the git directory for a bare repository — because a
+    relative hooks path is relative to where the hooks run.
+    """
+    if key.strip().lower() not in {"core.hookspath", "core.worktree", "core.excludesfile"}:
+        return ""
+    candidate = value.strip().strip('"')
+    if not candidate or candidate.startswith("~"):
+        return ""
+    if os.path.isabs(candidate):
+        return os.path.abspath(os.path.normpath(candidate))
+    base = repository
+    gitdir = _git_dir(repository)
+    if gitdir is not None and key.strip().lower() == "core.hookspath":
+        bare = False
+        try:
+            probe = subprocess.run(
+                ["git", "-C", str(repository), "rev-parse", "--is-bare-repository"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            bare = probe.returncode == 0 and probe.stdout.strip() == "true"
+        except (OSError, subprocess.SubprocessError):
+            bare = False
+        base = gitdir if bare else repository
+    return os.path.abspath(os.path.normpath(base / candidate))
+
+
 def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
     """Ask Git itself for the effective configuration, origins included.
 
@@ -615,6 +667,15 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
         key, _, value = payload.partition("\n")
         if _matches(value, needle):
             found.append({"file": origin, "line": 0, "text": f"{key} = {value}"})
+            continue
+        # A relative value can never contain an absolute needle as text, yet it can still point into
+        # the tree. Git runs hooks from the worktree root (or $GIT_DIR for a bare repository), which
+        # is what a relative `core.hooksPath` is relative to.
+        resolved = _resolve_config_path(repository, key, value)
+        if resolved and _matches(resolved, needle):
+            found.append(
+                {"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {resolved})"}
+            )
             continue
         if _matches(origin, needle):
             found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
