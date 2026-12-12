@@ -1,0 +1,1783 @@
+#!/usr/bin/env python3
+"""Prove that nothing still references a path that is about to be deleted.
+
+Before an old checkout can be removed, something has to answer "is anything still pointing at
+it?" — services, timers, cron jobs, dotfiles, running processes, other repositories. Doing that by
+eye is how a decommission takes production down a week later.
+
+This scans those places for one path and exits non-zero when it finds a reference, so it can gate
+the deletion in a script:
+
+    scripts/audit_legacy_references.py --path /path/to/old/checkout
+    scripts/audit_legacy_references.py --path ... --json --repos-root ~/src
+
+Every root is injectable (``--units-dir``, ``--cron-dir``, ``--proc-root``) so the tool is testable
+without touching the host it runs on.
+
+Exit codes:
+    0  complete audit, nothing references the path
+    1  references found
+    2  usage error
+    6  incomplete audit — a root was not scanned, so "clean" was NOT established
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+VERSION = "1.1.2"
+
+#: Directories that never belong in a reference scan. Model weights and caches are the big ones:
+#: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
+SKIP_DIR_NAMES = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    "models",
+    "checkpoints",
+    "loras",
+    "venvs",
+    ".cache",
+    ".local",
+    ".npm-global",
+    ".npm-global-dshtest",
+    "ComfyUI",
+    "site-packages",
+    "dist",
+    "build",
+    ".next",
+}
+
+#: Where a host keeps its unit files and its cron jobs. /etc/crontab is the *system* crontab
+#: file rather than a directory, and distro/admin jobs usually live there — a scan that only
+#: walked the cron directories missed it.
+#: A vendor unit enabled only through a `.wants` symlink lives here, and /etc/cron.weekly and
+#: /etc/cron.monthly hold jobs a weekly or monthly run would otherwise never see.
+# Standard system/user search paths from systemd.unit(5), including control, attached and
+# generated units. Missing optional default directories are normal, unlike explicit CLI roots.
+DEFAULT_UNIT_DIRS = (
+    "/etc/systemd/system.control",
+    "/run/systemd/system.control",
+    "/run/systemd/transient",
+    "/run/systemd/generator.early",
+    "/etc/systemd/system",
+    "/etc/systemd/system.attached",
+    "/run/systemd/system",
+    "/run/systemd/system.attached",
+    "/run/systemd/generator",
+    "/usr/local/lib/systemd/system",
+    "/usr/lib/systemd/system",
+    "/run/systemd/generator.late",
+    "~/.config/systemd/user.control",
+    "~/.config/systemd/user",
+    "/etc/systemd/user",
+    "/run/systemd/user",
+    "~/.local/share/systemd/user",
+    "/usr/local/share/systemd/user",
+    "/usr/share/systemd/user",
+    "/usr/local/lib/systemd/user",
+    "/usr/lib/systemd/user",
+)
+
+
+def default_unit_dirs() -> list[str]:
+    """Standard paths plus environment-selected systemd/XDG locations, evaluated per run.
+
+    This is a conservative union: an audit must not miss inactive units simply because another
+    manager uses the standard path while this shell overrides it. --units-dir still replaces all.
+    """
+    directories = list(DEFAULT_UNIT_DIRS)
+    for variable, fallback, suffixes in (
+        ("XDG_CONFIG_HOME", "~/.config", ("systemd/user", "systemd/user.control")),
+        ("XDG_CONFIG_DIRS", "/etc/xdg", ("systemd/user",)),
+        ("XDG_DATA_HOME", "~/.local/share", ("systemd/user",)),
+        ("XDG_DATA_DIRS", "/usr/local/share:/usr/share", ("systemd/user",)),
+        ("XDG_RUNTIME_DIR", "", ("systemd/user", "systemd/user.control", "systemd/transient",
+                                 "systemd/generator.early", "systemd/generator", "systemd/generator.late")),
+        ("SYSTEMD_UNIT_PATH", "", ("",)),
+    ):
+        for root in (os.environ.get(variable) or fallback).split(os.pathsep):
+            if root:
+                directories.extend(str(Path(root).expanduser() / suffix) for suffix in suffixes)
+    return list(dict.fromkeys(directories))
+
+
+DEFAULT_CRON_ROOTS = (
+    "/etc/crontab",
+    "/etc/cron.d",
+    "/etc/cron.daily",
+    "/etc/cron.hourly",
+    "/etc/cron.weekly",
+    "/etc/cron.monthly",
+)
+
+
+#: This script names the path on its own command line, so a scan would always report itself
+#: (and the shell that started it) as a live reference. Ignoring it is not a blind spot: it ends
+#: when the audit ends.
+#: The exact script path, not the bare basename: `tail -f …/audit_legacy_references.py.log` is a
+#: real dependency on the tree and must not be exempted just because it mentions the name.
+SELF_EXCLUDE = str(Path(__file__).resolve())
+#: The bare filename, used only to recognise our own *ancestors* (see CMDLINE_EXEMPT_PIDS).
+SELF_NAME = Path(SELF_EXCLUDE).name
+#: Only this process is exempt from inspection. Its parent is NOT: a supervisor that launches the
+#: audit from inside the tree being deleted is a live dependency, and excluding the parent before
+#: looking at its cwd hid exactly that. The parent's *command line* is still skipped — it names the
+#: needle because it invoked us — so the two exemptions are separate.
+SELF_PIDS = {os.getpid()}
+
+
+def _ancestor_pids(depth: int = 6) -> set[int]:
+    """This process's own invocation chain: the shell, `timeout`, a wrapper — not anyone else.
+
+    Those are exempt from *command-line* matching only, because they name the needle by invoking the
+    audit (`… audit_legacy_references.py --path /srv/old`). Their cwd is still inspected: a shell
+    sitting inside the tree being deleted is a live dependency.
+
+    An earlier version excluded any process whose command line mentioned the script name at all,
+    which also skipped `tail -f …/audit_legacy_references.py.log /srv/old/data` — a real reference.
+    Walking the ancestry fixes both directions.
+    """
+    chain: set[int] = set()
+    pid = os.getppid()
+    for _ in range(depth):
+        if pid <= 1 or pid in chain:
+            break
+        chain.add(pid)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            break
+        # field 4 after the comm field, which itself may contain spaces: split after the last ")"
+        try:
+            pid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (IndexError, ValueError):
+            break
+    return chain
+
+
+CMDLINE_EXEMPT_PIDS = _ancestor_pids()
+
+#: Only what is expensive and can never contain a checkout of its own.
+#: `_work` is where GitHub Actions keeps its ephemeral checkouts of this very repository. A
+#: reference inside a build copy is not a reference from another project — and without this the
+#: audit reported 1040 hits against copies of the tree it was about to delete.
+REPO_SEARCH_SKIP = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    "_work",
+    ".venv",
+    "venv",
+    "site-packages",
+}
+
+TEXT_SUFFIXES = {
+    ".service",
+    ".timer",
+    ".socket",
+    ".target",
+    ".conf",
+    ".sh",
+    ".bash",
+    ".py",
+    ".js",
+    ".jsx",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".env",
+    ".md",
+    ".txt",
+    "",
+}
+
+
+def _is_probably_text(path: Path) -> bool | None:
+    """True/False, or **None** when the file could not be probed at all.
+
+    ``None`` must not collapse into ``False``: "I could not look" and "this is binary data" are
+    different facts, and only the second is allowed to pass silently.
+    """
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        return True
+    try:
+        with path.open("rb") as handle:
+            return b"\x00" not in handle.read(2048)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+#: Every systemd unit type. `.path` and `.mount` name directories directly, so omitting them
+#: would leave a live reference unscanned.
+UNIT_SUFFIXES = {
+    ".service",
+    ".socket",
+    ".timer",
+    ".target",
+    ".path",
+    ".mount",
+    ".automount",
+    ".slice",
+    ".scope",
+    ".swap",
+    ".device",
+}
+
+#: A config or unit file is small. Anything larger is data, and reading a 26 GB model to find a
+#: path string turns a five-second audit into a ten-minute one.
+MAX_SCAN_BYTES = 2 * 1024 * 1024
+
+#: A `.git` file holds one `gitdir:` pointer line. Anything longer is not that file.
+MAX_GITFILE_BYTES = 4096
+
+#: Alternates may chain; a bound keeps a hostile or cyclic graph from running away.
+# Bound on symlink hops per chain. The kernel refuses a path with more than 40 links anyway.
+MAX_LINK_TRAVERSALS = 40
+MAX_ALTERNATE_CHAIN = 32
+
+
+def _matches(text: str, needle: str) -> bool:
+    """True when ``needle`` appears as a path, not as a prefix of a longer name.
+
+    A plain substring test makes ``/srv/old`` match ``/srv/old-loop`` — which, on a real host,
+    turned a sibling working directory into eight phantom "references". The needle must not be
+    followed by a path-continuation character.
+    """
+    # Both boundaries. The trailing one stops `/srv/old` matching `/srv/old-loop`; the leading one
+    # stops it matching `/backup/srv/old`, a different absolute path that otherwise reads as a
+    # reference in all five scanning categories.
+    escaped = re.escape(needle)
+    if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + r"(?![A-Za-z0-9_.\-])", text):
+        return True
+    # systemd marks an ignored failure by prefixing the *value* with `-`:
+    # `ExecStart=-/srv/old/bin/app`, `EnvironmentFile=-/srv/old/.env`. Treating that dash as a
+    # path-continuation character hid a real dependency, so a dash that itself starts a token is
+    # allowed. `a-/srv/old` stays rejected: there the dash continues a path segment.
+    return (
+        re.search(r"(?<![A-Za-z0-9_.\-])-" + escaped + r"(?![A-Za-z0-9_.\-])", text) is not None
+    )
+
+
+def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, str]], bool]:
+    """Every symlink traversed to ``path``, with its raw target, and whether ``limit`` cut it short.
+
+    ``limit`` counts link traversals, not path components: a deeply nested path would otherwise
+    spend the whole budget on ordinary names and never reach the links that carry the dependency.
+
+    A chain can pass *through* the audited tree and still end outside it:
+    ``app.service -> /opt/active/app.service``, ``/opt/active -> /srv/old/deploy``, and the file there
+    pointing at ``/outside/app.service``. Neither the first hop nor the final target contains the
+    path, yet deleting the tree breaks the unit — only the intermediate stop shows the dependency.
+    """
+    if limit is None:
+        limit = MAX_LINK_TRAVERSALS
+    steps = 0
+    found: list[tuple[Path, str]] = []
+    absolute = Path(os.path.abspath(path))
+    pending = list(absolute.parts)[1:] if absolute.is_absolute() else list(absolute.parts)
+    current = Path(absolute.anchor) if absolute.is_absolute() else Path()
+    while pending:
+        candidate = current / pending.pop(0)
+        if candidate.is_symlink():
+            if steps >= limit:
+                return found, True
+            steps += 1
+            try:
+                raw = os.readlink(candidate)
+            except OSError:
+                break
+            found.append((candidate, raw))
+            target = Path(raw) if os.path.isabs(raw) else current / raw
+            absolute_target = Path(os.path.abspath(os.path.normpath(target)))
+            # Keep walking from the target: the next link in the chain lives there, and stopping
+            # after the first hop is exactly the blindness this function exists to remove.
+            pending = list(absolute_target.parts)[1:] + pending
+            current = Path(absolute_target.anchor)
+            continue
+        current = candidate
+    return found, False
+
+
+def _link_hits(path: Path, needle: str) -> list[dict]:
+    """Findings for ``path`` itself when it leads into the audited tree.
+
+    A dependency does not have to look like one, so two shapes are judged and both need the
+    resolved path rather than the last component:
+
+    * the last component is a symlink — to the tree (`app.service -> /srv/old/app.service`), or to
+      it through a further link (`app.service -> /opt/active/app.service` while
+      `/opt/active -> /srv/old`), where neither string describing the first hop contains the
+      audited path and the file it serves need not contain it either;
+    * the last component is an ordinary name under a linked parent — `/opt/active/units`, where
+      only `/opt/active` is the link. `is_symlink()` is false there, so a guard on it discarded the
+      only evidence that the root, and every file reached through it, lives in the tree.
+    """
+    lexical = os.path.abspath(path)
+    target = ""
+    if path.is_symlink():
+        try:
+            target = os.readlink(path)
+        except OSError as exc:
+            return [
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": f"symlink target could not be read ({exc.__class__.__name__}); NOT audited",
+                }
+            ]
+        if target:
+            # A relative target (`../../../srv/old/deploy/foo.service`) starts with dots, so the
+            # leading-boundary check rejected it and the unit read as clean. Resolve it against the
+            # link's own directory before matching, and keep the raw form as a second chance.
+            # normpath, not just a join: `units/../srv/old` still contains ".." and the needle
+            # `/…/srv/old` does not appear literally in it until the path is normalised.
+            first_hop = os.path.abspath(
+                os.path.normpath(
+                    target if Path(target).is_absolute() else str(path.parent / target)
+                )
+            )
+            if _matches(first_hop, needle) or _matches(target, needle):
+                return [{"file": str(path), "line": 0, "text": f"symlink -> {target}"}]
+    # The whole chain, not just the first hop. Non-strict resolve() also resolves a link whose
+    # final target is already gone, which is right: the dependency existed and the unit still
+    # points at where it used to be. An ordinary path under a linked parent resolves away from its
+    # lexical spelling here too, which is the only place that link shows up.
+    try:
+        real = str(path.resolve())
+    except (OSError, RuntimeError):
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "the path chain could not be resolved; NOT audited",
+            }
+        ]
+    if real == lexical or not _matches(real, needle):
+        # Last resort: a chain that passes *through* the tree and ends outside it. Neither the first
+        # hop nor the final target contains the path, so only the intermediate stop shows it. This
+        # runs after the direct checks so their more specific explanation keeps winning.
+        chain, truncated = _link_chain(path)
+        for link, raw in chain:
+            hop = os.path.abspath(
+                os.path.normpath(raw if Path(raw).is_absolute() else str(link.parent / raw))
+            )
+            if _matches(hop, needle) or _matches(raw, needle):
+                return [
+                    {"file": str(path), "line": 0, "text": f"traverses {link} -> {raw}"}
+                ]
+        if truncated:
+            return [
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": "link chain exceeded the traversal bound; NOT fully audited",
+                }
+            ]
+        return []
+    if target:
+        return [
+            {"file": str(path), "line": 0, "text": f"symlink -> {target} (resolves to {real})"}
+        ]
+    return [
+        {
+            "file": str(path),
+            "line": 0,
+            "text": f"resolves to {real} (a parent directory links into the audited tree)",
+        }
+    ]
+
+
+def scan_git_pointer(repository: Path, needle: str) -> list[dict]:
+    """Findings for a checkout whose ``.git`` is a *file*: a linked worktree or a submodule.
+
+    Such a checkout keeps its refs and object database elsewhere, and that file is the pointer:
+    ``gitdir: <path>``, relative to the checkout for a submodule (``../../.git/modules/x``).
+    ``git grep`` and ``git ls-files`` read the worktree and never that pointer, so a worktree whose
+    own files are clean certified a repository whose Git metadata lives in the tree being deleted —
+    and deleting it destroys the surviving checkout's history and refs. The pointer is resolved,
+    not walked: the git history is never traversed here.
+    """
+    pointer = repository / ".git"
+    if pointer.is_symlink():
+        return _link_hits(pointer, needle)
+    try:
+        info = pointer.stat()
+    except FileNotFoundError:
+        return []  # vanished between discovery and inspection: nothing left to read
+    except OSError as exc:
+        return [
+            {
+                "file": str(pointer),
+                "line": 0,
+                "status": True,
+                "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if not stat.S_ISREG(info.st_mode):
+        return []
+    try:
+        with pointer.open("rb") as handle:
+            raw = handle.read(MAX_GITFILE_BYTES + 1)
+    except OSError as exc:
+        return [
+            {
+                "file": str(pointer),
+                "line": 0,
+                "status": True,
+                "text": f"could not be read ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if len(raw) > MAX_GITFILE_BYTES:
+        return [
+            {
+                "file": str(pointer),
+                "line": 0,
+                "status": True,
+                "text": f"larger than {MAX_GITFILE_BYTES} bytes; NOT audited",
+            }
+        ]
+    for line in raw.decode("utf-8", "ignore").splitlines():
+        directive, _, value = line.partition(":")
+        if directive.strip() != "gitdir" or not value.strip():
+            continue
+        target = value.strip()
+        lexical = os.path.abspath(
+            os.path.normpath(target if Path(target).is_absolute() else str(repository / target))
+        )
+        if _matches(lexical, needle) or _matches(target, needle):
+            return [{"file": str(pointer), "line": 0, "text": f"gitdir -> {target}"}]
+        try:
+            real = str(Path(lexical).resolve())
+        except (OSError, RuntimeError):
+            return [
+                {
+                    "file": str(pointer),
+                    "line": 0,
+                    "status": True,
+                    "text": "the gitdir chain could not be resolved; NOT audited",
+                }
+            ]
+        if real != lexical and _matches(real, needle):
+            return [
+                {
+                    "file": str(pointer),
+                    "line": 0,
+                    "text": f"gitdir -> {target} (resolves to {real})",
+                }
+            ]
+        return []
+    return [
+        {
+            "file": str(pointer),
+            "line": 0,
+            "status": True,
+            "text": "no gitdir line in the .git file; NOT audited",
+        }
+    ]
+
+
+def _common_git_dir(gitdir: Path) -> Path:
+    """The directory that holds the shared object store for ``gitdir``.
+
+    A linked worktree gets its own metadata directory (``<main>/.git/worktrees/<name>``) but borrows
+    the object database from the common directory named in its ``commondir`` file. Reading
+    ``objects/info/alternates`` from the worktree-local directory therefore looks in a place that does
+    not exist, and a borrowed object store hides behind exactly that mistake.
+    """
+    marker = gitdir / "commondir"
+    try:
+        raw = marker.read_bytes()[:MAX_GITFILE_BYTES]
+    except FileNotFoundError:
+        return gitdir
+    except OSError:
+        return gitdir
+    value = raw.decode("utf-8", "ignore").strip()
+    if not value:
+        return gitdir
+    return Path(
+        os.path.abspath(
+            os.path.normpath(value if Path(value).is_absolute() else str(gitdir / value))
+        )
+    )
+
+
+def _git_dir(repository: Path) -> Path | None:
+    """The directory holding this checkout's Git metadata, or ``None`` when it has none."""
+    pointer = repository / ".git"
+    if pointer.is_symlink():
+        try:
+            pointer = Path(os.path.realpath(pointer))
+        except OSError:
+            return None
+    try:
+        info = pointer.stat()
+    except OSError:
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        return pointer
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    try:
+        raw = pointer.read_bytes()[:MAX_GITFILE_BYTES]
+    except OSError:
+        return None
+    for line in raw.decode("utf-8", "ignore").splitlines():
+        directive, _, value = line.partition(":")
+        if directive.strip() != "gitdir" or not value.strip():
+            continue
+        target = value.strip()
+        return Path(
+            os.path.abspath(
+                os.path.normpath(target if Path(target).is_absolute() else str(repository / target))
+            )
+        )
+    return None
+
+
+def _strip_config_comment(value: str) -> str:
+    """Drop a trailing ``#``/``;`` comment, respecting quotes.
+
+    Git accepts ``path = /outside/shared.conf # shared settings`` and strips the comment itself;
+    splitting the raw line treated the comment as part of the filename, so the real file was never
+    opened. Measured against git: the hand-written form with a trailing comment is honoured.
+    """
+    quote = ""
+    for index, char in enumerate(value):
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in ("\"", "'"):
+            quote = char
+            continue
+        if char in ("#", ";"):
+            return value[:index].rstrip()
+    return value
+
+
+def _resolve_config_path(repository: Path, key: str, value: str) -> str:
+    """The absolute path a path-valued configuration entry refers to, or ``""``.
+
+    Only keys whose value Git interprets as a path are resolved, and only when the value is relative:
+    an absolute value was already compared as text. ``core.hooksPath`` is resolved against the hook
+    execution directory — the worktree root, or the git directory for a bare repository — because a
+    relative hooks path is relative to where the hooks run.
+    """
+    if key.strip().lower() not in {"core.hookspath", "core.worktree", "core.excludesfile"}:
+        return ""
+    candidate = value.strip().strip('"')
+    if not candidate or candidate.startswith("~"):
+        return ""
+    if os.path.isabs(candidate):
+        return os.path.abspath(os.path.normpath(candidate))
+    base = repository
+    gitdir = _git_dir(repository)
+    if gitdir is not None and key.strip().lower() == "core.hookspath":
+        bare = False
+        try:
+            probe = subprocess.run(
+                ["git", "-C", str(repository), "rev-parse", "--is-bare-repository"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            bare = probe.returncode == 0 and probe.stdout.strip() == "true"
+        except (OSError, subprocess.SubprocessError):
+            bare = False
+        base = gitdir if bare else repository
+    return os.path.abspath(os.path.normpath(base / candidate))
+
+
+def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
+    """Ask Git itself for the effective configuration, origins included.
+
+    The textual walk cannot know every include rule (comments, quoting, ``includeIf`` conditions,
+    more than one level). ``git config --list --show-origin`` reports what Git actually resolved, so a
+    dependency is found even when it lives in a file the audit never opened — and the origin path
+    tells us when the configuration file itself sits in the tree.
+    """
+    found: list[dict] = []
+    try:
+        completed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repository),
+                "-c",
+                "core.quotePath=false",
+                "config",
+                "--null",
+                "--list",
+                "--show-origin",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [
+            {
+                "file": str(repository / ".git" / "config"),
+                "line": 0,
+                "status": True,
+                "text": f"configuration could not be read ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if completed.returncode != 0:
+        detail = (completed.stderr or "").strip().splitlines()
+        return [
+            {
+                "file": str(repository / ".git" / "config"),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"git config exited {completed.returncode}"
+                    + (f": {detail[0][:120]}" if detail else "")
+                    + "; configuration NOT audited"
+                ),
+            }
+        ]
+    # `--null` alternates records: `origin`, then `key\nvalue`. Splitting on NUL therefore yields
+    # an even-length list of origins and payloads, not self-contained records.
+    fields = completed.stdout.split("\0")
+    for index in range(0, len(fields) - 1, 2):
+        origin = fields[index]
+        payload = fields[index + 1]
+        if not origin or not payload:
+            continue
+        key, _, value = payload.partition("\n")
+        if _matches(value, needle):
+            found.append({"file": origin, "line": 0, "text": f"{key} = {value}"})
+            continue
+        # A relative value can never contain an absolute needle as text, yet it can still point into
+        # the tree. Git runs hooks from the worktree root (or $GIT_DIR for a bare repository), which
+        # is what a relative `core.hooksPath` is relative to.
+        resolved = _resolve_config_path(repository, key, value)
+        if resolved and _matches(resolved, needle):
+            found.append(
+                {"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {resolved})"}
+            )
+            continue
+        if _matches(origin, needle):
+            found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
+    return found
+
+
+def scan_git_config(repository: Path, needle: str) -> list[dict]:
+    """Findings for Git configuration that points into the tree.
+
+    Discovery prunes ``.git``, the pointer scan reads only the ``gitdir`` line, and neither
+    ``git grep`` nor ``git ls-files`` reports configuration. A surviving repository with
+    ``core.hooksPath = /srv/old/hooks`` therefore read as clean while deleting the tree removed its
+    hooks. ``include.path``/``includeIf.*.path`` are followed with a bound, since an include is
+    configuration too and can carry the reference.
+    """
+    found: list[dict] = []
+    gitdir = _git_dir(repository)
+    if gitdir is None:
+        return found
+    common = _common_git_dir(gitdir)
+    pending: list[Path] = [common / "config"]
+    worktree_config = gitdir / "config.worktree"
+    if worktree_config.exists():
+        pending.append(worktree_config)
+    visited: set[str] = set()
+    while pending and len(visited) < MAX_ALTERNATE_CHAIN:
+        config = pending.pop()
+        key = str(config)
+        if key in visited:
+            continue
+        visited.add(key)
+        found.extend(_link_hits(config, needle))
+        try:
+            info = config.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(config),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            raw = config.read_bytes()
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(config),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be read ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        for number, line in enumerate(raw.decode("utf-8", "ignore").splitlines(), start=1):
+            text = line.strip()
+            if not text or text.startswith(("#", ";")):
+                continue
+            if _matches(text, needle):
+                found.append({"file": str(config), "line": number, "text": text})
+                continue
+            name, _, value = text.partition("=")
+            if name.strip().lower() not in ("path",) or not value.strip():
+                continue
+            included = _strip_config_comment(value.strip()).strip('"')
+            if not included:
+                continue
+            expanded = os.path.expanduser(included)
+            lexical = os.path.abspath(
+                os.path.normpath(
+                    expanded if Path(expanded).is_absolute() else str(config.parent / expanded)
+                )
+            )
+            if _matches(lexical, needle) or _matches(included, needle):
+                found.append(
+                    {"file": str(config), "line": number, "text": f"include -> {included}"}
+                )
+                continue
+            try:
+                real = str(Path(lexical).resolve())
+            except (OSError, RuntimeError):
+                found.append(
+                    {
+                        "file": str(config),
+                        "line": number,
+                        "status": True,
+                        "text": "an included configuration could not be resolved; NOT audited",
+                    }
+                )
+                continue
+            if real != lexical and _matches(real, needle):
+                found.append(
+                    {
+                        "file": str(config),
+                        "line": number,
+                        "text": f"include -> {included} (resolves to {real})",
+                    }
+                )
+                continue
+            pending.append(Path(lexical))
+    if pending:
+        found.append(
+            {
+                "file": str(common / "config"),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"{len(pending)} configuration file(s) remained uninspected "
+                    f"(include limit {MAX_ALTERNATE_CHAIN}); NOT fully audited"
+                ),
+            }
+        )
+    return found
+
+
+def scan_alternates(repository: Path, needle: str) -> list[dict]:
+    """Findings for a checkout whose object database borrows from another repository.
+
+    ``git clone --shared`` (and ``--reference``) records the borrowed object store in
+    ``<gitdir>/objects/info/alternates``, one path per line. Those paths are relative to the
+    **object database** (``<gitdir>/objects``), not to the checkout, and an alternate may itself
+    carry alternates. ``git grep`` and ``git ls-files`` never read that file, so a surviving clone
+    with clean worktree files certified a repository whose objects live in the tree being deleted —
+    and deleting the tree corrupts the clone. Chains are followed with a bound; Git history is never
+    traversed.
+    """
+    found: list[dict] = []
+    gitdir = _git_dir(repository)
+    if gitdir is None:
+        return found
+    pending: list[Path] = [_common_git_dir(gitdir) / "objects"]
+    visited: set[str] = set()
+    while pending and len(visited) < MAX_ALTERNATE_CHAIN:
+        current = pending.pop()
+        key = str(current)
+        if key in visited:
+            continue
+        visited.add(key)
+        # The object store itself can be the dependency: `.git/objects` as a directory symlink into
+        # the tree leaves nothing behind in `info/alternates`, and discovery prunes `.git`, so this
+        # was the one hop that neither the link walk nor the alternates walk looked at.
+        found.extend(_link_hits(current, needle))
+        index = current / "info" / "alternates"
+        # The index file itself can be the dependency: a link to an alternates file means deleting
+        # the tree removes the pointer that keeps the borrowed objects reachable.
+        found.extend(_link_hits(index, needle))
+        try:
+            info = index.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(index),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            raw = index.read_bytes()
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(index),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be read ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        for entry in raw.decode("utf-8", "ignore").splitlines():
+            entry = entry.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            lexical = os.path.abspath(
+                os.path.normpath(entry if Path(entry).is_absolute() else str(current / entry))
+            )
+            if _matches(lexical, needle) or _matches(entry, needle):
+                found.append({"file": str(index), "line": 0, "text": f"alternate -> {entry}"})
+                continue
+            try:
+                real = str(Path(lexical).resolve())
+            except (OSError, RuntimeError):
+                found.append(
+                    {
+                        "file": str(index),
+                        "line": 0,
+                        "status": True,
+                        "text": "an alternate object store could not be resolved; NOT audited",
+                    }
+                )
+                continue
+            if real != lexical and _matches(real, needle):
+                found.append(
+                    {
+                        "file": str(index),
+                        "line": 0,
+                        "text": f"alternate -> {entry} (resolves to {real})",
+                    }
+                )
+                continue
+            pending.append(Path(lexical))
+    # The bound protects against a hostile or cyclic graph; it must never turn into a silent gap.
+    if pending:
+        found.append(
+            {
+                "file": str(index) if pending else "<alternates>",
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"{len(pending)} alternate object store(s) remained uninspected "
+                    f"(chain limit {MAX_ALTERNATE_CHAIN}); NOT fully audited"
+                ),
+            }
+        )
+    return found
+
+
+def scan_file(path: Path, needle: str) -> list[dict]:
+    """Return every line of ``path`` that mentions ``needle``.
+
+    Only regular files are read: opening a FIFO with no writer blocks forever, and a
+    device node would never end.
+    """
+    hits: list[dict] = []
+    # A symlink INTO the tree is a dependency even when its own content says nothing: the needle sits
+    # in the link target, directly or through a further link.
+    # `/etc/systemd/system/foo.service -> /srv/old/deploy/foo.service` was clean.
+    hits.extend(_link_hits(path, needle))
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return hits  # vanished between listing and stat: nothing to inspect
+    except OSError as exc:
+        # A directory can be listable while search permission on it is denied, which makes every
+        # file's stat fail. Silence here would call an uninspected tree clean.
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if not stat.S_ISREG(mode):
+        return hits
+    try:
+        if path.stat().st_size > MAX_SCAN_BYTES:
+            # Skipping it silently would call an uninspected file clean.
+            return [
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": f"larger than {MAX_SCAN_BYTES} bytes; NOT audited",
+                }
+            ]
+    except FileNotFoundError:
+        return hits
+    except OSError as exc:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"size could not be read ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    probe = _is_probably_text(path)
+    if probe is None:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "could not be probed for content; NOT audited",
+            }
+        ]
+    if not probe:
+        return hits
+    try:
+        text = path.read_text(errors="ignore")
+    except OSError as exc:
+        # Readable enough to stat but not to read: reporting nothing would call this clean.
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"could not read this file ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    for number, line in enumerate(text.splitlines(), start=1):
+        if _matches(line, needle):
+            hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
+    return hits
+
+
+def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict]:
+    """Scan every text file under ``root``, skipping VCS/vendor directories."""
+    hits: list[dict] = []
+    # Inspect the external name before resolve/exclude erase a root link into the audited tree.
+    # The excluded tree's own path is not an external dependency, even if it is itself a link.
+    lexical_root = Path(os.path.abspath(root))
+    # Not only when the root is a link: `/opt/active/home` is a plain directory whose *parent*
+    # links into the tree, and the resolve() below erases that before os.walk sees anything.
+    # scan_file, not the link check alone: a root that is a link to a file still has content.
+    if exclude is None or lexical_root != exclude:
+        hits.extend(scan_file(root, needle))
+    if not root.is_dir():
+        return hits
+    root = root.resolve()
+    skipped_dirs = 0
+    unreadable_dirs: list[str] = []
+
+    def on_error(error: OSError) -> None:
+        # os.walk silently prunes a directory it cannot list, which reads as "clean".
+        unreadable_dirs.append(str(getattr(error, "filename", "?")))
+
+    linked_dirs: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=on_error):
+        current = Path(dirpath)
+        # Exclusion FIRST. Counting prunes or inspecting symlinks before this check made the excluded
+        # checkout's own `models/` directory produce an "incomplete audit" note about itself, and a
+        # directory symlink inside it a self-reference — exit 6 or 1 caused by the tree we skip.
+        if exclude and (current == exclude or exclude in current.parents):
+            dirnames[:] = []
+            continue
+        # os.walk does not descend into directory symlinks, and they are absent from `filenames`,
+        # so they were neither scanned nor counted as pruned: `~/.config/app -> /srv/old` produced a
+        # silent clean result in both directions.
+        for name in dirnames:
+            candidate = Path(dirpath) / name
+            if candidate.is_symlink():
+                linked_dirs.append(str(candidate))
+                hits.extend(_link_hits(candidate, needle))
+        skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
+        current = Path(dirpath)
+        if exclude and (current == exclude or exclude in current.parents):
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            hits.extend(scan_file(current / name, needle))
+    if unreadable_dirs:
+        hits.append(
+            {
+                "file": f"{root}/<{len(unreadable_dirs)} unreadable directories>",
+                "status": True,
+                "line": 0,
+                "text": (
+                    "directories that could not be listed were NOT scanned: "
+                    + ", ".join(unreadable_dirs[:5])
+                ),
+            }
+        )
+    if linked_dirs:
+        hits.append(
+            {
+                "file": f"{root}/<{len(linked_dirs)} symlinked directories>",
+                "status": True,
+                "line": 0,
+                "text": (
+                    "directory symlinks were not descended (os.walk does not follow them) and their "
+                    "contents were NOT scanned: " + ", ".join(linked_dirs[:5])
+                ),
+            }
+        )
+    if skipped_dirs:
+        hits.append(
+            {
+                "file": f"{root}/<{skipped_dirs} pruned directories>",
+                "status": True,
+                "line": 0,
+                "text": (
+                    "vendor/cache directories were pruned by name (SKIP_DIR_NAMES) and were not "
+                    "scanned; pass an explicit root if one of them matters"
+                ),
+            }
+        )
+    return hits
+
+
+def scan_units(dirs, needle: str) -> list[dict]:
+    """Scan systemd unit files *and drop-ins* in the given directories.
+
+    Drop-ins (``<unit>.service.d/override.conf``) are the standard way to override
+    ``WorkingDirectory`` or ``EnvironmentFile`` without editing the unit, so skipping them
+    would report a unit clean while it still starts from the deleted path.
+    """
+    hits: list[dict] = []
+    for directory in dirs:
+        base = Path(directory).expanduser()
+        # The root can be the dependency itself: `--units-dir -> /srv/old/systemd`. iterdir()
+        # follows that link, so the tree's units were listed and read while the link — the one
+        # external dependency in this scan — was never judged, and the units themselves need not
+        # spell the audited path. Inspect it before is_dir(), which also drops a dangling link.
+        hits.extend(_link_hits(base, needle))
+        if not base.is_dir():
+            continue
+        try:
+            entries = sorted(base.iterdir())
+        except OSError as exc:
+            hits.append(
+                {
+                    "file": str(base),
+                    "line": 0,
+                    "status": True,
+                    "text": f"unit directory could not be listed ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        # Every unit type, not just services: a `.path` unit watching a directory under the
+        # deleted tree, or a `.mount` unit naming it, is a live reference.
+        for entry in entries:
+            # Directory links themselves can depend on the old tree even when their files do not
+            # spell its path. Inspect before is_dir(), which also filters out dangling links.
+            if entry.suffix in {".d", ".wants", ".requires"} and entry.is_symlink():
+                hits.extend(scan_file(entry, needle))
+            if entry.is_dir() and entry.suffix in {".d", ".wants", ".requires"}:
+                try:
+                    # Path.glob swallows an unlistable directory, so the except below would never
+                    # fire; iterdir propagates the error instead.
+                    dropins = sorted(
+                        d
+                        for d in entry.iterdir()
+                        if (
+                            d.suffix == ".conf"
+                            if entry.suffix == ".d"
+                            else d.suffix in UNIT_SUFFIXES
+                        )
+                        and (d.is_symlink() or d.is_file())
+                    )
+                except OSError:
+                    dropins = []
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": "drop-in directory could not be listed; NOT audited",
+                        }
+                    )
+                for conf in dropins:
+                    hits.extend(scan_file(conf, needle))
+            elif entry.suffix in UNIT_SUFFIXES and (entry.is_symlink() or entry.is_file()):
+                hits.extend(scan_file(entry, needle))
+    return hits
+
+
+def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[dict]:
+    """Scan cron roots (directories *or* files such as /etc/crontab) and the user crontab.
+
+    `crontab_note` is set when the user crontab could not be READ. That is not the same as an empty
+    crontab: an unreadable one is an unscanned category, and a deletion gate that reports "safe to
+    remove" from an unscanned category is the one mistake it must never make.
+    """
+    hits: list[dict] = []
+    if crontab_note:
+        hits.append(
+            {"file": "<user crontab>", "status": True, "line": 0, "text": crontab_note}
+        )
+    for entry in dirs:
+        path = Path(entry).expanduser()
+        if path.is_file():
+            hits.extend(scan_file(path, needle))
+        else:
+            hits.extend(scan_tree(path, needle))
+    for number, line in enumerate(crontab_lines, start=1):
+        if _matches(line, needle):
+            hits.append({"file": "crontab", "line": number, "text": line.strip()[:200]})
+    return hits
+
+
+def scan_processes(proc_root: Path, needle: str) -> list[dict]:
+    """Find running processes whose cwd or command line mentions the path.
+
+    A process that was started from the directory keeps the directory alive even after the
+    files are gone — and it is the classic reason a "deleted" tree is still in use.
+    """
+    hits: list[dict] = []
+    unreadable = 0
+    root = Path(proc_root)
+    if not root.is_dir():
+        return hits
+    for entry in root.iterdir():
+        if not entry.name.isdigit() or entry.name in {str(p) for p in SELF_PIDS}:
+            continue
+        cwd = ""
+        try:
+            cwd = os.readlink(entry / "cwd")
+        except (FileNotFoundError, ProcessLookupError):
+            pass  # the process ended or has no cwd: nothing to inspect
+        except OSError:
+            # Permission denied or hidepid: the process was NOT inspected, and reading that as
+            # "no match" is the fail-open a deletion gate must never take.
+            unreadable += 1
+        if _matches(cwd, needle):
+            hits.append({"file": f"{root}/{entry.name}/cwd", "line": 0, "text": cwd})
+            continue
+        try:
+            cmdline = (
+                (entry / "cmdline")
+                .read_bytes()
+                .replace(b"\x00", b" ")
+                .decode(errors="ignore")
+            )
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # the process ended between listing and reading: nothing to inspect
+        except OSError:
+            # Readable cwd but an unreadable command line: counting it as "no match" would call
+            # a possibly-live reference clean.
+            unreadable += 1
+            continue
+        # PID exclusion above says "this is us"; a substring test on the script name does not.
+        # `tail -f …/audit_legacy_references.py.log /srv/old/data` is a real dependency and was
+        # skipped merely for mentioning the script.
+        # Only skip an ancestor's command line when it actually contains our own invocation. A
+        # supervisor that happens to sit in the ancestry and runs `/srv/old/supervisor.py` from a
+        # different directory has an independent dependency, and skipping its command line
+        # discarded exactly that.
+        # For an ANCESTOR the script's name is enough: it is our own invoker by construction, so
+        # `python3 scripts/audit_legacy_references.py --path …` (relative, the documented invocation)
+        # must be exempt just like the absolute form. Matching the bare name was wrong for arbitrary
+        # processes — `tail -f …/audit_legacy_references.py.log` is a real dependency — which is why
+        # that removal stands; here the PID set already proves the process is in our own chain.
+        if int(entry.name) in CMDLINE_EXEMPT_PIDS and (
+            SELF_EXCLUDE in cmdline or SELF_NAME in cmdline
+        ):
+            continue
+        if _matches(cmdline, needle):
+            hits.append(
+                {
+                    "file": f"{root}/{entry.name}/cmdline",
+                    "line": 0,
+                    "text": cmdline.strip()[:200],
+                }
+            )
+    if unreadable:
+        hits.append(
+            {
+                "file": f"{root}/<{unreadable} processes>",
+                "status": True,
+                "line": 0,
+                "text": (
+                    f"{unreadable} process(es) could not be inspected (permission or hidepid); "
+                    "run the audit as a user that can read their cwd"
+                ),
+            }
+        )
+    return hits
+
+
+def find_repos(
+    repos_root: Path, exclude: Path | None = None, unreadable: list[str] | None = None
+) -> list[Path]:
+    """Every git checkout at or below ``repos_root`` (nested ones included).
+
+    A checkout one level deeper than ``repos_root`` used to be skipped silently, which let
+    the gate report "safe to remove" while a live reference sat in a nested repository.
+    """
+    found: list[Path] = []
+    # Resolve BEFORE walking: a relative `--repos-root .` yields relative candidates while `exclude`
+    # is absolute, so the old checkout never matched and was reported as its own external dependency.
+    root = Path(repos_root).expanduser().resolve()
+    if not root.is_dir():
+        return found
+    if exclude is not None and root == exclude:
+        # The caller pointed the search at the tree that is about to be deleted, and the walk below
+        # excludes exactly that tree. Returning an empty list would certify a search that inspected
+        # nothing outside the tree — the fail-open this gate exists to prevent.
+        if unreadable is not None:
+            unreadable.append(f"{root} (the repository root IS the audited tree)")
+        return found
+
+    # Deliberately narrower than SKIP_DIR_NAMES: pruning ".local"/".cache" here hid real
+    # checkouts, and a repository is cheap to find compared to missing one entirely.
+    def on_error(error: OSError) -> None:
+        # The caller's collector, not a local list: a local one would be filled and dropped.
+        if unreadable is not None:
+            unreadable.append(str(getattr(error, "filename", "?")))
+
+    linked: list[str] = []
+    pruned: list[str] = []
+    for dirpath, dirnames, _ in os.walk(root, onerror=on_error):
+        # A directory symlink is not descended by os.walk, so a checkout reachable only through it
+        # was neither searched nor recorded — the same blind spot scan_tree had. Exclusion comes
+        # first so the tree we deliberately skip cannot report itself.
+        current = Path(dirpath)
+        if exclude and (current == exclude or exclude in current.parents):
+            dirnames[:] = []
+            continue
+        for name in dirnames:
+            if (current / name).is_symlink():
+                linked.append(str(current / name))
+        # .git is repository metadata, not another checkout. Other pruned names can hide real
+        # consumers: retain the performance bound, but never certify their omission as clean.
+        pruned.extend(str(current / d) for d in dirnames if d in REPO_SEARCH_SKIP - {".git"})
+        dirnames[:] = [d for d in dirnames if d not in REPO_SEARCH_SKIP]
+        try:
+            entries = os.listdir(current)
+        except OSError as exc:
+            on_error(exc)
+            continue
+        if ".git" in entries:
+            found.append(current)
+            # Keep descending: an independent clone can live *inside* another checkout
+            # (tools/dep), and the parent's `git grep` cannot see it because those files are
+            # untracked there.
+    if linked and unreadable is not None:
+        unreadable.append(
+            f"<{len(linked)} symlinked directories not searched>: " + ", ".join(linked[:5])
+        )
+    if pruned and unreadable is not None:
+        unreadable.append(
+            f"<{len(pruned)} pruned directories not searched>: " + ", ".join(pruned[:5])
+        )
+    return found
+
+
+def scan_repos(
+    repos_root: Path, needle: str, exclude: Path | None = None
+) -> list[dict]:
+    """Scan tracked, untracked and ignored files in every checkout under ``repos_root``.
+
+    Failures are recorded as findings rather than skipped: ``git grep`` exits 1 on
+    "no match" and >1 on error, and a repo that could not be audited must not read as clean
+    — a deletion gate that fails open is worse than no gate.
+    """
+    hits: list[dict] = []
+    # The repository root can be a link into the tree as well. find_repos() resolves it before
+    # walking, so that link was erased before anything judged it, and the exclusion then skipped
+    # every entry: a clean "no repositories" for a root that points straight into the tree.
+    hits.extend(_link_hits(Path(os.path.abspath(Path(repos_root).expanduser())), needle))
+    unreadable: list[str] = []
+    found = find_repos(repos_root, exclude=exclude, unreadable=unreadable)
+    if unreadable:
+        # A directory the walk could not list is not "no repositories here".
+        hits.append(
+            {
+                "file": f"{repos_root}/<{len(unreadable)} unscanned directories>",
+                "status": True,
+                "line": 0,
+                "text": "directories that were NOT searched for repositories: "
+                + ", ".join(unreadable[:5]),
+            }
+        )
+    for candidate in found:
+        # A linked worktree or a submodule is a checkout whose Git metadata lives elsewhere. The
+        # pointer is the only trace of that dependency, and git grep never reads it.
+        hits.extend(scan_git_pointer(candidate, needle))
+        # A shared/reference clone borrows its object store; that pointer is not worktree content.
+        hits.extend(scan_alternates(candidate, needle))
+        # Configuration is a dependency too, and git never reports it as one.
+        hits.extend(scan_git_config(candidate, needle))
+        hits.extend(scan_git_config_semantics(candidate, needle))
+        # When the audited tree sits inside this checkout, `git grep` would walk into it and report
+        # the tree's own files as external dependencies — defeating the self-exclusion and scanning
+        # its large runtime assets. Exclude that subtree as a pathspec.
+        pathspec: list[str] = []
+        if exclude is not None:
+            try:
+                relative = exclude.resolve().relative_to(candidate.resolve())
+            except (ValueError, OSError):
+                relative = None
+            if relative is not None and relative.parts:
+                pathspec = ["--", f":(exclude){relative.as_posix()}"]
+        try:
+            completed = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(candidate),
+                    "grep",
+                    # `color.grep=always` wraps matches in ANSI escapes; the escape before the needle
+                    # ends in `m`, which the leading-boundary check reads as a path character, so a
+                    # real reference `git` found was reported by this scanner as absent.
+                    "--color=never",
+                    "-I",
+                    "--line-number",
+                    # --untracked alone still skips .gitignore'd files; a gitignored .env can
+                    # hold the only reference.
+                    "--untracked",
+                    "--no-exclude-standard",
+                    "--fixed-strings",
+                    needle,
+                    *pathspec,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            hits.append(
+                {
+                    "file": f"{candidate.name}/<unaudited>",
+                    "status": True,
+                    "line": 0,
+                    "text": f"git grep failed ({exc.__class__.__name__}); repository not audited",
+                }
+            )
+            continue
+        # git grep never reads symlinks, tracked OR untracked. Inventory both (including ignored
+        # files), then scan each link's target and content. A failed inventory is not a clean repo.
+        try:
+            links = subprocess.run(
+                ["git", "-C", str(candidate), "ls-files", "--cached", "--others", "-z", *pathspec],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            links = None
+            detail = exc.__class__.__name__
+        else:
+            detail = f"exit {links.returncode}"
+        if links is None or links.returncode != 0:
+            hits.append(
+                {
+                    "file": f"{candidate}/<unaudited symlinks>",
+                    "line": 0,
+                    "status": True,
+                    "text": f"git ls-files failed ({detail}); symlinks NOT audited",
+                }
+            )
+        else:
+            for path in set(links.stdout.split("\0")) - {""}:
+                link = candidate / path
+                try:
+                    mode = link.lstat().st_mode
+                except FileNotFoundError:
+                    continue  # a tracked file can legitimately be deleted in the worktree
+                except OSError as exc:
+                    hits.append(
+                        {
+                            "file": str(link),
+                            "line": 0,
+                            "status": True,
+                            "text": f"file type could not be read ({exc.__class__.__name__}); NOT audited",
+                        }
+                    )
+                    continue
+                if stat.S_ISLNK(mode):
+                    hits.extend(scan_file(link, needle))
+
+        # Git can emit read/stat errors yet exit 1 (no matches) or 0 (another file matched).
+        # Exit status alone therefore cannot establish a complete scan. Keep actual hits too.
+        if completed.stderr.strip():
+            hits.append(
+                {
+                    "file": f"{candidate}/<unaudited content>",
+                    "line": 0,
+                    "status": True,
+                    "text": "git grep reported diagnostics; repository NOT fully audited",
+                }
+            )
+        if completed.returncode == 1:
+            continue  # no matches; any diagnostics above still prevent a clean audit
+        # returncode 1 is "searched, no match". Anything else — including a negative code from a
+        # signal such as the OOM killer — means the repository was not audited.
+        if completed.returncode not in (0, 1):
+            hits.append(
+                {
+                    "file": f"{candidate.name}/<unaudited>",
+                    "line": 0,
+                    "status": True,
+                    "text": f"git grep exited {completed.returncode}; repository not audited",
+                }
+            )
+            continue
+        for line in completed.stdout.splitlines():
+            # git grep --line-number emits "path:lineno:match"; the number is worth keeping.
+            parts = line.split(":", 2)
+            if len(parts) == 3:
+                location, lineno, text = parts
+                number = int(lineno) if lineno.isdigit() else 0
+            else:
+                location, number, text = parts[0], 0, ""
+            # `git grep --fixed-strings` is a plain substring match, so a needle of /srv/old
+            # also hits /srv/old-loop. The boundary test is what makes the finding real.
+            if not _matches(text, needle):
+                continue
+            hits.append(
+                {
+                    "file": f"{candidate.name}/{location}",
+                    "line": number,
+                    "text": text.strip()[:200],
+                }
+            )
+    return hits
+
+
+def normalize_needle(raw: str) -> str:
+    """The canonical string to search for.
+
+    ``--path "/srv/old "`` with a stray space from a copy-paste matched nothing anywhere and let
+    the gate reach exit 0 "safe to remove" for a tree that live units still reference — the one
+    way this tool must never be wrong. Whitespace is stripped, ``~`` expanded, ``.``/``..``
+    resolved and a trailing slash dropped.
+    """
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    path = Path(cleaned).expanduser()
+    # Lexical only. `resolve()` follows symlinks, which would rewrite the needle: with /srv/old a
+    # link to /mnt/checkout, a unit containing `WorkingDirectory=/srv/old` would be missed and the
+    # gate could answer "safe to remove" for a path a live unit depends on. normpath collapses
+    # "..", "." and duplicate separators without touching a single link.
+    if not path.is_absolute():
+        raise ValueError(
+            f"--path must be absolute, got {raw!r}: a relative needle such as '.' can never match "
+            "a unit's WorkingDirectory, so the run would report a live tree as safe"
+        )
+    needle = os.path.normpath(str(path)).rstrip("/") or "/"
+    return needle
+
+
+def collect(args) -> dict:
+    needle = normalize_needle(str(args.path))
+    root = Path(needle) if needle else Path("/")
+    return {
+        "needle": needle,
+        "units": scan_units(args.units_dir, needle),
+        "cron": scan_cron(
+            args.cron_dir, args.crontab_lines, needle, getattr(args, "crontab_note", "")
+        ),
+        "processes": scan_processes(Path(args.proc_root), needle),
+        # None means "not scanned" — reporting it as an empty list would read as "checked,
+        # clean", which is the one mistake a deletion gate must never make.
+        "repos": scan_repos(Path(args.repos_root).expanduser(), needle, exclude=root)
+        if args.repos_root
+        else None,
+        "dotfiles": scan_tree(Path(args.home).expanduser(), needle, exclude=root)
+        if args.home
+        else None,
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    parser.add_argument(
+        "--path", required=True, help="the absolute path that must disappear"
+    )
+    # No list defaults here: with action="append", argparse appends to the default, so a
+    # caller scoping the scan would silently ALSO scan the host's real unit directories.
+    parser.add_argument(
+        "--units-dir",
+        action="append",
+        default=None,
+        help="systemd unit directories (repeatable; default: the host's)",
+    )
+    parser.add_argument(
+        "--cron-dir",
+        action="append",
+        default=None,
+        help="cron directories (repeatable; default: the host's)",
+    )
+    parser.add_argument("--proc-root", default="/proc", help="process table root")
+    parser.add_argument(
+        "--repos-root", default=None, help="scan git checkouts under this directory"
+    )
+    parser.add_argument(
+        "--home", default=None, help="scan dotfiles/configs under this directory"
+    )
+    parser.add_argument(
+        "--no-crontab",
+        action="store_true",
+        help="skip the current user's crontab (keeps a scan hermetic in tests)",
+    )
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    args = parser.parse_args(argv)
+
+    if not args.path.strip():
+        parser.error("--path must not be empty")
+    if not Path(args.path.strip()).expanduser().is_absolute():
+        parser.error(
+            "--path must be an absolute path: a relative needle such as '.' can never match a "
+            "unit's WorkingDirectory, and the run would declare a live tree safe"
+        )
+
+    args.units_explicit = args.units_dir is not None
+    args.cron_explicit = args.cron_dir is not None
+    args.home_explicit = args.home is not None
+    args.repos_explicit = args.repos_root is not None
+    if args.units_dir is None:
+        args.units_dir = default_unit_dirs()
+    if args.cron_dir is None:
+        # /etc/crontab is the *system* crontab file, not a directory, and it is where
+        # distro- and admin-level jobs usually live.
+        args.cron_dir = list(DEFAULT_CRON_ROOTS)
+
+    if args.no_crontab:
+        args.crontab_lines = []
+    else:
+        # "no crontab for <user>" is a complete answer (this user has none); every other non-zero
+        # exit, and any failure to run the command at all, means the crontab was NOT read. Treating
+        # both as an empty list made a broken `crontab` binary produce "the path is safe to remove"
+        # with exit 0 — measured 2026-12-08 with a stub that exits 1.
+        args.crontab_lines = []
+        args.crontab_note = ""
+        try:
+            completed = subprocess.run(
+                ["crontab", "-l"], capture_output=True, text=True, timeout=30
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            args.crontab_note = f"the user crontab could not be read ({error.__class__.__name__})"
+        else:
+            stderr = (completed.stderr or "").strip()
+            if completed.returncode == 0:
+                args.crontab_lines = completed.stdout.splitlines()
+            elif "no crontab for" in stderr.lower():
+                pass  # a real, empty answer
+            else:
+                detail = stderr.splitlines()[0][:120] if stderr else f"exit {completed.returncode}"
+                args.crontab_note = f"the user crontab could not be read ({detail})"
+
+    report = collect(args)
+
+    # A root the caller named explicitly but that does not exist must not read as "none, clean":
+    # a typo'd `--home /home/flpi` produced a final exit 0 "safe to remove". Defaults are exempt —
+    # /etc/cron.monthly legitimately need not exist.
+    # Existence is not enough: a regular FILE passed as --home / --repos-root / --units-dir exists,
+    # so the check passed while the scanner returned an empty list for it — a clean result for an
+    # unscanned category. `--cron-dir` legitimately accepts files (/etc/crontab) and `--proc-root`
+    # was never validated at all.
+    def _bad_root(key: str, value, explicit: bool) -> bool:
+        if not explicit or not value:
+            return False
+        entries = value if isinstance(value, list) else [value]
+        wants_dir = key in {"units", "dotfiles", "repos", "processes"}
+        for entry in entries:
+            path = Path(entry).expanduser()
+            if not path.exists():
+                return True
+            if wants_dir and not path.is_dir():
+                return True
+        return False
+
+    missing = [
+        (key, value)
+        for key, value, explicit in (
+            ("units", args.units_dir, args.units_explicit),
+            ("cron", args.cron_dir, args.cron_explicit),
+            ("dotfiles", args.home, args.home_explicit),
+            ("repos", args.repos_root, args.repos_explicit),
+            ("processes", args.proc_root, True),
+        )
+        if _bad_root(key, value, explicit)
+    ]
+    for key, value in missing:
+        shown = ", ".join(str(entry) for entry in (value if isinstance(value, list) else [value]))
+        note = {
+            "file": f"<{key} root>",
+            "status": True,
+            "line": 0,
+            "text": (
+                f"a root you named explicitly is missing or is not a directory: {shown} — nothing "
+                "was scanned there, so this is not a clean audit"
+            ),
+        }
+        report[key] = (report[key] or []) + [note]
+
+    # A root the caller named that lies inside the tree is the same non-answer as a missing one.
+    # Everything it holds is deleted along with the path, so a clean result there is not evidence
+    # about what still depends on the path — and it used to end in exit 0 "safe to remove", which
+    # is the one verdict this gate must never reach from a scan that could not prove anything.
+    # Explicit roots only, exactly like the existence check: the host defaults are not the caller's
+    # declaration of scope, and a default that happens to sit inside the tree must not make a
+    # scoped run incomplete.
+    trees = [Path(report["needle"])]
+    try:
+        resolved_tree = Path(report["needle"]).resolve()
+    except (OSError, RuntimeError):
+        resolved_tree = trees[0]
+    if resolved_tree not in trees:
+        trees.append(resolved_tree)
+
+    def _inside_tree(entry) -> tuple[Path, Path, bool] | None:
+        """``(root, tree, is_the_tree)`` when ``entry`` sits at or below the audited path."""
+        path = Path(entry).expanduser()
+        if not path.exists():
+            return None  # the missing-root note above already covers it
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            return None  # it cannot be placed; that is not evidence it is outside the tree
+        for tree in trees:
+            if resolved == tree:
+                return path, tree, True
+            if tree in resolved.parents:
+                return path, tree, False
+        return None
+
+    for key, value, explicit in (
+        ("units", args.units_dir, args.units_explicit),
+        ("cron", args.cron_dir, args.cron_explicit),
+        ("dotfiles", args.home, args.home_explicit),
+        ("repos", args.repos_root, args.repos_explicit),
+        ("processes", args.proc_root, True),
+    ):
+        if not explicit or not value:
+            continue
+        for entry in value if isinstance(value, list) else [value]:
+            relation = _inside_tree(entry)
+            if relation is None:
+                continue
+            path, tree, is_the_tree = relation
+            if is_the_tree:
+                detail = (
+                    f"this root IS the path that is about to be deleted ({path}): nothing outside "
+                    "it was scanned, so no dependency outside that path could have been found — "
+                    "this is not a clean audit"
+                )
+            else:
+                detail = (
+                    "this root lies inside the path that is about to be deleted "
+                    f"({path} → {tree}): it disappears with that path, so a clean result there "
+                    "proves nothing about what still depends on it — this is not a clean audit"
+                )
+            report[key] = (report[key] or []) + [
+                {"file": str(path), "status": True, "line": 0, "text": detail}
+            ]
+
+    categories = {
+        k: v
+        for k, v in report.items()
+        if k != "needle" and (isinstance(v, list) or v is None)
+    }
+    # Status notes ("<N pruned directories>", "<unaudited>") describe what was NOT scanned. They
+    # must never count as references: otherwise a summary line alone drives exit 1 and the
+    # documented exit 6 ("incomplete audit") becomes unreachable.
+    notes = [h for v in categories.values() if v for h in v if h.get("status")]
+    clean = {
+        key: ([h for h in value if not h.get("status")] if value else value)
+        for key, value in categories.items()
+    }
+    total = sum(len(v) for v in clean.values() if v)
+
+    if args.json:
+        print(
+            json.dumps(
+                {"needle": report["needle"], "total": total, **clean, "notes": notes},
+                indent=2,
+            )
+        )
+        if total:
+            return 1
+        return 6 if notes or any(v is None for v in categories.values()) else 0
+
+    print(f"looking for references to: {report['needle']}\n")
+    labels = {
+        "units": "systemd units",
+        "cron": "cron",
+        "processes": "running processes",
+        "repos": "other git repositories",
+        "dotfiles": "home config files",
+    }
+    for key, hits in clean.items():
+        if hits is None:
+            print(
+                f"{labels.get(key, key):<24} NOT SCANNED (pass --repos-root / --home)"
+            )
+            continue
+        print(f"{labels.get(key, key):<24} {len(hits) if hits else 'none'}")
+        for hit in hits[:10]:
+            print(f"    {hit['file']}:{hit['line']}  {hit['text']}")
+    print()
+    if total:
+        print(f"{total} reference(s) found — do NOT delete the path yet.")
+        return 1
+    if notes:
+        for note in notes:
+            print(f"NOT SCANNED: {note['file']} — {note['text']}")
+        print()
+        print("this is not a clean audit (exit 6).")
+        return 6
+    partial = [key for key, hits in clean.items() if hits is None]
+    if partial:
+        print(
+            "no references found in what was scanned, but "
+            + ", ".join(partial)
+            + " was/were NOT scanned — this is not a clean audit (exit 6)."
+        )
+        return 6
+    print(
+        "no references found — the path is safe to remove (from this host's perspective)."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
