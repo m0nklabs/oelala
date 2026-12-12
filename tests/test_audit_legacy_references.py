@@ -2160,3 +2160,64 @@ def test_a_unit_link_that_traverses_the_tree_is_a_reference(tmp_path):
 
     assert any(not hit.get("status") for hit in hits), hits
     assert any("traverses" in hit["text"] for hit in hits), hits
+
+
+def test_an_include_with_a_trailing_comment_is_followed(tmp_path):
+    """`path = …/shared.conf # shared settings` is valid git; the comment is not part of the name."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    shared = _write(
+        tmp_path / "outside" / "shared.conf",
+        f"[core]\n\thooksPath = {tmp_path / 'old-checkout'}/hooks\n",
+    )
+    (clone / ".git" / "config").write_text(
+        f"[include]\n\tpath = {shared} # shared settings\n"
+    )
+
+    hits = audit.scan_git_config(clone, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any("hooksPath" in hit["text"] for hit in hits), hits
+
+
+def test_a_wide_include_graph_is_found_through_gits_own_parser(tmp_path):
+    """More includes than the textual bound: git resolves them all, so the dependency is not lost."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    lines = ["[include]"]
+    for number in range(40):
+        target = outside / f"conf{number}.conf"
+        body = "[core]\n\tquiet = true\n"
+        # Index 0 on purpose: the textual walk pops from the end, so the *first* includes are the
+        # ones dropped once the bound is reached. Putting the dependency last made the old code look
+        # correct because it happened to visit it first.
+        if number == 0:
+            body = f"[core]\n\thooksPath = {tmp_path / 'old-checkout'}/hooks\n"
+        target.write_text(body)
+        lines.append(f"\tpath = {target}")
+    (clone / ".git" / "config").write_text("\n".join(lines) + "\n")
+
+    # Through the existing scanner so a head without the git-parser pass fails on the missing hit.
+    hits = audit.scan_repos(tmp_path, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    # Git lowercases section and key names in its own listing (`core.hookspath`).
+    assert any("hookspath" in hit["text"].lower() for hit in hits), hits
+
+
+def test_a_truncated_include_graph_is_not_a_clean_configuration(tmp_path, monkeypatch):
+    """Running out of the include bound must be reported, not silently dropped."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    lines = ["[include]"]
+    for number in range(6):
+        target = _write(outside / f"c{number}.conf", "[core]\n\tquiet = true\n")
+        lines.append(f"\tpath = {target}")
+    (clone / ".git" / "config").write_text("\n".join(lines) + "\n")
+    monkeypatch.setattr(audit, "MAX_ALTERNATE_CHAIN", 2)
+
+    hits = audit.scan_git_config(clone, str(tmp_path / "old-checkout"))
+
+    assert any(hit.get("status") for hit in hits), hits
+    assert any("uninspected" in hit["text"] for hit in hits), hits

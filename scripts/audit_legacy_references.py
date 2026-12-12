@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -534,6 +534,93 @@ def _git_dir(repository: Path) -> Path | None:
     return None
 
 
+def _strip_config_comment(value: str) -> str:
+    """Drop a trailing ``#``/``;`` comment, respecting quotes.
+
+    Git accepts ``path = /outside/shared.conf # shared settings`` and strips the comment itself;
+    splitting the raw line treated the comment as part of the filename, so the real file was never
+    opened. Measured against git: the hand-written form with a trailing comment is honoured.
+    """
+    quote = ""
+    for index, char in enumerate(value):
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in ("\"", "'"):
+            quote = char
+            continue
+        if char in ("#", ";"):
+            return value[:index].rstrip()
+    return value
+
+
+def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
+    """Ask Git itself for the effective configuration, origins included.
+
+    The textual walk cannot know every include rule (comments, quoting, ``includeIf`` conditions,
+    more than one level). ``git config --list --show-origin`` reports what Git actually resolved, so a
+    dependency is found even when it lives in a file the audit never opened — and the origin path
+    tells us when the configuration file itself sits in the tree.
+    """
+    found: list[dict] = []
+    try:
+        completed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repository),
+                "-c",
+                "core.quotePath=false",
+                "config",
+                "--null",
+                "--list",
+                "--show-origin",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [
+            {
+                "file": str(repository / ".git" / "config"),
+                "line": 0,
+                "status": True,
+                "text": f"configuration could not be read ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if completed.returncode != 0:
+        detail = (completed.stderr or "").strip().splitlines()
+        return [
+            {
+                "file": str(repository / ".git" / "config"),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"git config exited {completed.returncode}"
+                    + (f": {detail[0][:120]}" if detail else "")
+                    + "; configuration NOT audited"
+                ),
+            }
+        ]
+    # `--null` alternates records: `origin`, then `key\nvalue`. Splitting on NUL therefore yields
+    # an even-length list of origins and payloads, not self-contained records.
+    fields = completed.stdout.split("\0")
+    for index in range(0, len(fields) - 1, 2):
+        origin = fields[index]
+        payload = fields[index + 1]
+        if not origin or not payload:
+            continue
+        key, _, value = payload.partition("\n")
+        if _matches(value, needle):
+            found.append({"file": origin, "line": 0, "text": f"{key} = {value}"})
+            continue
+        if _matches(origin, needle):
+            found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
+    return found
+
+
 def scan_git_config(repository: Path, needle: str) -> list[dict]:
     """Findings for Git configuration that points into the tree.
 
@@ -598,7 +685,7 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
             name, _, value = text.partition("=")
             if name.strip().lower() not in ("path",) or not value.strip():
                 continue
-            included = value.strip().strip('"')
+            included = _strip_config_comment(value.strip()).strip('"')
             if not included:
                 continue
             expanded = os.path.expanduser(included)
@@ -634,6 +721,18 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
                 )
                 continue
             pending.append(Path(lexical))
+    if pending:
+        found.append(
+            {
+                "file": str(common / "config"),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"{len(pending)} configuration file(s) remained uninspected "
+                    f"(include limit {MAX_ALTERNATE_CHAIN}); NOT fully audited"
+                ),
+            }
+        )
     return found
 
 
@@ -1181,6 +1280,7 @@ def scan_repos(
         hits.extend(scan_alternates(candidate, needle))
         # Configuration is a dependency too, and git never reports it as one.
         hits.extend(scan_git_config(candidate, needle))
+        hits.extend(scan_git_config_semantics(candidate, needle))
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.
