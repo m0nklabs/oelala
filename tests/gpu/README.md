@@ -10,7 +10,7 @@ Tests in this directory run on the self-hosted GPU runner and have access to:
 
 ```bash
 source /home/flip/venvs/gpu/bin/activate
-cd /home/flip/oelala
+cd <CHECKOUT>
 pytest tests/gpu/ -v
 ```
 

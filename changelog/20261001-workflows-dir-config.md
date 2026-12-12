@@ -1,7 +1,7 @@
 ### Changed
 - The workflow directory is no longer hardcoded to one machine's layout.
   `comfyui_client.WORKFLOWS_DIR` was pinned to an absolute
-  `/home/flip/oelala/workflows` path, which is environment-specific state in
+  `<CHECKOUT>/workflows` path, which is environment-specific state in
   committed code and would break on any other host or checkout. It now defaults
   to the repository's `workflows/` directory resolved relative to the module
   (`Path(__file__).resolve().parents[2] / "workflows"`) and can be overridden with
