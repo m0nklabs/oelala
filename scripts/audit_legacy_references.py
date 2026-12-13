@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -683,6 +683,13 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
                 {"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {resolved})"}
             )
             continue
+        if resolved:
+            # The normalized path can still lead into the tree through a symlinked parent, which a
+            # lexical comparison cannot see: `hooks -> /opt/alias/hooks`, `/opt/alias -> /srv/old`.
+            linked = _link_hits(Path(resolved), needle)
+            if linked:
+                found.extend(linked)
+                continue
         if _matches(origin, needle):
             found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
     return found
@@ -800,6 +807,41 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
                 ),
             }
         )
+    return found
+
+
+def scan_git_hooks(repository: Path, needle: str) -> list[dict]:
+    """Findings for the repository's default hooks directory.
+
+    Discovery prunes ``.git``, and the configuration and object passes look at config and object
+    stores, so a checkout whose ``.git/hooks`` is a link into the tree reads as clean — deleting the
+    tree then removes hooks that were still active. The hooks directory, and every entry in it, are
+    judged like any other path.
+    """
+    found: list[dict] = []
+    gitdir = _git_dir(repository)
+    if gitdir is None:
+        return found
+    hooks = _common_git_dir(gitdir) / "hooks"
+    if not hooks.exists() and not hooks.is_symlink():
+        return found
+    found.extend(_link_hits(hooks, needle))
+    try:
+        entries = sorted(hooks.iterdir())
+    except FileNotFoundError:
+        return found
+    except OSError as exc:
+        found.append(
+            {
+                "file": str(hooks),
+                "line": 0,
+                "status": True,
+                "text": f"hooks directory could not be listed ({exc.__class__.__name__}); NOT audited",
+            }
+        )
+        return found
+    for entry in entries:
+        found.extend(scan_file(entry, needle))
     return found
 
 
@@ -1348,6 +1390,7 @@ def scan_repos(
         # Configuration is a dependency too, and git never reports it as one.
         hits.extend(scan_git_config(candidate, needle))
         hits.extend(scan_git_config_semantics(candidate, needle))
+        hits.extend(scan_git_hooks(candidate, needle))
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.

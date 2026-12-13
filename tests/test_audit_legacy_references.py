@@ -2385,3 +2385,76 @@ def test_a_tilde_hooks_path_into_the_tree_is_a_reference(tmp_path, monkeypatch):
         for section in ("repos", "units", "cron", "processes", "dotfiles")
         for hit in report[section]
     ), report
+
+
+def test_a_hooks_path_behind_a_symlinked_parent_is_a_reference(tmp_path):
+    """`hooksPath -> /opt/alias/hooks` where `/opt/alias` is a link into the tree."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    clone = _repo_with_commit(root / "survivor")
+    deploy = tmp_path / "old-checkout" / "deploy"
+    deploy.mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(deploy)
+    _git(clone, "config", "core.hooksPath", str(tmp_path / "alias" / "hooks"))
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "old-checkout"),
+        "--repos-root",
+        str(root),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert report["total"] >= 1, report
+
+
+def test_a_linked_default_hooks_directory_is_a_reference(tmp_path):
+    """`.git/hooks` linked into the tree, with no `core.hooksPath` configured at all."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    clone = _repo_with_commit(root / "survivor")
+    old_hooks = tmp_path / "old-checkout" / "hooks"
+    old_hooks.mkdir(parents=True)
+    _write(old_hooks / "post-commit", "#!/bin/sh\n")
+    hooks = clone / ".git" / "hooks"
+    if hooks.exists():
+        for entry in list(hooks.iterdir()):
+            entry.unlink()
+        hooks.rmdir()
+    hooks.symlink_to(old_hooks)
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "old-checkout"),
+        "--repos-root",
+        str(root),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert report["total"] >= 1, report
