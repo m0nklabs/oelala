@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -582,16 +582,22 @@ def _resolve_config_path(repository: Path, key: str, value: str) -> str:
     execution directory — the worktree root, or the git directory for a bare repository — because a
     relative hooks path is relative to where the hooks run.
     """
-    if key.strip().lower() not in {"core.hookspath", "core.worktree", "core.excludesfile"}:
+    key_l = key.strip().lower()
+    if key_l not in {"core.hookspath", "core.worktree", "core.excludesfile"}:
         return ""
     candidate = value.strip().strip('"')
-    if not candidate or candidate.startswith("~"):
+    if not candidate:
         return ""
+    # `~/old/hooks` is a spelling of an absolute path, not a path relative to the checkout. Discarding
+    # it left the home-directory form completely uninspected.
+    candidate = os.path.expanduser(candidate)
     if os.path.isabs(candidate):
         return os.path.abspath(os.path.normpath(candidate))
-    base = repository
     gitdir = _git_dir(repository)
-    if gitdir is not None and key.strip().lower() == "core.hookspath":
+    # `core.worktree` is relative to the git directory (git-config: "relative to the path to the .git
+    # directory"), which is a different base from the hooks directory and from the checkout.
+    base = gitdir if key_l == "core.worktree" and gitdir is not None else repository
+    if gitdir is not None and key_l == "core.hookspath":
         bare = False
         try:
             probe = subprocess.run(

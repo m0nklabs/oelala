@@ -620,13 +620,19 @@ def test_a_signalled_git_grep_is_unaudited(tmp_path, monkeypatch):
 
     real_run = subprocess.run
 
-    def killed(*args, **kwargs):
-        class Result:
-            returncode = -9
-            stdout = ""
-            stderr = "killed"
+    def killed(command, *args, **kwargs):
+        # Only `git grep` dies abnormaly. Failing every subprocess made the assertion pass for the
+        # wrong reason: the configuration inspection reported its own incomplete-audit note, and a
+        # non-empty stderr produced one more, so the signal handling this test names was never the
+        # thing being checked.
+        if isinstance(command, (list, tuple)) and "grep" in command:
+            class Result:
+                returncode = -9
+                stdout = ""
+                stderr = ""
 
-        return Result()
+            return Result()
+        return real_run(command, *args, **kwargs)
 
     monkeypatch.setattr(audit.subprocess, "run", killed)
     hits = audit.scan_repos(tmp_path, "/srv/old")
@@ -2304,3 +2310,78 @@ def test_a_link_chain_beyond_the_bound_is_not_certified_clean(tmp_path, monkeypa
     assert hits, "a chain past the bound must never come back empty"
     assert any(hit.get("status") for hit in hits), hits
     assert any("traversal bound" in hit["text"] for hit in hits), hits
+
+
+def test_a_relative_core_worktree_is_resolved_against_the_git_dir(tmp_path):
+    """`core.worktree` is relative to the git directory, which git confirms with rev-parse."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    clone = _repo_with_commit(root / "survivor")
+    (root / "old").mkdir()
+    _git(clone, "config", "core.worktree", "../../old")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(root / "old"),
+        "--repos-root",
+        str(root),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        "worktree" in hit.get("text", "").lower()
+        for section in ("repos", "units", "cron", "processes", "dotfiles")
+        for hit in report[section]
+    ), report
+
+
+def test_a_tilde_hooks_path_into_the_tree_is_a_reference(tmp_path, monkeypatch):
+    """`~/old/hooks` is an absolute path spelled with a tilde; discarding it left it uninspected."""
+    home = tmp_path / "home"
+    home.mkdir()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    clone = _repo_with_commit(workspace / "survivor")
+    (home / "old").mkdir()
+    _git(clone, "config", "core.hooksPath", "~/old/hooks")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    completed = _run_cli(
+        "--path",
+        str(home / "old"),
+        "--repos-root",
+        str(workspace),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        "hookspath" in hit.get("text", "").lower()
+        for section in ("repos", "units", "cron", "processes", "dotfiles")
+        for hit in report[section]
+    ), report
