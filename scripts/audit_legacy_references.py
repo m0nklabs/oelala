@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.1.4"
+VERSION = "1.1.5"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -664,6 +664,7 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
         ]
     # `--null` alternates records: `origin`, then `key\nvalue`. Splitting on NUL therefore yields
     # an even-length list of origins and payloads, not self-contained records.
+    seen_origins: set[str] = set()
     fields = completed.stdout.split("\0")
     for index in range(0, len(fields) - 1, 2):
         origin = fields[index]
@@ -671,6 +672,12 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
         if not origin or not payload:
             continue
         key, _, value = payload.partition("\n")
+        # Git names the file a value came from. A global configuration whose own file is a link into
+        # the tree carries no checkout path, so only the link chain reveals the dependency.
+        if origin not in seen_origins:
+            seen_origins.add(origin)
+            if origin.startswith("file:"):
+                found.extend(_link_hits(Path(origin[len("file:"):]), needle))
         if _matches(value, needle):
             found.append({"file": origin, "line": 0, "text": f"{key} = {value}"})
             continue
@@ -690,6 +697,10 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
             if linked:
                 found.extend(linked)
                 continue
+            # A configured hooks directory outside the roots is still a dependency: a hook in it can
+            # invoke a script inside the tree, and only its path was ever judged.
+            if key.strip().lower() == "core.hookspath" and Path(resolved).is_dir():
+                found.extend(_scan_directory(Path(resolved), needle))
         if _matches(origin, needle):
             found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
     return found
@@ -810,6 +821,32 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
     return found
 
 
+def _scan_directory(path: Path, needle: str) -> list[dict]:
+    """Judge a directory and every entry in it, fail-closed.
+
+    A hook directory is a dependency through its own links *and* through what its hook scripts do:
+    a configured hook outside the roots that calls a script inside them breaks when the tree goes.
+    """
+    found = _link_hits(path, needle)
+    try:
+        entries = sorted(path.iterdir())
+    except FileNotFoundError:
+        return found
+    except OSError as exc:
+        found.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"directory could not be listed ({exc.__class__.__name__}); NOT audited",
+            }
+        )
+        return found
+    for entry in entries:
+        found.extend(scan_file(entry, needle))
+    return found
+
+
 def scan_git_hooks(repository: Path, needle: str) -> list[dict]:
     """Findings for the repository's default hooks directory.
 
@@ -825,23 +862,7 @@ def scan_git_hooks(repository: Path, needle: str) -> list[dict]:
     hooks = _common_git_dir(gitdir) / "hooks"
     if not hooks.exists() and not hooks.is_symlink():
         return found
-    found.extend(_link_hits(hooks, needle))
-    try:
-        entries = sorted(hooks.iterdir())
-    except FileNotFoundError:
-        return found
-    except OSError as exc:
-        found.append(
-            {
-                "file": str(hooks),
-                "line": 0,
-                "status": True,
-                "text": f"hooks directory could not be listed ({exc.__class__.__name__}); NOT audited",
-            }
-        )
-        return found
-    for entry in entries:
-        found.extend(scan_file(entry, needle))
+    found.extend(_scan_directory(hooks, needle))
     return found
 
 
