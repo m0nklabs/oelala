@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.1.5"
+VERSION = "1.1.6"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -574,6 +574,40 @@ def _strip_config_comment(value: str) -> str:
     return value
 
 
+def _config_path_candidates(repository: Path, key: str, value: str) -> list[str]:
+    """Every path Git may use for a configuration value, as absolute strings.
+
+    ``core.hooksPath`` is the awkward one: non-push hooks run from the worktree root, push hooks from
+    the Git directory, so a relative value names *two* places. Judging only the worktree root lets a
+    push hook live in the audited tree unnoticed.
+    """
+    key_l = key.strip().lower()
+    if key_l not in {"core.hookspath", "core.worktree", "core.excludesfile"}:
+        return []
+    candidate = value.strip().strip('"')
+    if not candidate:
+        return []
+    candidate = os.path.expanduser(candidate)
+    if os.path.isabs(candidate):
+        return [os.path.abspath(os.path.normpath(candidate))]
+    gitdir = _git_dir(repository)
+    bases: list[Path] = []
+    if key_l == "core.worktree":
+        bases.append(gitdir if gitdir is not None else repository)
+    elif key_l == "core.hookspath":
+        bases.append(repository)
+        if gitdir is not None and Path(os.path.abspath(gitdir)) != Path(os.path.abspath(repository)):
+            bases.append(gitdir)
+    else:
+        bases.append(repository)
+    out: list[str] = []
+    for base in bases:
+        resolved = os.path.abspath(os.path.normpath(base / candidate))
+        if resolved not in out:
+            out.append(resolved)
+    return out
+
+
 def _resolve_config_path(repository: Path, key: str, value: str) -> str:
     """The absolute path a path-valued configuration entry refers to, or ``""``.
 
@@ -684,12 +718,14 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
         # A relative value can never contain an absolute needle as text, yet it can still point into
         # the tree. Git runs hooks from the worktree root (or $GIT_DIR for a bare repository), which
         # is what a relative `core.hooksPath` is relative to.
-        resolved = _resolve_config_path(repository, key, value)
-        if resolved and _matches(resolved, needle):
+        candidates = _config_path_candidates(repository, key, value)
+        hit = next((c for c in candidates if _matches(c, needle)), "")
+        if hit:
             found.append(
-                {"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {resolved})"}
+                {"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {hit})"}
             )
             continue
+        resolved = candidates[0] if candidates else ""
         if resolved:
             # The normalized path can still lead into the tree through a symlinked parent, which a
             # lexical comparison cannot see: `hooks -> /opt/alias/hooks`, `/opt/alias -> /srv/old`.
@@ -844,6 +880,28 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
         return found
     for entry in entries:
         found.extend(scan_file(entry, needle))
+    return found
+
+
+def scan_git_refs(repository: Path, needle: str) -> list[dict]:
+    """Findings for the repository's reference metadata.
+
+    ``.git/refs`` linked into the audited checkout is invisible to every other pass: discovery prunes
+    ``.git``, the configuration pass looks at config, the object pass at object stores and the hooks
+    pass at hooks. Deleting the tree then removes the repository's branch refs.
+    """
+    found: list[dict] = []
+    gitdir = _git_dir(repository)
+    if gitdir is None:
+        return found
+    common = _common_git_dir(gitdir)
+    for candidate in (common / "refs", gitdir / "refs"):
+        if candidate.exists() or candidate.is_symlink():
+            found.extend(_scan_directory(candidate, needle))
+    for name in ("packed-refs", "HEAD", "FETCH_HEAD", "ORIG_HEAD"):
+        path = common / name
+        if path.exists() or path.is_symlink():
+            found.extend(_link_hits(path, needle))
     return found
 
 
@@ -1412,6 +1470,7 @@ def scan_repos(
         hits.extend(scan_git_config(candidate, needle))
         hits.extend(scan_git_config_semantics(candidate, needle))
         hits.extend(scan_git_hooks(candidate, needle))
+        hits.extend(scan_git_refs(candidate, needle))
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.

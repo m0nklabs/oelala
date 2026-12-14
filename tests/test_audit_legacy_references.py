@@ -2527,3 +2527,79 @@ def test_a_global_configuration_file_linked_into_the_tree_is_a_reference(tmp_pat
 
     assert completed.returncode == 1, (completed.returncode, report)
     assert report["total"] >= 1, report
+
+
+def test_a_relative_hooks_path_is_judged_from_the_git_dir_too(tmp_path):
+    """Push hooks run from the Git directory, so a relative value names a second place."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    (clone / "old").mkdir()
+    _git(clone, "config", "core.hooksPath", "../old/hooks")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(clone / "old"),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        "hookspath" in hit.get("text", "").lower()
+        for section in ("repos", "units", "cron", "processes", "dotfiles")
+        for hit in report[section]
+    ), report
+
+
+def test_a_linked_refs_directory_is_a_reference(tmp_path):
+    """`.git/refs` linked into the tree: no other pass looks at reference metadata."""
+    clone = _repo_with_commit(tmp_path / "survivor")
+    old_refs = tmp_path / "old-checkout" / "refs"
+    old_refs.mkdir(parents=True)
+    _write(old_refs / "heads-main", "0000\n")
+    refs = clone / ".git" / "refs"
+    if refs.exists():
+        for entry in sorted(refs.iterdir(), reverse=True):
+            if entry.is_dir():
+                for sub in entry.iterdir():
+                    sub.unlink()
+                entry.rmdir()
+            else:
+                entry.unlink()
+        refs.rmdir()
+    refs.symlink_to(old_refs)
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(tmp_path / "old-checkout"),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert report["total"] >= 1, report
