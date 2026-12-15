@@ -72,8 +72,8 @@ When touching an area, read its detail-skill:
 
 ## Available agents
 
-- No repo-local Copilot agents — removed by design (see `.github/COPILOT_WORKFLOW.md` for the
-  issue/PR automation flow and `.github/instructions/*.instructions.md` for domain scoping).
+- No repo-local Copilot agents — removed by design (`.github/instructions/*.instructions.md` holds
+  domain scoping; PR review runs through `.github/workflows/pr-piet.yml`).
 
 ## References
 
