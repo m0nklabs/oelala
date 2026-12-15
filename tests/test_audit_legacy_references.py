@@ -2603,3 +2603,78 @@ def test_a_linked_refs_directory_is_a_reference(tmp_path):
 
     assert completed.returncode == 1, (completed.returncode, report)
     assert report["total"] >= 1, report
+
+
+def test_the_git_dir_relative_hooks_base_is_inspected_too(tmp_path):
+    """Only candidates[0] used to receive link inspection; the second base can be a link into the tree."""
+    oldtree = tmp_path / "oldtree"
+    (oldtree / "hooks").mkdir(parents=True)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    clone = _repo_with_commit(ws / "survivor")
+    # The link lives OUTSIDE the repository's worktree, so the working-tree scan cannot catch it:
+    # only the Git-directory-relative candidate walks through it.
+    #   worktree base:  ws/survivor/../../outside  = tmp/outside        (clean, does not exist)
+    #   git dir base:   ws/survivor/.git/../../outside = ws/outside -> oldtree
+    (ws / "outside").symlink_to(oldtree, target_is_directory=True)
+    _git(clone, "config", "core.hooksPath", "../../outside/hooks")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(oldtree),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert report["total"] >= 1, report
+
+
+def test_a_link_nested_under_refs_heads_is_a_reference(tmp_path):
+    """A ref file symlinked below heads/ must be walked, not skipped because the parent is a directory."""
+    oldtree = tmp_path / "oldtree"
+    refs = oldtree / "refs"
+    refs.mkdir(parents=True)
+    _write(refs / "main", "ref: refs/heads/main\n")
+    clone = _repo_with_commit(tmp_path / "survivor")
+    heads = clone / ".git" / "refs" / "heads"
+    heads.mkdir(parents=True, exist_ok=True)
+    for entry in list(heads.iterdir()):
+        entry.unlink()
+    (heads / "main").symlink_to(refs / "main")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(oldtree),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert report["total"] >= 1, report

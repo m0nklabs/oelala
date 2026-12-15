@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.1.6"
+VERSION = "1.1.7"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -725,18 +725,25 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
                 {"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {hit})"}
             )
             continue
-        resolved = candidates[0] if candidates else ""
-        if resolved:
+        # Every base a relative value resolves against is inspected, not just the first: with two
+        # execution bases the second one can be an external symlink into the tree, or hold a hook
+        # that calls into it, while the first is perfectly clean.
+        inspected = False
+        for resolved in candidates:
             # The normalized path can still lead into the tree through a symlinked parent, which a
             # lexical comparison cannot see: `hooks -> /opt/alias/hooks`, `/opt/alias -> /srv/old`.
             linked = _link_hits(Path(resolved), needle)
             if linked:
                 found.extend(linked)
+                inspected = True
                 continue
             # A configured hooks directory outside the roots is still a dependency: a hook in it can
             # invoke a script inside the tree, and only its path was ever judged.
             if key.strip().lower() == "core.hookspath" and Path(resolved).is_dir():
                 found.extend(_scan_directory(Path(resolved), needle))
+                inspected = True
+        if inspected:
+            continue
         if _matches(origin, needle):
             found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
     return found
@@ -857,6 +864,40 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
     return found
 
 
+def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
+    """Judge a directory hierarchy, following links at every level but never descending one.
+
+    ``_scan_directory`` calls ``scan_file`` on each entry, and that returns for a directory without
+    looking inside — so a link one level down (``.git/refs/heads/main``) was never reached.
+    """
+    found = _link_hits(path, needle)
+    if depth > 32:
+        return found
+    try:
+        entries = sorted(path.iterdir())
+    except FileNotFoundError:
+        return found
+    except OSError as exc:
+        found.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"directory could not be listed ({exc.__class__.__name__}); NOT audited",
+            }
+        )
+        return found
+    for entry in entries:
+        if entry.is_symlink():
+            found.extend(_link_hits(entry, needle))
+            continue
+        if entry.is_dir():
+            found.extend(_scan_tree(entry, needle, depth + 1))
+            continue
+        found.extend(scan_file(entry, needle))
+    return found
+
+
 def _scan_directory(path: Path, needle: str) -> list[dict]:
     """Judge a directory and every entry in it, fail-closed.
 
@@ -897,7 +938,7 @@ def scan_git_refs(repository: Path, needle: str) -> list[dict]:
     common = _common_git_dir(gitdir)
     for candidate in (common / "refs", gitdir / "refs"):
         if candidate.exists() or candidate.is_symlink():
-            found.extend(_scan_directory(candidate, needle))
+            found.extend(_scan_tree(candidate, needle))
     for name in ("packed-refs", "HEAD", "FETCH_HEAD", "ORIG_HEAD"):
         path = common / name
         if path.exists() or path.is_symlink():
