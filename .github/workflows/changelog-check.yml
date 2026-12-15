@@ -21,8 +21,13 @@ jobs:
         # A dependency bump has no user-facing change to describe: dependabot's own PR body carries
         # the release notes, so demanding a fragment there produces a permanent red check on every
         # bump (five were red when this was added). A hand-written dependency change still needs one:
-        # the exemption keys on the actor, not on the files touched.
-        if: ${{ github.actor != 'dependabot[bot]' }}
+        # the exemption keys on the pull request's author, not on the files touched.
+        #
+        # It must NOT key on `github.actor`: that is the user who triggered *this run*, so re-running
+        # the check, or a human merging main into the dependabot branch, flips the actor and the
+        # exemption silently stops applying. Measured on 2026-12-14: three dependabot pull requests sat
+        # blocked for three weeks behind a failed check whose re-run reported `actor=m0nk111`.
+        if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
         run: |
           # Get PR number
           PR_NUMBER="${{ github.event.pull_request.number }}"
