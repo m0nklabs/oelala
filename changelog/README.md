@@ -47,7 +47,3 @@ This will:
 2. Sort entries by section (Added, Fixed, Changed, etc.)
 3. Delete the merged fragment files
 4. You can then rename `[Unreleased]` to the version number
-
-## CI Integration
-
-The `release.yml` workflow automatically merges fragments before creating a release.
