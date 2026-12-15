@@ -303,13 +303,13 @@ on that head is unanswered or requests changes, the base merge conflicts, `main`
 or the PR touches the human-gated five (auth, migrations, secrets, deploy, dependency majors) —
 those keep their gate regardless of the clock.
 
-**One merge per pass — exactly one.** A merge is a deliberate act, never a side effect of a sweep:
-read that PR's activity, re-verify it on the current base, and merge only that one. A run that lands
-several pull requests is not a merge decision, it is a sweep with a merge button, and it cannot give
-each of them the attention the verification demands. If more than one PR is eligible, merge the
-oldest and leave the rest for the next run — the queue is not a backlog when every entry has its own
-clock. Record the anchor in the merge comment: `answered-review` with the link, or
-`auto-merged after N hours` with the re-verification result, so the timing stays reconstructable.
+**More than one merge per pass is allowed, each one a deliberate act.** A merge is never a side
+effect of a sweep: for every PR it merges, the pass reads that PR's activity, re-verifies it on the
+current base, and records its own anchor in the merge comment (`answered-review` with the link, or
+`auto-merged after N hours` with the re-verification result). Landing several PRs without that
+per-PR verification is the sweep this section forbids. Order them oldest first; if a pass cannot
+give a PR that attention, leave it for the next run — the queue is not a backlog when every entry
+has its own clock.
 
 "Settled" is a checklist, not a feeling. A PR is **not** finished until 1–4 hold:
 
