@@ -2678,3 +2678,80 @@ def test_a_link_nested_under_refs_heads_is_a_reference(tmp_path):
 
     assert completed.returncode == 1, (completed.returncode, report)
     assert report["total"] >= 1, report
+
+
+def test_a_linked_refs_heads_directory_is_not_silently_clean(tmp_path):
+    """`.git/refs/heads` -> external dir whose `main` links into the tree: never certified clean."""
+    oldtree = tmp_path / "oldtree"
+    (oldtree / "refs").mkdir(parents=True)
+    _write(oldtree / "refs" / "main", "ref: refs/heads/main\n")
+    external = tmp_path / "external-heads"
+    external.mkdir()
+    (external / "main").symlink_to(oldtree / "refs" / "main")
+    clone = _repo_with_commit(tmp_path / "survivor")
+    heads = clone / ".git" / "refs" / "heads"
+    if heads.exists():
+        for entry in list(heads.iterdir()):
+            entry.unlink()
+        heads.rmdir()
+    heads.symlink_to(external, target_is_directory=True)
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(oldtree),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert any("linked directory not traversed" in str(note) for note in report.get("notes", [])), report
+
+
+def test_a_ref_below_the_depth_bound_is_reported_not_dropped(tmp_path):
+    """A valid deep branch namespace must not end as a clean audit because of the depth bound."""
+    oldtree = tmp_path / "oldtree"
+    refs = oldtree / "refs"
+    refs.mkdir(parents=True)
+    _write(refs / "main", "ref: refs/heads/main\n")
+    clone = _repo_with_commit(tmp_path / "survivor")
+    deep = clone / ".git" / "refs"
+    for number in range(40):
+        deep = deep / f"d{number}"
+    deep.mkdir(parents=True, exist_ok=True)
+    (deep / "main").symlink_to(refs / "main")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(oldtree),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert any("depth exceeded" in str(note) for note in report.get("notes", [])), report

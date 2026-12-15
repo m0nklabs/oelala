@@ -31,7 +31,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-VERSION = "1.1.7"
+VERSION = "1.1.8"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -872,6 +872,16 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
     """
     found = _link_hits(path, needle)
     if depth > 32:
+        # Stopping here without a word would certify everything below as clean: a ref link can sit
+        # deeper than the bound in a valid branch namespace.
+        found.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "directory depth exceeded the traversal bound; NOT fully audited",
+            }
+        )
         return found
     try:
         entries = sorted(path.iterdir())
@@ -890,6 +900,19 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
     for entry in entries:
         if entry.is_symlink():
             found.extend(_link_hits(entry, needle))
+            if entry.is_dir():
+                # A linked directory is not descended (loops), so its contents are uninspected. Saying
+                # so keeps an unopened subtree from reading as a clean one.
+                found.append(
+                    {
+                        "file": str(entry),
+                        "line": 0,
+                        "status": True,
+                        "text": "linked directory not traversed; NOT audited",
+                    }
+                )
+            else:
+                found.extend(scan_file(entry, needle))
             continue
         if entry.is_dir():
             found.extend(_scan_tree(entry, needle, depth + 1))
