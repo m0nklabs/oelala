@@ -2755,3 +2755,100 @@ def test_a_ref_below_the_depth_bound_is_reported_not_dropped(tmp_path):
 
     assert completed.returncode == 6, (completed.returncode, report)
     assert any("depth exceeded" in str(note) for note in report.get("notes", [])), report
+
+
+def _cli_against_oldtree(tmp_path, *, path):
+    empty = tmp_path / "empty"
+    empty.mkdir(exist_ok=True)
+    return _run_cli(
+        "--path",
+        str(path),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--home",
+        str(empty),
+        "--json",
+    )
+
+
+def _linked_worktree(tmp_path):
+    survivor = _repo_with_commit(tmp_path / "survivor")
+    worktree = tmp_path / "worktree"
+    _git(survivor, "worktree", "add", "-q", str(worktree), "-b", "wt-branch")
+    gitdir = survivor / ".git" / "worktrees" / "worktree"
+    assert (gitdir / "commondir").exists()
+    return worktree, gitdir
+
+
+def test_a_symlinked_commondir_marker_is_reported(tmp_path):
+    """A worktree's `commondir` symlinked into the audited tree is a shared-metadata dependency."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    target = oldtree / "shared-commondir"
+    target.write_text("../..\n")
+    worktree, gitdir = _linked_worktree(tmp_path)
+    marker = gitdir / "commondir"
+    marker.unlink()
+    marker.symlink_to(target)
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_a_commondir_naming_shared_metadata_inside_the_checkout_is_reported(tmp_path):
+    """An external Git directory whose `commondir` lexically names a path inside the checkout."""
+    oldtree = tmp_path / "oldtree"
+    (oldtree / "shared-git").mkdir(parents=True)
+    worktree, gitdir = _linked_worktree(tmp_path)
+    (gitdir / "commondir").write_text(str(oldtree / "shared-git") + "\n")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_an_oversized_ignored_file_is_reported_not_scanned(tmp_path):
+    """A multi-gigabyte ignored log must be excluded with a status note, not scanned whole."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    _write(repo / ".gitignore", "*.log\n")
+    line = f"{oldtree}/src/thing.py\n"
+    (repo / "huge.log").write_text(line * 120_000)
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert any("larger than" in str(note) for note in report.get("notes", [])), report
+
+
+def test_grep_output_over_the_bound_is_an_incomplete_audit(tmp_path):
+    """Two files under the file bound can still produce more output than the capture limit."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    line = f"{oldtree}/src/thing.py " + "a" * 40 + "\n"
+    # Each file stays below MAX_SCAN_BYTES (2 MB); together their grep output clears the 2 MB
+    # capture bound. The count is derived from the line, whose length depends on tmp_path.
+    count = 1_900_000 // len(line)
+    for name in ("one.txt", "two.txt"):
+        _write(repo / name, line * count)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "big")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert any("output exceeded" in str(note) for note in report.get("notes", [])), report

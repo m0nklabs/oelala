@@ -29,9 +29,10 @@ import re
 import os
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
-VERSION = "1.1.8"
+VERSION = "1.1.9"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -245,6 +246,18 @@ MAX_SCAN_BYTES = 2 * 1024 * 1024
 
 #: A `.git` file holds one `gitdir:` pointer line. Anything longer is not that file.
 MAX_GITFILE_BYTES = 4096
+
+#: Hard cap on the bytes ``git grep`` may return. ``capture_output=True`` buffers everything, so an
+#: ignored multi-gigabyte log with the needle on every line exhausted memory before the timeout
+#: could fire; past this bound the run is killed and reported as incomplete.
+MAX_GREP_OUTPUT = 2 * 1024 * 1024
+
+#: How many oversized files may be excluded from the grep pathspec before the whole content scan is
+#: skipped with an incomplete-audit note instead of building an unbounded argument list.
+MAX_OVERSIZED_PATHSPEC = 200
+
+#: Bytes of ``git grep`` stderr kept for diagnostics. It is normally a line or two.
+MAX_GREP_STDERR = 64 * 1024
 
 #: Alternates may chain; a bound keeps a hostile or cyclic graph from running away.
 # Bound on symlink hops per chain. The kernel refuses a path with more than 40 links anyway.
@@ -947,6 +960,53 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
     return found
 
 
+def scan_git_common_dir(repository: Path, needle: str) -> list[dict]:
+    """Findings for a linked worktree's ``commondir`` marker and the shared directory it names.
+
+    A worktree borrows its object store from the common directory named in that file. The marker
+    can be a symlink into the audited checkout, or name a shared directory inside it lexically, and
+    nothing else reads the marker — discovery prunes ``.git`` and the other passes look at
+    configuration, objects, hooks and refs. Deleting the tree then breaks the surviving worktree's
+    shared-metadata pointer.
+    """
+    found: list[dict] = []
+    gitdir = _git_dir(repository)
+    if gitdir is None:
+        return found
+    marker = gitdir / "commondir"
+    if not (marker.exists() or marker.is_symlink()):
+        return found
+    found.extend(_link_hits(marker, needle))
+    try:
+        raw = marker.read_bytes()[:MAX_GITFILE_BYTES]
+    except OSError as exc:
+        found.append(
+            {
+                "file": str(marker),
+                "line": 0,
+                "status": True,
+                "text": f"commondir could not be read ({exc.__class__.__name__}); NOT audited",
+            }
+        )
+        return found
+    value = raw.decode("utf-8", "ignore").strip()
+    if value:
+        resolved = os.path.abspath(
+            os.path.normpath(value if Path(value).is_absolute() else str(gitdir / value))
+        )
+        if _matches(resolved, needle):
+            found.append(
+                {
+                    "file": str(marker),
+                    "line": 0,
+                    "text": f"commondir = {value} (resolves to {resolved})",
+                }
+            )
+        else:
+            found.extend(_link_hits(Path(resolved), needle))
+    return found
+
+
 def scan_git_refs(repository: Path, needle: str) -> list[dict]:
     """Findings for the repository's reference metadata.
 
@@ -1497,6 +1557,32 @@ def find_repos(
     return found
 
 
+def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[int, str, str, bool]:
+    """Run ``git grep`` with bounded capture: at most ``limit`` bytes of stdout are kept.
+
+    ``subprocess.run(capture_output=True)`` holds the whole output in memory, so an ignored
+    multi-gigabyte log with the needle on every line exhausted memory before the timeout could
+    fire. The streams go to temporary files and only the first ``limit + 1`` bytes are read; the
+    return value is ``(returncode, stdout, stderr, truncated)``.
+    """
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        completed = subprocess.run(argv, stdout=out, stderr=err, timeout=timeout)
+        if isinstance(completed.stdout, str):
+            stdout_text = completed.stdout[:limit]
+            truncated = len(completed.stdout) > limit
+        else:
+            out.seek(0)
+            raw = out.read(limit + 1)
+            truncated = len(raw) > limit
+            stdout_text = raw[:limit].decode("utf-8", "replace")
+        if isinstance(completed.stderr, str):
+            stderr_text = completed.stderr
+        else:
+            err.seek(0)
+            stderr_text = err.read(MAX_GREP_STDERR).decode("utf-8", "replace")
+        return completed.returncode, stdout_text, stderr_text, truncated
+
+
 def scan_repos(
     repos_root: Path, needle: str, exclude: Path | None = None
 ) -> list[dict]:
@@ -1535,6 +1621,7 @@ def scan_repos(
         hits.extend(scan_git_config_semantics(candidate, needle))
         hits.extend(scan_git_hooks(candidate, needle))
         hits.extend(scan_git_refs(candidate, needle))
+        hits.extend(scan_git_common_dir(candidate, needle))
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.
@@ -1546,8 +1633,72 @@ def scan_repos(
                 relative = None
             if relative is not None and relative.parts:
                 pathspec = ["--", f":(exclude){relative.as_posix()}"]
+        # Bound what git grep walks and may return: `capture_output=True` buffered an ignored
+        # multi-gigabyte log with the needle on every line before any timeout — an OOM, not a note.
+        oversized: list[str] = []
+        inventory_failed = False
         try:
-            completed = subprocess.run(
+            inventory = subprocess.run(
+                ["git", "-C", str(candidate), "ls-files", "-z", "--cached", "--others", *pathspec],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            inventory = None
+            inventory_detail = exc.__class__.__name__
+        else:
+            inventory_detail = f"exit {inventory.returncode}"
+        if inventory is None or inventory.returncode != 0:
+            inventory_failed = True
+            hits.append(
+                {
+                    "file": f"{candidate}/<unaudited content>",
+                    "status": True,
+                    "line": 0,
+                    "text": f"git ls-files failed ({inventory_detail}); files could not be bounded",
+                }
+            )
+        else:
+            for path in set(inventory.stdout.split("\0")) - {""}:
+                entry = candidate / path
+                try:
+                    info = entry.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and info.st_size > MAX_SCAN_BYTES:
+                    oversized.append(path)
+            if oversized:
+                hits.append(
+                    {
+                        "file": f"{candidate}/<oversized files>",
+                        "status": True,
+                        "line": 0,
+                        "text": f"{len(oversized)} file(s) larger than {MAX_SCAN_BYTES} bytes; "
+                        f"NOT content-scanned: {', '.join(oversized[:5])}",
+                    }
+                )
+        if len(oversized) > MAX_OVERSIZED_PATHSPEC:
+            hits.append(
+                {
+                    "file": f"{candidate}/<unaudited content>",
+                    "status": True,
+                    "line": 0,
+                    "text": f"{len(oversized)} oversized files exceed the exclude list bound; "
+                    "content NOT scanned",
+                }
+            )
+            continue
+        grep_pathspec = list(pathspec)
+        if oversized:
+            exclusions = [f":(exclude,literal){path}" for path in oversized]
+            grep_pathspec = (
+                [*grep_pathspec, *exclusions]
+                if grep_pathspec and grep_pathspec[0] == "--"
+                else ["--", *exclusions]
+            )
+        try:
+            code, out_text, err_text, truncated = _run_git_grep(
                 [
                     "git",
                     "-C",
@@ -1565,11 +1716,9 @@ def scan_repos(
                     "--no-exclude-standard",
                     "--fixed-strings",
                     needle,
-                    *pathspec,
+                    *grep_pathspec,
                 ],
-                capture_output=True,
-                text=True,
-                timeout=120,
+                limit=MAX_GREP_OUTPUT,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             hits.append(
@@ -1578,6 +1727,17 @@ def scan_repos(
                     "status": True,
                     "line": 0,
                     "text": f"git grep failed ({exc.__class__.__name__}); repository not audited",
+                }
+            )
+            continue
+        if truncated:
+            hits.append(
+                {
+                    "file": f"{candidate}/<unaudited content>",
+                    "status": True,
+                    "line": 0,
+                    "text": f"git grep output exceeded {MAX_GREP_OUTPUT} bytes; "
+                    "repository NOT fully audited",
                 }
             )
             continue
@@ -1626,7 +1786,7 @@ def scan_repos(
 
         # Git can emit read/stat errors yet exit 1 (no matches) or 0 (another file matched).
         # Exit status alone therefore cannot establish a complete scan. Keep actual hits too.
-        if completed.stderr.strip():
+        if err_text.strip():
             hits.append(
                 {
                     "file": f"{candidate}/<unaudited content>",
@@ -1635,21 +1795,21 @@ def scan_repos(
                     "text": "git grep reported diagnostics; repository NOT fully audited",
                 }
             )
-        if completed.returncode == 1:
+        if code == 1:
             continue  # no matches; any diagnostics above still prevent a clean audit
         # returncode 1 is "searched, no match". Anything else — including a negative code from a
         # signal such as the OOM killer — means the repository was not audited.
-        if completed.returncode not in (0, 1):
+        if code not in (0, 1):
             hits.append(
                 {
                     "file": f"{candidate.name}/<unaudited>",
                     "line": 0,
                     "status": True,
-                    "text": f"git grep exited {completed.returncode}; repository not audited",
+                    "text": f"git grep exited {code}; repository not audited",
                 }
             )
             continue
-        for line in completed.stdout.splitlines():
+        for line in out_text.splitlines():
             # git grep --line-number emits "path:lineno:match"; the number is worth keeping.
             parts = line.split(":", 2)
             if len(parts) == 3:
