@@ -29,10 +29,10 @@ import re
 import os
 import stat
 import subprocess
-import tempfile
+import threading
 from pathlib import Path
 
-VERSION = "1.1.9"
+VERSION = "1.1.10"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1075,6 +1075,16 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
         # the tree leaves nothing behind in `info/alternates`, and discovery prunes `.git`, so this
         # was the one hop that neither the link walk nor the alternates walk looked at.
         found.extend(_link_hits(current, needle))
+        # Packed objects live in `objects/pack`: a link on that directory, or on one of its entries,
+        # removes the packed history when the tree goes, and only the store root and
+        # `info/alternates` were inspected.
+        pack = current / "pack"
+        if pack.exists() or pack.is_symlink():
+            found.extend(_link_hits(pack, needle))
+            if pack.is_dir() and not pack.is_symlink():
+                for entry in sorted(pack.iterdir()):
+                    if entry.is_symlink():
+                        found.extend(_link_hits(entry, needle))
         index = current / "info" / "alternates"
         # The index file itself can be the dependency: a link to an alternates file means deleting
         # the tree removes the pointer that keeps the borrowed objects reachable.
@@ -1558,29 +1568,56 @@ def find_repos(
 
 
 def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[int, str, str, bool]:
-    """Run ``git grep`` with bounded capture: at most ``limit`` bytes of stdout are kept.
+    """Run ``git grep`` and stop it as soon as its output passes ``limit`` bytes.
 
-    ``subprocess.run(capture_output=True)`` holds the whole output in memory, so an ignored
-    multi-gigabyte log with the needle on every line exhausted memory before the timeout could
-    fire. The streams go to temporary files and only the first ``limit + 1`` bytes are read; the
-    return value is ``(returncode, stdout, stderr, truncated)``.
+    Spooling the whole output to a file first is not a bound: tonnes of small matching files fill the
+    temporary filesystem — or tmpfs memory — before any check happens. The child's streams are
+    drained here and it is killed the moment the cap is crossed. The return value is
+    ``(returncode, stdout, stderr, truncated)``.
     """
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        completed = subprocess.run(argv, stdout=out, stderr=err, timeout=timeout)
-        if isinstance(completed.stdout, str):
-            stdout_text = completed.stdout[:limit]
-            truncated = len(completed.stdout) > limit
-        else:
-            out.seek(0)
-            raw = out.read(limit + 1)
-            truncated = len(raw) > limit
-            stdout_text = raw[:limit].decode("utf-8", "replace")
-        if isinstance(completed.stderr, str):
-            stderr_text = completed.stderr
-        else:
-            err.seek(0)
-            stderr_text = err.read(MAX_GREP_STDERR).decode("utf-8", "replace")
-        return completed.returncode, stdout_text, stderr_text, truncated
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    timer = threading.Timer(timeout, process.kill)
+    timer.start()
+    chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    total = 0
+    truncated = False
+
+    def drain_stderr() -> None:
+        try:
+            stderr_chunks.append(process.stderr.read(MAX_GREP_STDERR) or b"")
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(target=drain_stderr, daemon=True)
+    reader.start()
+    try:
+        while True:
+            chunk = process.stdout.read1(65536)
+            if not chunk:
+                break
+            if total + len(chunk) > limit:
+                chunks.append(chunk[: limit - total])
+                truncated = True
+                process.kill()
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        reader.join(timeout=5)
+        returncode = process.wait()
+    finally:
+        timer.cancel()
+        for stream in (process.stdout, process.stderr):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+    return (
+        returncode,
+        b"".join(chunks).decode("utf-8", "replace"),
+        b"".join(stderr_chunks).decode("utf-8", "replace"),
+        truncated,
+    )
 
 
 def scan_repos(
@@ -1633,8 +1670,8 @@ def scan_repos(
                 relative = None
             if relative is not None and relative.parts:
                 pathspec = ["--", f":(exclude){relative.as_posix()}"]
-        # Bound what git grep walks and may return: `capture_output=True` buffered an ignored
-        # multi-gigabyte log with the needle on every line before any timeout — an OOM, not a note.
+        # Bound what git grep walks and may return: an ignored multi-gigabyte log with the needle on
+        # every line was scanned in full, and unbounded capture buffered it — an OOM, not a note.
         oversized: list[str] = []
         inventory_failed = False
         try:

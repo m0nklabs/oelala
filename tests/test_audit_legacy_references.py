@@ -618,25 +618,20 @@ def test_a_signalled_git_grep_is_unaudited(tmp_path, monkeypatch):
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
 
-    real_run = subprocess.run
+    real = audit._run_git_grep
 
-    def killed(command, *args, **kwargs):
+    def killed(argv, limit, timeout=120.0):
         # Only `git grep` dies abnormaly. Failing every subprocess made the assertion pass for the
         # wrong reason: the configuration inspection reported its own incomplete-audit note, and a
         # non-empty stderr produced one more, so the signal handling this test names was never the
         # thing being checked.
-        if isinstance(command, (list, tuple)) and "grep" in command:
-            class Result:
-                returncode = -9
-                stdout = ""
-                stderr = ""
+        if "grep" in argv:
+            return -9, "", "", False
+        return real(argv, limit, timeout)
 
-            return Result()
-        return real_run(command, *args, **kwargs)
-
-    monkeypatch.setattr(audit.subprocess, "run", killed)
+    monkeypatch.setattr(audit, "_run_git_grep", killed)
     hits = audit.scan_repos(tmp_path, "/srv/old")
-    monkeypatch.setattr(audit.subprocess, "run", real_run)
+    monkeypatch.setattr(audit, "_run_git_grep", real)
 
     assert any(h.get("status") for h in hits), hits
 
@@ -914,13 +909,14 @@ def test_git_grep_runs_without_colour(tmp_path, monkeypatch):
     """`color.grep=always` wrapped matches in ANSI, and the escape broke the boundary check."""
     seen: list[list[str]] = []
     real_run = subprocess.run
+    real_grep = audit._run_git_grep
 
-    def spy(cmd, *args, **kwargs):
-        if isinstance(cmd, list) and "grep" in cmd:
-            seen.append(cmd)
-        return real_run(cmd, *args, **kwargs)
+    def spy(argv, limit, timeout=120.0):
+        if "grep" in argv:
+            seen.append(argv)
+        return real_grep(argv, limit, timeout)
 
-    monkeypatch.setattr(audit.subprocess, "run", spy)
+    monkeypatch.setattr(audit, "_run_git_grep", spy)
     repo = tmp_path / "repo"
     repo.mkdir()
     real_run(["git", "init", "-q", str(repo)], check=True)
@@ -1347,15 +1343,11 @@ def test_git_grep_read_errors_cannot_masquerade_as_no_matches(tmp_path, monkeypa
     repo = tmp_path / "consumer"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    real_run = subprocess.run
+    def unreadable(argv, limit, timeout=120.0):
+        # Git reports unreadable worktree files on stderr but can still exit 1 (no matches).
+        return 1, "", "error: config.conf: Permission denied\n", False
 
-    def unreadable(cmd, *args, **kwargs):
-        if "grep" in cmd:
-            # Git reports unreadable worktree files on stderr but can still exit 1 (no matches).
-            return subprocess.CompletedProcess(cmd, 1, "", "error: config.conf: Permission denied\n")
-        return real_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(audit.subprocess, "run", unreadable)
+    monkeypatch.setattr(audit, "_run_git_grep", unreadable)
 
     hits = audit.scan_repos(repo, NEEDLE)
 
@@ -2852,3 +2844,49 @@ def test_grep_output_over_the_bound_is_an_incomplete_audit(tmp_path):
 
     assert completed.returncode == 6, (completed.returncode, report)
     assert any("output exceeded" in str(note) for note in report.get("notes", [])), report
+
+
+def test_a_symlinked_pack_directory_is_reported(tmp_path):
+    """`.git/objects/pack` linked into the audited tree removes the packed history on deletion."""
+    oldtree = tmp_path / "oldtree"
+    (oldtree / "packs").mkdir(parents=True)
+    repo = _repo_with_commit(tmp_path / "survivor")
+    pack = repo / ".git" / "objects" / "pack"
+    if pack.is_dir():
+        for entry in sorted(pack.iterdir()):
+            entry.unlink()
+        pack.rmdir()
+    pack.symlink_to(oldtree / "packs", target_is_directory=True)
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_the_grep_child_is_killed_once_the_output_bound_is_crossed(monkeypatch):
+    """A short read after the fact is not a bound: the child must die while it is still writing."""
+    import io
+
+    killed: list[bool] = []
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdout = io.BytesIO(b"a" * 4096)
+            self.stderr = io.BytesIO(b"")
+            self.returncode: int | None = None
+
+        def kill(self) -> None:
+            killed.append(True)
+
+        def wait(self, timeout=None) -> int:
+            self.returncode = -9
+            return -9
+
+    monkeypatch.setattr(audit.subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+
+    returncode, out, _err, truncated = audit._run_git_grep(["git", "grep"], limit=1024)
+
+    assert truncated is True, (returncode, len(out))
+    assert killed, "the child was not killed at the bound"
+    assert len(out) == 1024, len(out)
