@@ -8,9 +8,13 @@ Tests in this directory run on the self-hosted GPU runner and have access to:
 
 ## Running locally
 
+Run from the repository root, with `CHECKOUT` set to its path once in your shell:
+
 ```bash
+# CHECKOUT is the path to this checkout; set it once in your shell:
+#   CHECKOUT=/path/to/checkout
 source /home/flip/venvs/gpu/bin/activate
-cd <CHECKOUT>
+cd "$CHECKOUT"
 pytest tests/gpu/ -v
 ```
 

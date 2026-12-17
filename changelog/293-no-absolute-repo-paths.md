@@ -7,7 +7,8 @@
   the storage services' data directories are siblings of the checkout, not part of it, and they
   keep a placeholder rather than being rewritten into nonsense.
 - Sixteen further documents (`docs/*.md`, `tests/gpu/README.md`, changelog fragments) still named
-  the checkout absolutely; they use `<CHECKOUT>/…` now.
+  the checkout absolutely; they use `<CHECKOUT>/…` now (`$CHECKOUT` in runnable shell
+  fences, where an angle-bracket placeholder is an input redirection to the shell).
 
 ### Added
 

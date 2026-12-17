@@ -30,7 +30,13 @@ def _repo_name(checkout: Path) -> str:
             timeout=30,
         )
         if completed.returncode == 0:
-            name = completed.stdout.strip().rstrip("/").rsplit("/", 1)[-1]
+            remote = completed.stdout.strip().rstrip("/")
+            # SCP-style remotes (`git@host:oelala.git`, `host:owner/repo.git`) have no scheme and
+            # no slash before a bare repository name; without stripping the host the name became
+            # `git@host:oelala` and the scan searched for a string that never appears in a path.
+            if "://" not in remote and ":" in remote:
+                remote = remote.rsplit(":", 1)[-1]
+            name = remote.rsplit("/", 1)[-1]
             return name[:-4] if name.endswith(".git") else name
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(
@@ -99,13 +105,20 @@ GENERIC_DIR_NAMES = {
 }
 
 
+#: Directory-name suffixes that name another checkout of this repository rather than a sibling
+#: service: `oelala-prd` is the deployment checkout and `oelala-loop` the loop worktree, while
+#: `oelala-storage` and `oelala-storage-data` belong to a separate service.
+CHECKOUT_ALIAS_SUFFIXES = ("-prd", "-loop")
+
+
 #: An absolute path whose last component is this repository's name. A preceding `>`
 #: means the path continues a placeholder such as `<user>`, i.e. it is generic.
 def _candidate_names(checkout: Path) -> list[str]:
-    """The names a checkout may be known by: its remote's and its directory's.
+    """The names a checkout may be known by: its remote's, its directory's and checkout aliases.
 
     A fork or a mirror can carry a different directory name (`oelala-fork`), and the ratchet must
-    not silently search for a string that is not there.
+    not silently search for a string that is not there. Checkout aliases (`<repo>-prd`,
+    `<repo>-loop`) are matched exactly; a sibling service such as `<repo>-storage` is not one.
     """
     names = {_repo_name(checkout)}
     # The directory name is a *fallback*: a clone into a generically named directory ("src",
@@ -113,6 +126,8 @@ def _candidate_names(checkout: Path) -> list[str]:
     # in that word, which is noise a ratchet cannot survive.
     if checkout.name.lower() not in GENERIC_DIR_NAMES:
         names.add(checkout.name)
+    for suffix in CHECKOUT_ALIAS_SUFFIXES:
+        names |= {f"{name}{suffix}" for name in names}
     return sorted(names, key=len, reverse=True)
 
 
@@ -120,7 +135,7 @@ NAMES = _candidate_names(CHECKOUT)
 _NAMES_RE = "|".join(re.escape(n) for n in NAMES)
 
 ABSOLUTE_REPO_PATH = re.compile(
-    rf"(?<![\w.>])(?:~|/)(?:[^\s/`<>]+/)*(?:{_NAMES_RE})(?!\.(?=[A-Za-z0-9])|[A-Za-z0-9_]|-(?![A-Za-z0-9]))"
+    rf"(?<![\w.>])(?:~|/)(?:[^\s/`<>]+/)*(?:{_NAMES_RE})(?!\.(?=[A-Za-z0-9])|[\w-])"
 )
 
 
@@ -245,3 +260,29 @@ def test_a_clone_in_a_generically_named_directory_does_not_widen_the_scan(tmp_pa
 
     assert "src" not in candidates, candidates
     assert REPO_NAME in candidates
+
+
+def test_sibling_service_paths_are_not_this_checkout(tmp_path):
+    """`oelala-storage` and `oelala-storage-data` are separate services, not paths into this repo."""
+    case = tmp_path / "siblings"
+    (case / "docs").mkdir(parents=True)
+    (case / "docs" / "sample.md").write_text(
+        f"The storage service lives at /home/flip/{REPO_NAME}-storage/ and its data at "
+        f"/home/flip/{REPO_NAME}-storage-data/.\n"
+    )
+
+    assert offenders(case) == []
+
+
+def test_an_scp_style_remote_yields_the_bare_repository_name(tmp_path):
+    """`git@host:oelala.git` names the repository `oelala`, not `git@host:oelala`."""
+    clone = tmp_path / "src"
+    clone.mkdir()
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    subprocess.run(
+        ["git", "-C", str(clone), "remote", "add", "origin", f"git@host.invalid:{REPO_NAME}.git"],
+        check=True,
+    )
+
+    assert _repo_name(clone) == REPO_NAME
+    assert "src" not in _candidate_names(clone)
