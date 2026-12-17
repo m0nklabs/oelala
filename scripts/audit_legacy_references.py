@@ -32,7 +32,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.14"
+VERSION = "1.1.15"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -253,6 +253,10 @@ MAX_METADATA_BYTES = 2 * 1024 * 1024
 
 #: Bound on captured ``git config --list --show-origin`` output.
 MAX_GIT_CONFIG_OUTPUT = 2 * 1024 * 1024
+
+#: Bound on a ``git ls-files`` inventory capture. A checkout with millions of ignored files
+#: otherwise captures the whole list in memory and duplicates it through ``split`` and ``set``.
+MAX_INVENTORY_OUTPUT = 8 * 1024 * 1024
 
 #: Hard cap on the bytes ``git grep`` may return. ``capture_output=True`` buffers everything, so an
 #: ignored multi-gigabyte log with the needle on every line exhausted memory before the timeout
@@ -1000,7 +1004,14 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
         )
         return found
     for entry in entries:
-        found.extend(scan_file(entry, needle))
+        if entry.is_dir():
+            # A hook can invoke a relative helper in a subdirectory; `scan_file` returns without
+            # looking inside a directory, so that subtree was never inspected and read as clean.
+            # `_scan_tree` recurses, reports links at every level and notes linked directories it
+            # cannot descend.
+            found.extend(_scan_tree(entry, needle))
+        else:
+            found.extend(scan_file(entry, needle))
     return found
 
 
@@ -1839,48 +1850,62 @@ def scan_repos(
         # Bound what git grep walks and may return: an ignored multi-gigabyte log with the needle on
         # every line was scanned in full, and unbounded capture buffered it — an OOM, not a note.
         oversized: list[str] = []
-        inventory_failed = False
         try:
-            inventory = subprocess.run(
+            inventory_code, inventory_text, _inventory_err, inventory_truncated = _run_capture_bounded(
                 ["git", "-C", str(candidate), "ls-files", "-z", "--cached", "--others", *pathspec],
-                capture_output=True,
-                text=True,
-                timeout=120,
+                limit=MAX_INVENTORY_OUTPUT,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            inventory = None
-            inventory_detail = exc.__class__.__name__
-        else:
-            inventory_detail = f"exit {inventory.returncode}"
-        if inventory is None or inventory.returncode != 0:
-            inventory_failed = True
             hits.append(
                 {
                     "file": f"{candidate}/<unaudited content>",
                     "status": True,
                     "line": 0,
-                    "text": f"git ls-files failed ({inventory_detail}); files could not be bounded",
+                    "text": f"git ls-files failed ({exc.__class__.__name__}); files could not be bounded",
                 }
             )
         else:
-            for path in set(inventory.stdout.split("\0")) - {""}:
-                entry = candidate / path
-                try:
-                    info = entry.lstat()
-                except OSError:
-                    continue
-                if stat.S_ISREG(info.st_mode) and info.st_size > MAX_SCAN_BYTES:
-                    oversized.append(path)
-            if oversized:
+            if inventory_code != 0:
                 hits.append(
                     {
-                        "file": f"{candidate}/<oversized files>",
+                        "file": f"{candidate}/<unaudited content>",
                         "status": True,
                         "line": 0,
-                        "text": f"{len(oversized)} file(s) larger than {MAX_SCAN_BYTES} bytes; "
-                        f"NOT content-scanned: {', '.join(oversized[:5])}",
+                        "text": f"git ls-files failed (exit {inventory_code}); files could not be bounded",
                     }
                 )
+            else:
+                if inventory_truncated:
+                    hits.append(
+                        {
+                            "file": f"{candidate}/<unaudited content>",
+                            "status": True,
+                            "line": 0,
+                            "text": f"git ls-files inventory exceeded {MAX_INVENTORY_OUTPUT} bytes; "
+                            "file list NOT fully inventoried",
+                        }
+                    )
+                listed = inventory_text.split("\0")
+                if inventory_truncated and listed and not inventory_text.endswith("\0"):
+                    listed = listed[:-1]
+                for path in set(listed) - {""}:
+                    entry = candidate / path
+                    try:
+                        info = entry.lstat()
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(info.st_mode) and info.st_size > MAX_SCAN_BYTES:
+                        oversized.append(path)
+                if oversized:
+                    hits.append(
+                        {
+                            "file": f"{candidate}/<oversized files>",
+                            "status": True,
+                            "line": 0,
+                            "text": f"{len(oversized)} file(s) larger than {MAX_SCAN_BYTES} bytes; "
+                            f"NOT content-scanned: {', '.join(oversized[:5])}",
+                        }
+                    )
         if len(oversized) > MAX_OVERSIZED_PATHSPEC:
             hits.append(
                 {
@@ -1947,45 +1972,61 @@ def scan_repos(
         # git grep never reads symlinks, tracked OR untracked. Inventory both (including ignored
         # files), then scan each link's target and content. A failed inventory is not a clean repo.
         try:
-            links = subprocess.run(
+            links_code, links_text, _links_err, links_truncated = _run_capture_bounded(
                 ["git", "-C", str(candidate), "ls-files", "--cached", "--others", "-z", *pathspec],
-                capture_output=True,
-                text=True,
-                timeout=120,
+                limit=MAX_INVENTORY_OUTPUT,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            links = None
-            detail = exc.__class__.__name__
-        else:
-            detail = f"exit {links.returncode}"
-        if links is None or links.returncode != 0:
             hits.append(
                 {
                     "file": f"{candidate}/<unaudited symlinks>",
                     "line": 0,
                     "status": True,
-                    "text": f"git ls-files failed ({detail}); symlinks NOT audited",
+                    "text": f"git ls-files failed ({exc.__class__.__name__}); symlinks NOT audited",
                 }
             )
         else:
-            for path in set(links.stdout.split("\0")) - {""}:
-                link = candidate / path
-                try:
-                    mode = link.lstat().st_mode
-                except FileNotFoundError:
-                    continue  # a tracked file can legitimately be deleted in the worktree
-                except OSError as exc:
+            if links_code != 0:
+                hits.append(
+                    {
+                        "file": f"{candidate}/<unaudited symlinks>",
+                        "line": 0,
+                        "status": True,
+                        "text": f"git ls-files failed (exit {links_code}); symlinks NOT audited",
+                    }
+                )
+            else:
+                if links_truncated:
                     hits.append(
                         {
-                            "file": str(link),
+                            "file": f"{candidate}/<unaudited symlinks>",
                             "line": 0,
                             "status": True,
-                            "text": f"file type could not be read ({exc.__class__.__name__}); NOT audited",
+                            "text": f"git ls-files inventory exceeded {MAX_INVENTORY_OUTPUT} bytes; "
+                            "symlinks NOT fully audited",
                         }
                     )
-                    continue
-                if stat.S_ISLNK(mode):
-                    hits.extend(scan_file(link, needle))
+                listed = links_text.split("\0")
+                if links_truncated and listed and not links_text.endswith("\0"):
+                    listed = listed[:-1]
+                for path in set(listed) - {""}:
+                    link = candidate / path
+                    try:
+                        mode = link.lstat().st_mode
+                    except FileNotFoundError:
+                        continue  # a tracked file can legitimately be deleted in the worktree
+                    except OSError as exc:
+                        hits.append(
+                            {
+                                "file": str(link),
+                                "line": 0,
+                                "status": True,
+                                "text": f"file type could not be read ({exc.__class__.__name__}); NOT audited",
+                            }
+                        )
+                        continue
+                    if stat.S_ISLNK(mode):
+                        hits.extend(scan_file(link, needle))
 
         # Git can emit read/stat errors yet exit 1 (no matches) or 0 (another file matched).
         # Exit status alone therefore cannot establish a complete scan. Keep actual hits too.

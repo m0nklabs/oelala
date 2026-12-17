@@ -1229,23 +1229,23 @@ def test_repo_symlink_inspection_failures_are_incomplete(tmp_path, monkeypatch, 
     link = repo / "config.conf"
     link.symlink_to(NEEDLE + "/missing.conf")
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-    real_run = subprocess.run
+    real_bounded = audit._run_capture_bounded
     real_readlink = os.readlink
 
-    def run(cmd, *args, **kwargs):
-        if "ls-files" in cmd:
+    def bounded(argv, limit, timeout=120.0):
+        if "ls-files" in argv:
             if failure == "exit":
-                return subprocess.CompletedProcess(cmd, 128, "", "index unreadable")
+                return 128, "", "index unreadable", False
             if failure == "timeout":
-                raise subprocess.TimeoutExpired(cmd, 120)
-        return real_run(cmd, *args, **kwargs)
+                raise subprocess.TimeoutExpired(argv, 120)
+        return real_bounded(argv, limit, timeout)
 
     def readlink(path, *args, **kwargs):
         if Path(path) == link and failure == "readlink":
             raise PermissionError(13, "Permission denied", str(path))
         return real_readlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(audit.subprocess, "run", run)
+    monkeypatch.setattr(audit, "_run_capture_bounded", bounded)
     monkeypatch.setattr(audit.os, "readlink", readlink)
 
     hits = audit.scan_repos(repo, NEEDLE)
@@ -3133,3 +3133,34 @@ def test_git_config_output_over_the_bound_is_an_incomplete_audit(tmp_path, monke
 
     assert process.killed
     assert any(hit.get("status") and "exceeded" in str(hit.get("text")) for hit in hits), hits
+
+
+def test_a_hook_helper_in_a_subdirectory_is_inspected(tmp_path):
+    """A hook can invoke a relative helper in hooks/tools; skipping that subtree read as clean."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    hooks = tmp_path / "outside-hooks"
+    (hooks / "tools").mkdir(parents=True)
+    _write(hooks / "pre-commit", "#!/bin/sh\nexec tools/helper.sh\n")
+    _write(hooks / "tools" / "helper.sh", f"echo {oldtree}/deploy\n")
+    _git(repo, "config", "core.hooksPath", str(hooks))
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_the_file_inventories_are_bounded_and_report_truncation(tmp_path, monkeypatch):
+    """A checkout with more paths than the inventory bound must be reported, not captured whole."""
+    repo = _repo_with_commit(tmp_path / "survivor")
+    for index in range(40):
+        _write(repo / f"file-{index:03d}.txt", "x\n")
+    monkeypatch.setattr(audit, "MAX_INVENTORY_OUTPUT", 64, raising=False)
+
+    hits = audit.scan_repos(tmp_path, str(tmp_path / "old-checkout"))
+    texts = [str(hit.get("text", "")) for hit in hits if hit.get("status")]
+
+    assert any("file list NOT fully inventoried" in text for text in texts), hits
+    assert any("symlinks NOT fully audited" in text for text in texts), hits
