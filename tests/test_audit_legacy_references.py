@@ -3337,9 +3337,85 @@ def test_a_file_that_grows_past_the_cap_is_not_read_in_full(tmp_path, monkeypatc
         return real_probe(path)
 
     monkeypatch.setattr(audit, "_is_probably_text", grow)
+    real_open = Path.open
+    reads: list[int] = []
+
+    class ReadSpy:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def read(self, size=-1):
+            reads.append(size)
+            return self._inner.read(size)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+    def watched_open(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if self == link and mode == "rb":
+            return ReadSpy(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", watched_open)
 
     hits = audit.scan_file(link, str(oldtree))
 
+    assert reads, "the bounded read must go through the scanner's handle"
+    assert all(0 < size <= audit.MAX_SCAN_BYTES + 1 for size in reads), reads
     assert any(not hit.get("status") for hit in hits), hits
     assert any(hit.get("status") and "larger than" in hit["text"] for hit in hits), hits
     assert not any(hit.get("line") for hit in hits), hits
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "WorkingDirectory={alias}",
+        "EnvironmentFile=-{alias}/env",
+        "ExecStart=-{alias}/bin/run --flag",
+        "ReadWritePaths=-{alias}",
+        "ConditionPathExists=!{alias}",
+        "StandardOutput=append:{alias}/log",
+    ],
+)
+def test_a_unit_directive_path_through_a_link_is_a_reference(tmp_path, line):
+    """A unit can depend on the tree through a path its literal text never spells."""
+    old = tmp_path / "old-checkout"
+    active = old / "active"
+    active.mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(active, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", "[Service]\n" + line.format(alias=alias) + "\n")
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(not hit.get("status") and hit.get("file") == str(unit) for hit in hits), hits
+
+
+def test_a_unit_directive_path_through_a_link_exits_one(tmp_path, capsys):
+    """With otherwise clean roots a linked directive path must still make the CLI exit 1."""
+    old = tmp_path / "old-checkout"
+    active = old / "active"
+    active.mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(active, target_is_directory=True)
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nWorkingDirectory={alias}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any("WorkingDirectory" in hit["text"] for hit in report["units"]), report

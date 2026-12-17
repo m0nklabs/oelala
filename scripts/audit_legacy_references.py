@@ -26,13 +26,14 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import os
 import stat
 import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.18"
+VERSION = "1.1.19"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1348,6 +1349,130 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
     return found
 
 
+#: Unit directives whose value names a filesystem path. Systemd lets a unit depend on a directory
+#: through a symlink outside the audited tree (`WorkingDirectory=/opt/active` while `/opt/active`
+#: links into the tree); the literal text never spells the audited path, so the value has to be
+#: resolved. Lists (paths, mounts) carry space-separated values; `-` ignores a missing path and `!`
+#: negates a condition.
+UNIT_EXEC_DIRECTIVES = {
+    "ExecStart",
+    "ExecStartPre",
+    "ExecStartPost",
+    "ExecReload",
+    "ExecStop",
+    "ExecStopPost",
+    "ExecCondition",
+}
+UNIT_PATH_DIRECTIVES = {
+    "WorkingDirectory",
+    "RootDirectory",
+    "RootImage",
+    "EnvironmentFile",
+    "PIDFile",
+    "StandardInput",
+    "StandardOutput",
+    "StandardError",
+    "RequiresMountsFor",
+    "ReadWritePaths",
+    "ReadOnlyPaths",
+    "InaccessiblePaths",
+    "BindPaths",
+    "BindReadOnlyPaths",
+    "TemporaryFileSystem",
+    "StateDirectory",
+    "RuntimeDirectory",
+    "LogsDirectory",
+    "CacheDirectory",
+    "ConfigurationDirectory",
+    "ConditionPathExists",
+    "ConditionPathExistsGlob",
+    "ConditionPathIsDirectory",
+    "ConditionPathIsSymbolicLink",
+    "ConditionPathIsMountPoint",
+    "ConditionPathIsReadWrite",
+    "ConditionDirectoryNotEmpty",
+    "ConditionFileNotEmpty",
+    "ConditionFileIsExecutable",
+    "AssertPathExists",
+    "AssertPathExistsGlob",
+    "AssertPathIsDirectory",
+    "AssertPathIsSymbolicLink",
+    "AssertPathIsMountPoint",
+    "AssertPathIsReadWrite",
+    "AssertDirectoryNotEmpty",
+    "AssertFileNotEmpty",
+    "AssertFileIsExecutable",
+} | UNIT_EXEC_DIRECTIVES
+
+#: `Standard*` directives may name a file through a stream scheme instead of taking the raw path.
+UNIT_STREAM_DIRECTIVES = {"StandardInput", "StandardOutput", "StandardError"}
+UNIT_STREAM_PATH_SCHEMES = {"file", "append", "truncate"}
+
+
+def _unit_path_values(line: str) -> list[str]:
+    """The absolute path values a unit directive line names, with systemd prefixes stripped."""
+    key, separator, raw = line.partition("=")
+    if not separator:
+        return []
+    key = key.strip()
+    if key not in UNIT_PATH_DIRECTIVES:
+        return []
+    value = raw.strip()
+    if not value:
+        return []
+    if key in UNIT_EXEC_DIRECTIVES:
+        try:
+            tokens = shlex.split(value)
+        except ValueError:
+            tokens = value.split()
+        candidates = [tokens[0].lstrip("-@+!:")] + tokens[1:] if tokens else []
+    else:
+        if key in UNIT_STREAM_DIRECTIVES and ":" in value:
+            scheme, _, rest = value.partition(":")
+            if scheme not in UNIT_STREAM_PATH_SCHEMES:
+                return []
+            value = rest.strip()
+        if key.startswith(("Condition", "Assert")):
+            value = value.lstrip("!")
+        try:
+            candidates = shlex.split(value)
+        except ValueError:
+            candidates = value.split()
+    paths: list[str] = []
+    for token in candidates:
+        if key not in UNIT_EXEC_DIRECTIVES and token.startswith("-"):
+            token = token[1:]
+        if token.startswith("/") and token not in paths:
+            paths.append(token)
+    return paths
+
+
+def _unit_path_hits(unit: Path, number: int, line: str, needle: str) -> list[dict]:
+    """Hits for path-valued unit directives whose path links into the audited tree.
+
+    The literal scan only sees what the line spells. A directive such as `WorkingDirectory=/opt/active`
+    fails when `/opt/active` links into the tree; resolving each supported path and walking its link
+    chain is what exposes that dependency.
+    """
+    found: list[dict] = []
+    for value in _unit_path_values(line):
+        if _matches(value, needle):
+            continue  # the literal line scan already reports this directive
+        for hit in _link_hits(Path(value), needle):
+            detail = f"{line.strip()[:120]} — {hit.get('text', '')}"
+            found.append(
+                {
+                    "file": str(unit),
+                    "line": number,
+                    "status": True,
+                    "text": detail,
+                }
+                if hit.get("status")
+                else {"file": str(unit), "line": number, "text": detail}
+            )
+    return found
+
+
 def scan_file(path: Path, needle: str) -> list[dict]:
     """Return every line of ``path`` that mentions ``needle``.
 
@@ -1446,6 +1571,8 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     for number, line in enumerate(text.splitlines(), start=1):
         if _matches(line, needle):
             hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
+            continue
+        hits.extend(_unit_path_hits(path, number, line, needle))
     return hits
 
 
