@@ -62,7 +62,7 @@ User authentication via Supabase Auth met OAuth providers.
 │  ┌─────────────────────────────────────────────────┐    │
 │  │  User management, sessions, OAuth               │    │
 │  │  JWT signing & verification                     │    │
-│  │  Cloud: nsbjwhxdkxnyggtuxjjp.supabase.co       │    │
+│  │  Cloud: <PROJECT_REF>.supabase.co       │    │
 │  └─────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────┘
 ```

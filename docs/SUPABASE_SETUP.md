@@ -5,21 +5,21 @@
 | Item | Value |
 |------|-------|
 | Project Name | oelala |
-| Project Ref | `nsbjwhxdkxnyggtuxjjp` |
+| Project Ref | `<PROJECT_REF>` |
 | Region | West EU (Paris) |
-| Dashboard | https://supabase.com/dashboard/project/nsbjwhxdkxnyggtuxjjp |
+| Dashboard | https://supabase.com/dashboard/project/<PROJECT_REF> |
 
 ## Connection Information
 
 ### REST API (PostgREST)
 ```
-URL: https://nsbjwhxdkxnyggtuxjjp.supabase.co
+URL: https://<PROJECT_REF>.supabase.co
 ```
 Used by the backend for all CRUD operations via `httpx`.
 
 ### Direct Database Connection
 ```
-Host: db.nsbjwhxdkxnyggtuxjjp.supabase.co
+Host: db.<PROJECT_REF>.supabase.co
 Port: 5432
 Database: postgres
 User: postgres
@@ -30,7 +30,7 @@ User: postgres
 ```
 Host: aws-0-eu-central-1.pooler.supabase.com
 Port: 6543
-User: postgres.nsbjwhxdkxnyggtuxjjp
+User: postgres.<PROJECT_REF>
 ```
 
 ## Secrets & Environment Variables
@@ -56,7 +56,7 @@ Repo-specific:
 ### Local Environment (.env)
 ```bash
 # Backend uses these
-SUPABASE_URL=https://nsbjwhxdkxnyggtuxjjp.supabase.co
+SUPABASE_URL=https://<PROJECT_REF>.supabase.co
 SUPABASE_SERVICE_KEY=<service_role_key>
 ```
 
@@ -70,7 +70,7 @@ The CLI bypasses IPv6 issues by using Supabase's management API.
 export SUPABASE_ACCESS_TOKEN="sbp_..."
 
 # Link project (one-time)
-npx supabase link --project-ref nsbjwhxdkxnyggtuxjjp
+npx supabase link --project-ref <PROJECT_REF>
 
 # Push migrations
 npx supabase db push
@@ -80,7 +80,7 @@ npx supabase db execute --file src/backend/migrations/008_webhooks.sql
 ```
 
 ### Option 2: SQL Editor (Manual)
-1. Go to https://supabase.com/dashboard/project/nsbjwhxdkxnyggtuxjjp/sql
+1. Go to https://supabase.com/dashboard/project/<PROJECT_REF>/sql
 2. Copy SQL from `src/backend/migrations/*.sql`
 3. Execute
 

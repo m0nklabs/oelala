@@ -1,6 +1,10 @@
 // Frontend configuration
 // Detect if running on production domain or local
-const isProduction = window.location.hostname === 'oelala.xyz'
+// Any hostname under oelala.xyz counts as production, not just the bare apex: with `=== 'oelala.xyz'`
+// a visit to www.oelala.xyz (or a preview hostname on the same zone) fell through to the localhost
+// branches below, so every API call went to http://localhost:7998 and the site was broken for
+// exactly the visitors who typed `www`.
+const isProduction = /(^|\.)oelala\.xyz$/.test(window.location.hostname)
 
 // Set the backend base URL based on environment
 const BACKEND_BASE = isProduction

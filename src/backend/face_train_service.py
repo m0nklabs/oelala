@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+
+import project_paths as paths
 import re
 import shutil
 import subprocess
@@ -60,12 +62,15 @@ def _emit_event(job_id: str, event: str, data: dict):
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent  # repo root
 
-TOOLKIT_RUN = BASE_DIR / "external" / "ai-toolkit" / "run.py"
-TOOLKIT_DIR = BASE_DIR / "external" / "ai-toolkit"
+# Configurable so the 8.8 GB toolkit can live outside the code checkout.
+# Through the seam, so a blank value is "unset" (not the cwd), a relative value is refused with
+# a warning, and ~ is expanded — the semantics every other override in this deployment has.
+TOOLKIT_DIR = paths.toolkit_dir()
+TOOLKIT_RUN = TOOLKIT_DIR / "run.py"  # follows the override
 TOOLKIT_PYTHON = TOOLKIT_DIR / ".venv" / "bin" / "python"  # isolated venv
-JOBS_DIR = BASE_DIR / "data" / "face_train_jobs"
+JOBS_DIR = paths.data_dir() / "face_train_jobs"
 JOBS_INDEX = JOBS_DIR / "index.json"
-LORAS_OUTPUT_DIR = BASE_DIR / "ComfyUI" / "models" / "loras" / "face_loras"
+LORAS_OUTPUT_DIR = paths.comfyui_loras_dir() / "face_loras"
 DEFAULT_BASE_MODEL_REF = os.getenv(
     "FACE_LORA_BASE_MODEL", "stabilityai/stable-diffusion-xl-base-1.0"
 )

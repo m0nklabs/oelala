@@ -17,11 +17,11 @@
 # Web framework + ASGI server + multipart form/file uploads
 fastapi==0.162.0
 uvicorn==0.54.0
-python-multipart==0.0.32
+python-multipart==0.0.33
 
 # Configuration (.env loading) and error reporting
 python-dotenv==1.2.4
-sentry-sdk==2.72.0
+sentry-sdk==2.75.0
 
 # Auth: auth.py decodes Supabase JWTs via JWKS, i.e. asymmetric RS/ES algorithms.
 # The [crypto] extra is what makes PyJWT able to verify those signatures at all
@@ -41,11 +41,11 @@ minio==7.2.20
 websocket-client==1.9.2
 pyyaml==6.0.3
 requests==2.34.2
-cachetools==7.2.7
+cachetools==8.0.5
 
 # Supabase SDK: imported lazily by gallery_api, so the app imports without it but
 # gallery / published-media code paths raise ImportError at call time.
-supabase==2.33.0
+supabase==2.34.1
 
 # Credits purchase flow: Stripe Checkout + webhook. credits_api.py imports it
 # lazily inside the endpoints, so the app imports without it but the purchase

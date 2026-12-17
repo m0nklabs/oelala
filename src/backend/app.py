@@ -714,12 +714,14 @@ from src.backend.generation.v2_api import router as v2_generation_router
 app.include_router(v2_generation_router)  # V2 generation at /v2/*
 
 # Create directories
-UPLOAD_DIR = Path("/tmp/oelala_uploads")
-OUTPUT_DIR = Path("/tmp/oelala_generated")
+# Both go through project_paths so a deployment can point them at persistent storage; the
+# defaults are the historical /tmp locations (OELALA_UPLOAD_DIR / OELALA_GENERATED_DIR).
+UPLOAD_DIR = paths.uploads_dir()
+OUTPUT_DIR = paths.generated_dir()
 FRONTEND_DIR = paths.frontend_dir()
 COMFYUI_OUTPUT_DIR = paths.comfyui_output_dir()
-UPLOAD_DIR.mkdir(exist_ok=True)
-OUTPUT_DIR.mkdir(exist_ok=True)
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 SAFE_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@()+,= -]{0,254}$")
 SAFE_EXTERNAL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -2200,10 +2202,7 @@ async def list_loras():
     parked Wan library.
     Includes NSFW detection based on filename patterns.
     """
-    loras_dir = paths.comfyui_loras_dir()
-    ssd_loras_dir = Path("/mnt/ssd/loras")
-
-    lora_dirs = [d for d in [loras_dir, ssd_loras_dir] if d.exists()]
+    lora_dirs = [d for d in paths.lora_roots() if d.exists()]
 
     if not lora_dirs:
         return {
@@ -3326,8 +3325,9 @@ def record_generation_complete(
         save_gen_logs(user_id, prompt_id, log_text, status_str, duration_seconds)
 
 
-# LoRA source directory (SSD)
-LORA_DIR = Path("/mnt/ssd/loras")
+# LoRA download source: the configured mount when there is one, else the checkout's
+# own directory, so a clone without an SSD still resolves files it holds itself.
+LORA_DIR = paths.lora_ssd_dir() or paths.comfyui_loras_dir()
 
 # HuggingFace CDN sources for LoRAs — faster than self-hosted download.
 # Map: resolved_filename → {"repo": "user/repo", "path": "file_in_repo.safetensors"}
@@ -4424,7 +4424,7 @@ async def download_lora_for_cloud(filename: str, token: str = Query(...)):
     """
     Serve LoRA files for RunPod cloud workers.
     Protected with HMAC-signed token (derived from RUNPOD_API_KEY).
-    Files are streamed from /mnt/ssd/loras/.
+    Files are streamed from the configured LoRA mount (LORA_SSD_DIR).
     Handles filenames with or without .safetensors extension.
     """
     import hmac as _hmac_mod
