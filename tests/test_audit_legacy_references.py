@@ -596,14 +596,14 @@ def test_an_unreadable_file_is_a_status_note(tmp_path, monkeypatch):
 
     # Simulated, not chmod: under root DAC override a chmod(0o000) file stays readable, so the
     # regression test would fail on a correct scanner in a privileged container.
-    real_read = Path.read_text
+    real_open = Path.open
 
     def denied(self, *args, **kwargs):
         if self.name == "svc.service":
             raise PermissionError(13, "Permission denied")
-        return real_read(self, *args, **kwargs)
+        return real_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", denied)
+    monkeypatch.setattr(Path, "open", denied)
     try:
         hits = audit.scan_file(target, "/srv/old")
     finally:
@@ -3280,3 +3280,66 @@ def test_an_oversized_symlink_target_still_exits_one(tmp_path, monkeypatch, caps
     report = json.loads(capsys.readouterr().out)
 
     assert code == 1, report
+
+
+def test_a_fifo_commondir_does_not_block_the_audit(tmp_path):
+    """A `commondir` FIFO with no writer must be refused before open(), not block the audit."""
+    repo = tmp_path / "repo"
+    gitdir = repo / ".git"
+    gitdir.mkdir(parents=True)
+    fifo = gitdir / "commondir"
+    os.mkfifo(fifo)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+        "import audit_legacy_references as audit\n"
+        "gitdir = Path(sys.argv[1])\n"
+        "fifo = Path(sys.argv[2])\n"
+        "print(audit._common_git_dir(gitdir))\n"
+        "try:\n"
+        "    audit._read_metadata(fifo)\n"
+        "except OSError:\n"
+        "    pass\n"
+        "else:\n"
+        "    raise SystemExit('_read_metadata accepted a FIFO')\n"
+        "hits = audit.scan_git_common_dir(gitdir.parent, '/srv/old-checkout')\n"
+        "assert any('commondir could not be read' in hit.get('text', '') for hit in hits), hits\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code, str(gitdir), str(fifo)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == str(gitdir)
+
+
+def test_a_file_that_grows_past_the_cap_is_not_read_in_full(tmp_path, monkeypatch):
+    """The stat size is a snapshot: a log that grows before the read must hit the bound."""
+    oldtree = tmp_path / "old-checkout"
+    target = oldtree / "app.log"
+    target.parent.mkdir(parents=True)
+    target.write_text("x" * 8 + "\n")
+    units = tmp_path / "units"
+    units.mkdir()
+    link = units / "app.service"
+    link.symlink_to(target)
+    monkeypatch.setattr(audit, "MAX_SCAN_BYTES", 16)
+    real_probe = audit._is_probably_text
+
+    def grow(path):
+        if path == link:
+            with link.open("ab") as handle:
+                handle.write(b"y" * 100 + b"\n" + NEEDLE.encode() + b"\n")
+        return real_probe(path)
+
+    monkeypatch.setattr(audit, "_is_probably_text", grow)
+
+    hits = audit.scan_file(link, str(oldtree))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any(hit.get("status") and "larger than" in hit["text"] for hit in hits), hits
+    assert not any(hit.get("line") for hit in hits), hits

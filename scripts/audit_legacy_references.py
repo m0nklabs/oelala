@@ -32,7 +32,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.17"
+VERSION = "1.1.18"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -530,18 +530,30 @@ def scan_git_pointer(repository: Path, needle: str) -> list[dict]:
     ]
 
 
+def _require_regular_file(path: Path) -> None:
+    """Refuse to open anything but a regular file.
+
+    A FIFO with no writer blocks in ``open()`` forever, and a device node never ends: a metadata
+    marker pointing at either would leave the audit hanging instead of reporting incomplete coverage.
+    """
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError(f"{path} is not a regular file")
+
+
 def _read_gitfile(path: Path, limit: int = MAX_GITFILE_BYTES) -> bytes:
     """Read at most ``limit`` bytes of a Git pointer or marker file.
 
     ``Path.read_bytes()[:limit]`` still reads the whole file first: a multi-gigabyte malformed
     ``.git`` pointer exhausted memory instead of reaching the bounded incomplete-audit report.
     """
+    _require_regular_file(path)
     with path.open("rb") as handle:
         return handle.read(limit)
 
 
 def _read_metadata(path: Path, limit: int = MAX_METADATA_BYTES) -> tuple[bytes, bool]:
     """Read at most ``limit`` bytes of a metadata file; the flag says the file continues past it."""
+    _require_regular_file(path)
     with path.open("rb") as handle:
         data = handle.read(limit + 1)
     return data[:limit], len(data) > limit
@@ -1405,7 +1417,8 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     if not probe:
         return hits
     try:
-        text = path.read_text(errors="ignore")
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_SCAN_BYTES + 1)
     except OSError as exc:
         # Readable enough to stat but not to read: reporting nothing would call this clean.
         return [
@@ -1417,6 +1430,19 @@ def scan_file(path: Path, needle: str) -> list[dict]:
                 "text": f"could not read this file ({exc.__class__.__name__}); NOT audited",
             },
         ]
+    if len(raw) > MAX_SCAN_BYTES:
+        # The stat() size check is a snapshot: an actively written file can grow past the cap
+        # before the read. Bound the read itself and report the file as uninspected.
+        return [
+            *hits,
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"larger than {MAX_SCAN_BYTES} bytes; NOT audited",
+            },
+        ]
+    text = raw.decode("utf-8", errors="ignore")
     for number, line in enumerate(text.splitlines(), start=1):
         if _matches(line, needle):
             hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
