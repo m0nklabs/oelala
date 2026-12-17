@@ -27,14 +27,13 @@ import argparse
 import fnmatch
 import json
 import re
-import shlex
 import os
 import stat
 import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.21"
+VERSION = "1.1.22"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -660,7 +659,9 @@ def _config_path_candidates(repository: Path, key: str, value: str) -> list[str]
         return []
     candidate = os.path.expanduser(candidate)
     if os.path.isabs(candidate):
-        return [os.path.abspath(os.path.normpath(candidate))]
+        # Keep `..` components: `alias/../hooks` traverses the symlink `alias` on the kernel before
+        # `..` applies; normalising it to `/opt/hooks` first erased that hop.
+        return [candidate]
     gitdir = _git_dir(repository)
     bases: list[Path] = []
     if key_l == "core.worktree":
@@ -673,7 +674,10 @@ def _config_path_candidates(repository: Path, key: str, value: str) -> list[str]
         bases.append(repository)
     out: list[str] = []
     for base in bases:
-        resolved = os.path.abspath(os.path.normpath(base / candidate))
+        joined = base / candidate
+        if not joined.is_absolute():
+            joined = Path(os.getcwd()) / joined
+        resolved = str(joined)
         if resolved not in out:
             out.append(resolved)
     return out
@@ -803,7 +807,12 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
         # the tree. Git runs hooks from the worktree root (or $GIT_DIR for a bare repository), which
         # is what a relative `core.hooksPath` is relative to.
         candidates = _config_path_candidates(repository, key, value)
-        hit = next((c for c in candidates if _matches(c, needle)), "")
+        # The preserved `..` spelling keeps link hops visible to `_link_hits`, but a plain relative
+        # path that lands in the tree still matches only once lexically normalised.
+        hit = next(
+            (c for c in candidates if _matches(c, needle) or _matches(os.path.abspath(c), needle)),
+            "",
+        )
         if hit:
             found.append(
                 {"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {hit})"}
@@ -1445,6 +1454,102 @@ def _split_binding(token: str, limit: int = 2) -> list[str]:
     return [piece.replace("\\:", ":") for piece in pieces]
 
 
+#: C-style escapes systemd accepts in unit values (systemd.syntax(7)).
+SYSTEMD_ESCAPES = {
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "s": " ",
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+}
+
+
+def _decode_systemd_escapes(value: str) -> str:
+    r"""Decode systemd C-style escapes (`\x20`, `\s`, octal, `\u`/`\U`, ...)."""
+    out: list[str] = []
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char != "\\" or index + 1 >= len(value):
+            out.append(char)
+            index += 1
+            continue
+        nxt = value[index + 1]
+        if nxt in SYSTEMD_ESCAPES:
+            out.append(SYSTEMD_ESCAPES[nxt])
+            index += 2
+        elif nxt == "x" and re.fullmatch(r"[0-9A-Fa-f]{2}", value[index + 2 : index + 4]):
+            out.append(chr(int(value[index + 2 : index + 4], 16)))
+            index += 4
+        elif nxt in "01234567":
+            end = index + 1
+            while end < len(value) and end < index + 4 and value[end] in "01234567":
+                end += 1
+            out.append(chr(int(value[index + 1 : end], 8)))
+            index = end
+        elif nxt == "u" and re.fullmatch(r"[0-9A-Fa-f]{4}", value[index + 2 : index + 6]):
+            out.append(chr(int(value[index + 2 : index + 6], 16)))
+            index += 6
+        elif nxt == "U" and re.fullmatch(r"[0-9A-Fa-f]{8}", value[index + 2 : index + 10]):
+            out.append(chr(int(value[index + 2 : index + 10], 16)))
+            index += 10
+        else:
+            out.append(char)
+            out.append(nxt)
+            index += 2
+    return "".join(out)
+
+
+def _systemd_split(value: str) -> list[str]:
+    r"""Split a unit value the way systemd does: quotes and C-style escapes, not shell words.
+
+    ``shlex.split`` removed the backslash of ``\x20`` instead of decoding it to a space, so
+    ``WorkingDirectory=/opt/active\x20dir`` was inspected as ``/opt/activex20dir`` and the
+    dependency was missed.
+    """
+    tokens: list[str] = []
+    current: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if quote:
+            if char == quote:
+                quote = ""
+                index += 1
+            elif char == "\\" and index + 1 < len(value):
+                current.append(char)
+                current.append(value[index + 1])
+                index += 2
+            else:
+                current.append(char)
+                index += 1
+        elif char in "\"'":
+            quote = char
+            index += 1
+        elif char.isspace():
+            if current:
+                tokens.append("".join(current))
+                current = []
+            index += 1
+        elif char == "\\" and index + 1 < len(value):
+            current.append(char)
+            current.append(value[index + 1])
+            index += 2
+        else:
+            current.append(char)
+            index += 1
+    if current:
+        tokens.append("".join(current))
+    return [_decode_systemd_escapes(token) for token in tokens]
+
+
 def _unit_path_values(line: str) -> list[tuple[str, str]]:
     """The (directive, absolute path) pairs a unit directive line names, prefixes stripped."""
     key, separator, raw = line.partition("=")
@@ -1457,10 +1562,7 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
     if not value:
         return []
     if key in UNIT_EXEC_DIRECTIVES:
-        try:
-            tokens = shlex.split(value)
-        except ValueError:
-            tokens = value.split()
+        tokens = _systemd_split(value)
         candidates = [tokens[0].lstrip("-@+!:")] + tokens[1:] if tokens else []
     else:
         if key in UNIT_STREAM_DIRECTIVES and ":" in value:
@@ -1470,10 +1572,7 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
             value = rest.strip()
         if key.startswith(("Condition", "Assert")):
             value = value.lstrip("!")
-        try:
-            candidates = shlex.split(value)
-        except ValueError:
-            candidates = value.split()
+        candidates = _systemd_split(value)
     paths: list[tuple[str, str]] = []
     for token in candidates:
         if key not in UNIT_EXEC_DIRECTIVES and token.startswith("-"):
@@ -1610,6 +1709,9 @@ def _unit_logical_lines(text: str) -> list[tuple[int, str]]:
     buffer = ""
     start = 0
     for number, line in enumerate(text.splitlines(), start=1):
+        if buffer and line.lstrip().startswith(("#", ";")):
+            # systemd ignores comment lines between a continued directive and its continuation.
+            continue
         if not buffer:
             start = number
         if line.endswith("\\"):

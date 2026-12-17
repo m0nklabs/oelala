@@ -3480,7 +3480,8 @@ def test_a_dotdot_after_a_symlinked_directive_component_is_traversed(tmp_path):
     assert any(not hit.get("status") and hit.get("file") == str(unit) for hit in hits), hits
 
 
-def test_a_continued_unit_directive_resolves_its_continuation_path(tmp_path, capsys):
+@pytest.mark.parametrize("middle", ["", "# systemd ignores comments in a continuation\n"])
+def test_a_continued_unit_directive_resolves_its_continuation_path(tmp_path, capsys, middle):
     """A backslash-continued ExecStart carries its script path on the next physical line."""
     old = tmp_path / "old-checkout"
     active = old / "active"
@@ -3490,7 +3491,7 @@ def test_a_continued_unit_directive_resolves_its_continuation_path(tmp_path, cap
     units = tmp_path / "units"
     unit = _write(
         units / "app.service",
-        f"[Service]\nExecStart=/usr/bin/python3 \\\n    {alias}/run.py\n",
+        f"[Service]\nExecStart=/usr/bin/python3 \\\n{middle}    {alias}/run.py\n",
     )
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -3539,3 +3540,61 @@ def test_an_unexpandable_glob_is_not_certified_clean(tmp_path, monkeypatch):
         hit.get("status") and "glob" in hit["text"] and "incomplete" in hit["text"]
         for hit in hits
     ), hits
+
+
+def test_a_systemd_escaped_directive_path_is_decoded(tmp_path, capsys):
+    """`WorkingDirectory=/opt/active\\x20dir` names `/opt/active dir`, not `activex20dir`."""
+    old = tmp_path / "old-checkout"
+    active = old / "active"
+    active.mkdir(parents=True)
+    alias = tmp_path / "active dir"
+    alias.symlink_to(active, target_is_directory=True)
+    escaped = str(alias).replace(" ", "\\x20")
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nWorkingDirectory={escaped}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(hit["file"] == str(unit) and hit["line"] == 2 for hit in report["units"]), report
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_collapsed_dotdot_in_hooks_path_keeps_the_traversal(tmp_path, relative):
+    """`core.hooksPath=…/alias/../hooks` traverses the alias link before `..`."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    clone = _repo_with_commit(root / "survivor")
+    old = tmp_path / "old-checkout"
+    (old / "deploy").mkdir(parents=True)
+    outside = tmp_path / "outside-hooks"
+    outside.mkdir()
+    (old / "hooks").symlink_to(outside, target_is_directory=True)
+    if relative:
+        opt = root / "opt"
+        opt.mkdir()
+        (opt / "alias").symlink_to(old / "deploy")
+        _git(clone, "config", "core.hooksPath", "../opt/alias/../hooks")
+    else:
+        opt = tmp_path / "opt"
+        opt.mkdir()
+        (opt / "alias").symlink_to(old / "deploy")
+        _git(clone, "config", "core.hooksPath", f"{opt}/alias/../hooks")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path", str(old), "--repos-root", str(root), "--units-dir", str(empty),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--no-crontab",
+        "--home", str(empty), "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
