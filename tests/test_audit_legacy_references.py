@@ -2991,3 +2991,21 @@ def test_the_grep_stderr_reader_keeps_draining_after_the_kept_bound(monkeypatch)
     assert truncated is False
     assert len(err) == audit.MAX_GREP_STDERR, len(err)
     assert fake.stderr.drained_to_eof, "stderr was not drained to EOF"
+
+
+def test_the_excluded_subtree_pathspec_is_literal_not_a_glob(tmp_path):
+    """An audited directory named `old[1]` must not exclude the sibling `old1` as a glob.
+
+    The pathspec glob class `[1]` matches the sibling file `old1`, so its reference to the audited
+    path was excluded from both inventories and `git grep`, and the CLI exited 0.
+    """
+    repo = _repo_with_commit(tmp_path / "survivor")
+    oldtree = repo / "old[1]"
+    oldtree.mkdir()
+    _write(oldtree / "clean.txt", "nothing here\n")
+    _write(repo / "old1", f"ref: {oldtree}\n")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)

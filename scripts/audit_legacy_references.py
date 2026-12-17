@@ -32,7 +32,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.11"
+VERSION = "1.1.12"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1769,7 +1769,9 @@ def scan_repos(
             except (ValueError, OSError):
                 relative = None
             if relative is not None and relative.parts:
-                pathspec = ["--", f":(exclude){relative.as_posix()}"]
+                # Literal: a directory named `old[1]` must exclude itself, not its sibling `old1` as a
+                # glob would — and with `old1` excluded, a reference in it was never reported.
+                pathspec = ["--", f":(exclude,literal){relative.as_posix()}"]
         # Bound what git grep walks and may return: an ignored multi-gigabyte log with the needle on
         # every line was scanned in full, and unbounded capture buffered it — an OOM, not a note.
         oversized: list[str] = []
