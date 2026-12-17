@@ -1232,13 +1232,13 @@ def test_repo_symlink_inspection_failures_are_incomplete(tmp_path, monkeypatch, 
     real_bounded = audit._run_capture_bounded
     real_readlink = os.readlink
 
-    def bounded(argv, limit, timeout=120.0):
+    def bounded(argv, limit, timeout=120.0, errors="replace"):
         if "ls-files" in argv:
             if failure == "exit":
                 return 128, "", "index unreadable", False
             if failure == "timeout":
                 raise subprocess.TimeoutExpired(argv, 120)
-        return real_bounded(argv, limit, timeout)
+        return real_bounded(argv, limit, timeout, errors)
 
     def readlink(path, *args, **kwargs):
         if Path(path) == link and failure == "readlink":
@@ -3164,3 +3164,60 @@ def test_the_file_inventories_are_bounded_and_report_truncation(tmp_path, monkey
 
     assert any("file list NOT fully inventoried" in text for text in texts), hits
     assert any("symlinks NOT fully audited" in text for text in texts), hits
+
+
+def test_a_non_utf8_symlink_name_is_still_inspected(tmp_path):
+    """A symlink name with a non-UTF-8 byte must not be mangled into a different, missing path."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    name = os.fsencode(str(repo)) + b"/bad-\xff-link.conf"
+    os.symlink(NEEDLE + "/missing.conf", name)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    assert any(not hit.get("status") and "bad-" in hit.get("file", "") for hit in hits), hits
+
+
+def test_the_object_store_inventory_streams_lazily(tmp_path, monkeypatch):
+    """A directory with millions of loose objects must not be materialised before the budget bites."""
+    store = tmp_path / "objects"
+    big = store / "big"
+    for index in range(30):
+        _write(big / f"object-{index:02d}", "x")
+    monkeypatch.setattr(audit, "MAX_OBJECT_ENTRIES", 5)
+
+    real_scandir = os.scandir
+    counts: dict[str, int] = {}
+
+    class CountingScandir:
+        def __init__(self, path):
+            self._inner = real_scandir(path)
+            self._key = str(path)
+            counts.setdefault(self._key, 0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._inner.close()
+            return False
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            entry = next(self._inner)
+            counts[self._key] += 1
+            return entry
+
+        def close(self):
+            self._inner.close()
+
+    monkeypatch.setattr(audit.os, "scandir", lambda path: CountingScandir(path))
+
+    hits = audit._scan_object_subtrees(store, NEEDLE)
+
+    assert counts.get(str(big), 0) <= audit.MAX_OBJECT_ENTRIES, counts
+    assert any("NOT fully audited" in str(hit.get("text", "")) for hit in hits), hits

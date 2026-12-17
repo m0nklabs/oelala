@@ -32,7 +32,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.15"
+VERSION = "1.1.16"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1122,35 +1122,45 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
     invisible: discovery prunes ``.git`` and no git command reports the object store as a reference.
     Every entry is inspected for links; a linked directory's immediate entries are inventoried too,
     and any subtree the bounds or an unreadable listing prevent is reported as incomplete.
+
+    The listings are streamed through ``os.scandir`` and every discovered entry — queued or visited —
+    draws from one shared budget, so a directory with millions of loose objects cannot be
+    materialised in memory before the bound applies.
     """
     found: list[dict] = []
-    try:
-        pending: list[tuple[Path, int]] = [(entry, 1) for entry in sorted(store.iterdir())]
-    except FileNotFoundError:
-        return found
-    except OSError as exc:
-        found.append(
-            {
-                "file": str(store),
-                "line": 0,
-                "status": True,
-                "text": f"object store could not be listed ({exc.__class__.__name__}); NOT audited",
-            }
-        )
-        return found
-    seen = 0
-    while pending:
-        if seen >= MAX_OBJECT_ENTRIES:
+    remaining = MAX_OBJECT_ENTRIES
+    exhausted = False
+
+    def list_children(parent: Path, depth: int) -> list[tuple[Path, int]]:
+        nonlocal remaining, exhausted
+        try:
+            iterator = os.scandir(parent)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
             found.append(
                 {
-                    "file": str(store),
+                    "file": str(parent),
                     "line": 0,
                     "status": True,
-                    "text": f"more than {MAX_OBJECT_ENTRIES} object-store entries; NOT fully audited",
+                    "text": f"object-store directory could not be listed ({exc.__class__.__name__}); NOT audited",
                 }
             )
-            break
-        seen += 1
+            return []
+        children: list[tuple[Path, int]] = []
+        try:
+            for entry in iterator:
+                if remaining <= 0:
+                    exhausted = True
+                    break
+                remaining -= 1
+                children.append((Path(entry.path), depth))
+        finally:
+            iterator.close()
+        return children
+
+    pending = list_children(store, 1)
+    while pending:
         path, depth = pending.pop()
         linked = path.is_symlink()
         if linked:
@@ -1172,22 +1182,11 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
                     }
                 )
             continue
-        try:
-            children = sorted(path.iterdir())
-        except OSError as exc:
-            found.append(
-                {
-                    "file": str(path),
-                    "line": 0,
-                    "status": True,
-                    "text": f"object-store directory could not be listed ({exc.__class__.__name__}); NOT audited",
-                }
-            )
-            continue
+        children = list_children(path, depth + 1)
         if linked:
             # A linked directory's entries are inventoried for links; nested directories inside it are
             # reported rather than assumed clean, because following links through them can loop.
-            for child in children:
+            for child, _ in children:
                 if child.is_symlink():
                     found.extend(_link_hits(child, needle))
                 elif child.is_dir():
@@ -1200,8 +1199,16 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
                         }
                     )
             continue
-        for child in children:
-            pending.append((child, depth + 1))
+        pending.extend(children)
+    if exhausted:
+        found.append(
+            {
+                "file": str(store),
+                "line": 0,
+                "status": True,
+                "text": f"more than {MAX_OBJECT_ENTRIES} object-store entries; NOT fully audited",
+            }
+        )
     return found
 
 
@@ -1728,14 +1735,15 @@ def find_repos(
 
 
 def _run_capture_bounded(
-    argv: list[str], limit: int, timeout: float = 120.0
+    argv: list[str], limit: int, timeout: float = 120.0, errors: str = "replace"
 ) -> tuple[int, str, str, bool]:
     """Run a command and stop it as soon as its output passes ``limit`` bytes.
 
     Spooling the whole output to a file first is not a bound: tonnes of small matching files fill the
     temporary filesystem — or tmpfs memory — before any check happens. The child's streams are
     drained here and it is killed the moment the cap is crossed. The return value is
-    ``(returncode, stdout, stderr, truncated)``.
+    ``(returncode, stdout, stderr, truncated)``. ``errors`` is the stdout decode handler; filename
+    inventories pass ``surrogateescape`` so a non-UTF-8 byte survives the round trip to the filesystem.
     """
     process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     timer = threading.Timer(timeout, process.kill)
@@ -1784,7 +1792,7 @@ def _run_capture_bounded(
                 pass
     return (
         returncode,
-        b"".join(chunks).decode("utf-8", "replace"),
+        b"".join(chunks).decode("utf-8", errors),
         b"".join(stderr_chunks).decode("utf-8", "replace"),
         truncated,
     )
@@ -1854,6 +1862,7 @@ def scan_repos(
             inventory_code, inventory_text, _inventory_err, inventory_truncated = _run_capture_bounded(
                 ["git", "-C", str(candidate), "ls-files", "-z", "--cached", "--others", *pathspec],
                 limit=MAX_INVENTORY_OUTPUT,
+                errors="surrogateescape",
             )
         except (OSError, subprocess.SubprocessError) as exc:
             hits.append(
@@ -1975,6 +1984,7 @@ def scan_repos(
             links_code, links_text, _links_err, links_truncated = _run_capture_bounded(
                 ["git", "-C", str(candidate), "ls-files", "--cached", "--others", "-z", *pathspec],
                 limit=MAX_INVENTORY_OUTPUT,
+                errors="surrogateescape",
             )
         except (OSError, subprocess.SubprocessError) as exc:
             hits.append(
