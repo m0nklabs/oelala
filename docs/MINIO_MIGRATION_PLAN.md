@@ -94,9 +94,9 @@
 
 - [ ] Install `mc` (MinIO CLI)
 - [ ] Run `mc mirror` from oelala-storage-data filesystem to MinIO for each bucket:
-  - `mc mirror <HOST_DATA_DIR>/oelala-storage-data/generated/ myminio/generated/`
-  - `mc mirror <HOST_DATA_DIR>/oelala-storage-data/comfyui-local/ myminio/comfyui-local/`
-  - `mc mirror <HOST_DATA_DIR>/oelala-storage-data/users/ myminio/users/`
+  - `mc mirror "${HOST_DATA_DIR:?Set HOST_DATA_DIR to the host data directory}/oelala-storage-data/generated/" myminio/generated/`
+  - `mc mirror "${HOST_DATA_DIR:?Set HOST_DATA_DIR to the host data directory}/oelala-storage-data/comfyui-local/" myminio/comfyui-local/`
+  - `mc mirror "${HOST_DATA_DIR:?Set HOST_DATA_DIR to the host data directory}/oelala-storage-data/users/" myminio/users/`
 - [ ] Verify object counts and sizes match
 - [ ] Verify random samples are accessible via MinIO API
 

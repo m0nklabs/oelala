@@ -8,7 +8,8 @@
   keep a placeholder rather than being rewritten into nonsense.
 - Sixteen further documents (`docs/*.md`, `tests/gpu/README.md`, changelog fragments) still named
   the checkout absolutely; they use `<CHECKOUT>/…` now (`$CHECKOUT` in runnable shell
-  fences, where an angle-bracket placeholder is an input redirection to the shell). The loop
+  fences, where an angle-bracket placeholder is an input redirection to the shell); the MinIO
+  migration mirror commands use `${HOST_DATA_DIR:?…}` likewise. The loop
   procedure and its changelog that landed on `main` meanwhile refer to the deployment checkout
   through `$PRD` / the deployment checkout themselves now.
 
