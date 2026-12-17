@@ -33,7 +33,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.19"
+VERSION = "1.1.20"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1379,6 +1379,14 @@ UNIT_PATH_DIRECTIVES = {
     "BindPaths",
     "BindReadOnlyPaths",
     "TemporaryFileSystem",
+    # .path units watch a path; .mount/.automount units name the source and mount point.
+    "PathExists",
+    "PathExistsGlob",
+    "PathChanged",
+    "PathModified",
+    "DirectoryNotEmpty",
+    "What",
+    "Where",
     "StateDirectory",
     "RuntimeDirectory",
     "LogsDirectory",
@@ -1407,6 +1415,19 @@ UNIT_PATH_DIRECTIVES = {
 #: `Standard*` directives may name a file through a stream scheme instead of taking the raw path.
 UNIT_STREAM_DIRECTIVES = {"StandardInput", "StandardOutput", "StandardError"}
 UNIT_STREAM_PATH_SCHEMES = {"file", "append", "truncate"}
+
+#: Binding directives take `source[:destination[:options]]` per space-separated entry; only the
+#: source and destination are paths. `TemporaryFileSystem=` takes `path[:options]`.
+UNIT_BIND_DIRECTIVES = {"BindPaths", "BindReadOnlyPaths"}
+UNIT_TEMPFS_DIRECTIVES = {"TemporaryFileSystem"}
+#: A colon systemd did not escape (`\:` belongs to the path itself).
+UNESCAPED_COLON = re.compile(r"(?<!\\):")
+
+
+def _split_binding(token: str, limit: int = 2) -> list[str]:
+    """The path parts of a binding/temporary-filesystem value, colons and escaped colons handled."""
+    pieces = UNESCAPED_COLON.split(token, maxsplit=limit)
+    return [piece.replace("\\:", ":") for piece in pieces]
 
 
 def _unit_path_values(line: str) -> list[str]:
@@ -1442,8 +1463,16 @@ def _unit_path_values(line: str) -> list[str]:
     for token in candidates:
         if key not in UNIT_EXEC_DIRECTIVES and token.startswith("-"):
             token = token[1:]
-        if token.startswith("/") and token not in paths:
-            paths.append(token)
+        if key in UNIT_BIND_DIRECTIVES:
+            # source[:destination[:options]] — options are not paths.
+            values = _split_binding(token, limit=2)[:2]
+        elif key in UNIT_TEMPFS_DIRECTIVES:
+            values = _split_binding(token, limit=1)[:1]
+        else:
+            values = [token]
+        for value in values:
+            if value.startswith("/") and value not in paths:
+                paths.append(value)
     return paths
 
 

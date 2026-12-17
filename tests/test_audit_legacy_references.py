@@ -3381,6 +3381,13 @@ def test_a_file_that_grows_past_the_cap_is_not_read_in_full(tmp_path, monkeypatc
         "ReadWritePaths=-{alias}",
         "ConditionPathExists=!{alias}",
         "StandardOutput=append:{alias}/log",
+        "PathExists={alias}/data",
+        "PathChanged={alias}/data",
+        "PathModified={alias}/data",
+        "PathExistsGlob={alias}/data/*",
+        "DirectoryNotEmpty={alias}/data",
+        "What={alias}/image",
+        "Where={alias}/mnt",
     ],
 )
 def test_a_unit_directive_path_through_a_link_is_a_reference(tmp_path, line):
@@ -3419,3 +3426,37 @@ def test_a_unit_directive_path_through_a_link_exits_one(tmp_path, capsys):
 
     assert code == 1, report
     assert any("WorkingDirectory" in hit["text"] for hit in report["units"]), report
+
+
+def test_a_binding_directive_resolves_its_source(tmp_path):
+    """`BindPaths=source:destination` names the source path, not one colon-joined filename."""
+    old = tmp_path / "old-checkout"
+    (old / "data").mkdir(parents=True)
+    active = tmp_path / "active"
+    active.mkdir()
+    source = active / "data"
+    source.symlink_to(old / "data", target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nBindPaths={source}:/mnt/data\n")
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(not hit.get("status") and hit.get("file") == str(unit) for hit in hits), hits
+
+
+def test_a_bind_readonly_paths_destination_is_resolved(tmp_path):
+    """The destination of `BindReadOnlyPaths=source:destination:options` is a path too."""
+    old = tmp_path / "old-checkout"
+    (old / "store").mkdir(parents=True)
+    mnt = tmp_path / "mnt"
+    mnt.mkdir()
+    destination = mnt / "ro"
+    destination.symlink_to(old / "store", target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service", f"[Service]\nBindReadOnlyPaths=/var/lib/src:{destination}:rbind\n"
+    )
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(not hit.get("status") and hit.get("file") == str(unit) for hit in hits), hits
