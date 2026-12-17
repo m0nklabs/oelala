@@ -36,7 +36,9 @@ Work in a throwaway worktree, never in the deployment checkout:
 
 ```bash
 export PRD="$HOME/oelala-hq/oelala-prd"
-git -C "$PRD" fetch origin --prune
+# A failed fetch leaves only the cached origin/main, so the run would work against a stale base.
+# Stop here, before anything is created (§10: report blocked, make no changes).
+git -C "$PRD" fetch origin --prune || { echo "BLOCKED: fetch failed — stale base" >&2; exit 1; }
 export WT="${OELALA_LOOP_WT:-$(mktemp -d)/oelala-work}"
 
 # Clean up on every exit path — but ONLY what this run created. `CREATED` is what makes that
@@ -163,7 +165,8 @@ reportable outcome.
 
 ```bash
 cd "$WT" && git status --porcelain     # must be empty; dirty = report and stop
-git fetch origin --prune && git log --oneline -5 origin/main
+git fetch origin --prune || { echo "BLOCKED: fetch failed" >&2; exit 1; }
+git log --oneline -5 origin/main
 # Paginated for the same reason §4.1 is: `gh pr list` and `gh issue list` stop at 30 records, so
 # the preflight would quietly disagree with the survey about what is open. One form of the command,
 # always the complete one.
@@ -230,7 +233,7 @@ SHA before touching anything, then push back to that exact head branch (a bare `
 depends on the local upstream config and can miss the PR entirely):
 
 ```bash
-git fetch origin --prune
+git fetch origin --prune || { echo "BLOCKED: fetch failed" >&2; exit 1; }
 BR="review/<N>-<headRefName>"
 # A previous run may have committed but failed to push. The worktree is clean again by
 # then, so `switch -C` would silently point the branch away from those commits:
@@ -346,7 +349,7 @@ verification does **not** push anything: a pushed refresh is new work, and new w
 waiting-window clock, so a refresh-then-merge in one run would be impossible by construction.
 
 ```bash
-git fetch origin --prune
+git fetch origin --prune || { echo "BLOCKED: fetch failed" >&2; exit 1; }
 gh pr view <N> -R m0nklabs/oelala --json mergeStateStatus,mergeable,reviewDecision
 gh api repos/m0nklabs/oelala/commits/<headSHA>/check-runs \
     --jq '[.check_runs[]|select(.name|test("Backend|Pre-commit|Frontend"))]|map(.conclusion)'
