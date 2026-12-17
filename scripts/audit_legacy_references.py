@@ -24,6 +24,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 import shlex
@@ -33,7 +34,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.20"
+VERSION = "1.1.21"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -321,9 +322,16 @@ def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, 
         limit = MAX_LINK_TRAVERSALS
     steps = 0
     found: list[tuple[Path, str]] = []
-    absolute = Path(os.path.abspath(path))
-    pending = list(absolute.parts)[1:] if absolute.is_absolute() else list(absolute.parts)
-    current = Path(absolute.anchor) if absolute.is_absolute() else Path()
+    # Keep the initial path's components, `..` included: `/opt/alias/../runtime` traverses the
+    # symlink `alias` on the kernel before `..` applies, and `abspath` would erase that hop.
+    initial = Path(path)
+    if initial.is_absolute():
+        pending = list(initial.parts)[1:]
+        current = Path(initial.anchor)
+    else:
+        base = Path(os.getcwd())
+        pending = list(base.parts)[1:] + list(initial.parts)
+        current = Path(base.anchor)
     while pending:
         candidate = current / pending.pop(0)
         if candidate.is_symlink():
@@ -1416,6 +1424,13 @@ UNIT_PATH_DIRECTIVES = {
 UNIT_STREAM_DIRECTIVES = {"StandardInput", "StandardOutput", "StandardError"}
 UNIT_STREAM_PATH_SCHEMES = {"file", "append", "truncate"}
 
+#: Directives whose value is a glob pattern; systemd watches every path it expands to.
+UNIT_GLOB_DIRECTIVES = {"PathExistsGlob", "ConditionPathExistsGlob", "AssertPathExistsGlob"}
+#: Bound on directory entries inspected while expanding glob directive values.
+MAX_GLOB_ENTRIES = 5000
+#: Glob metacharacters systemd treats as wildcards.
+UNIT_GLOB_MAGIC = re.compile(r"[*?\[]")
+
 #: Binding directives take `source[:destination[:options]]` per space-separated entry; only the
 #: source and destination are paths. `TemporaryFileSystem=` takes `path[:options]`.
 UNIT_BIND_DIRECTIVES = {"BindPaths", "BindReadOnlyPaths"}
@@ -1430,8 +1445,8 @@ def _split_binding(token: str, limit: int = 2) -> list[str]:
     return [piece.replace("\\:", ":") for piece in pieces]
 
 
-def _unit_path_values(line: str) -> list[str]:
-    """The absolute path values a unit directive line names, with systemd prefixes stripped."""
+def _unit_path_values(line: str) -> list[tuple[str, str]]:
+    """The (directive, absolute path) pairs a unit directive line names, prefixes stripped."""
     key, separator, raw = line.partition("=")
     if not separator:
         return []
@@ -1459,7 +1474,7 @@ def _unit_path_values(line: str) -> list[str]:
             candidates = shlex.split(value)
         except ValueError:
             candidates = value.split()
-    paths: list[str] = []
+    paths: list[tuple[str, str]] = []
     for token in candidates:
         if key not in UNIT_EXEC_DIRECTIVES and token.startswith("-"):
             token = token[1:]
@@ -1471,9 +1486,99 @@ def _unit_path_values(line: str) -> list[str]:
         else:
             values = [token]
         for value in values:
-            if value.startswith("/") and value not in paths:
-                paths.append(value)
+            if value.startswith("/") and (key, value) not in paths:
+                paths.append((key, value))
     return paths
+
+
+def _directive_hit(unit: Path, number: int, line: str, hit: dict) -> dict:
+    """A unit directive hit carrying the line and the link evidence behind it."""
+    detail = f"{line.strip()[:120]} — {hit.get('text', '')}"
+    result = {"file": str(unit), "line": number, "text": detail}
+    if hit.get("status"):
+        result["status"] = True
+    return result
+
+
+def _expand_unit_glob(
+    pattern: str, remaining: list[int]
+) -> tuple[list[Path], list[Path], bool]:
+    """Expand a systemd path glob under a shared entry budget.
+
+    Returns ``(matches, intermediate_symlinks, incomplete)``. The walk descends component by
+    component: literal components are joined, wildcard components match the entries of each
+    current directory. An unreadable directory or an exhausted budget marks coverage incomplete
+    instead of returning a partial match list as if it were the whole set.
+    """
+    parts = Path(pattern).parts
+    if not parts or parts[0] != "/":
+        return [], [], False
+    roots = [Path("/")]
+    intermediates: list[Path] = []
+    incomplete = False
+    for index, component in enumerate(parts[1:]):
+        next_roots: list[Path] = []
+        if UNIT_GLOB_MAGIC.search(component):
+            for base in roots:
+                try:
+                    iterator = os.scandir(base)
+                except OSError:
+                    incomplete = True
+                    continue
+                exhausted = False
+                try:
+                    for entry in iterator:
+                        if remaining[0] <= 0:
+                            exhausted = True
+                            break
+                        remaining[0] -= 1
+                        if fnmatch.fnmatchcase(entry.name, component):
+                            next_roots.append(base / entry.name)
+                finally:
+                    iterator.close()
+                if exhausted:
+                    incomplete = True
+                    break
+        else:
+            for base in roots:
+                candidate = base / component
+                if candidate.exists() or candidate.is_symlink():
+                    next_roots.append(candidate)
+        roots = next_roots
+        if index < len(parts) - 2:
+            intermediates.extend(path for path in next_roots if path.is_symlink())
+        if not roots:
+            break
+    return roots, intermediates, incomplete
+
+
+def _unit_glob_hits(
+    unit: Path, number: int, line: str, pattern: str, needle: str, remaining: list[int]
+) -> list[dict]:
+    """Hits for a glob-valued directive whose expanded paths link into the audited tree."""
+    found: list[dict] = []
+    matches, intermediates, incomplete = _expand_unit_glob(pattern, remaining)
+    seen: set[tuple[str, str]] = set()
+    for path in [*intermediates, *matches]:
+        for hit in _link_hits(path, needle):
+            key = (str(path), hit.get("text", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(_directive_hit(unit, number, line, hit))
+    if incomplete:
+        found.append(
+            {
+                "file": str(unit),
+                "line": number,
+                "status": True,
+                "text": (
+                    f"{line.strip()[:120]} — glob {pattern!r} expansion incomplete "
+                    f"(bound {MAX_GLOB_ENTRIES} entries or unreadable directory); NOT audited"
+                ),
+            }
+        )
+    return found
 
 
 def _unit_path_hits(unit: Path, number: int, line: str, needle: str) -> list[dict]:
@@ -1484,22 +1589,37 @@ def _unit_path_hits(unit: Path, number: int, line: str, needle: str) -> list[dic
     chain is what exposes that dependency.
     """
     found: list[dict] = []
-    for value in _unit_path_values(line):
+    remaining = [MAX_GLOB_ENTRIES]
+    for key, value in _unit_path_values(line):
         if _matches(value, needle):
             continue  # the literal line scan already reports this directive
+        if key in UNIT_GLOB_DIRECTIVES and UNIT_GLOB_MAGIC.search(value):
+            found.extend(_unit_glob_hits(unit, number, line, value, needle, remaining))
+            continue
         for hit in _link_hits(Path(value), needle):
-            detail = f"{line.strip()[:120]} — {hit.get('text', '')}"
-            found.append(
-                {
-                    "file": str(unit),
-                    "line": number,
-                    "status": True,
-                    "text": detail,
-                }
-                if hit.get("status")
-                else {"file": str(unit), "line": number, "text": detail}
-            )
+            found.append(_directive_hit(unit, number, line, hit))
     return found
+
+
+def _unit_logical_lines(text: str) -> list[tuple[int, str]]:
+    """Systemd logical lines: a trailing backslash joins the next physical line.
+
+    The number is the first physical line, so a hit still points at the directive the reader edits.
+    """
+    logical: list[tuple[int, str]] = []
+    buffer = ""
+    start = 0
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not buffer:
+            start = number
+        if line.endswith("\\"):
+            buffer += line[:-1] + " "
+            continue
+        logical.append((start, buffer + line))
+        buffer = ""
+    if buffer:
+        logical.append((start, buffer))
+    return logical
 
 
 def scan_file(path: Path, needle: str) -> list[dict]:
@@ -1600,7 +1720,7 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     for number, line in enumerate(text.splitlines(), start=1):
         if _matches(line, needle):
             hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
-            continue
+    for number, line in _unit_logical_lines(text):
         hits.extend(_unit_path_hits(path, number, line, needle))
     return hits
 

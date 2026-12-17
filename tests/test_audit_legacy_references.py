@@ -3460,3 +3460,82 @@ def test_a_bind_readonly_paths_destination_is_resolved(tmp_path):
     hits = audit.scan_units([units], str(old))
 
     assert any(not hit.get("status") and hit.get("file") == str(unit) for hit in hits), hits
+
+
+def test_a_dotdot_after_a_symlinked_directive_component_is_traversed(tmp_path):
+    """`alias/../runtime` traverses the alias link before `..`; collapsing it lost the dependency."""
+    old = tmp_path / "old-checkout"
+    (old / "subdir").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (old / "runtime").symlink_to(outside, target_is_directory=True)
+    opt = tmp_path / "opt"
+    opt.mkdir()
+    (opt / "alias").symlink_to(old / "subdir", target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nWorkingDirectory={opt}/alias/../runtime\n")
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(not hit.get("status") and hit.get("file") == str(unit) for hit in hits), hits
+
+
+def test_a_continued_unit_directive_resolves_its_continuation_path(tmp_path, capsys):
+    """A backslash-continued ExecStart carries its script path on the next physical line."""
+    old = tmp_path / "old-checkout"
+    active = old / "active"
+    active.mkdir(parents=True)
+    alias = tmp_path / "active-link"
+    alias.symlink_to(active, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        f"[Service]\nExecStart=/usr/bin/python3 \\\n    {alias}/run.py\n",
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(hit["file"] == str(unit) and hit["line"] == 2 for hit in report["units"]), report
+
+
+def test_a_glob_before_a_linked_component_is_expanded(tmp_path):
+    """`PathExistsGlob=/opt/act*/data` watches paths under the linked `/opt/active`, not a literal `*`."""
+    old = tmp_path / "old-checkout"
+    (old / "active" / "data").mkdir(parents=True)
+    opt = tmp_path / "opt"
+    opt.mkdir()
+    (opt / "active").symlink_to(old / "active", target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "watch.path", f"[Path]\nPathExistsGlob={opt}/act*/data\n")
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(not hit.get("status") and hit.get("file") == str(unit) for hit in hits), hits
+
+
+def test_an_unexpandable_glob_is_not_certified_clean(tmp_path, monkeypatch):
+    """Exhausting the glob expansion budget reports incomplete coverage, not a clean unit."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    many = tmp_path / "many"
+    many.mkdir()
+    for index in range(5):
+        (many / f"entry{index}").mkdir()
+    monkeypatch.setattr(audit, "MAX_GLOB_ENTRIES", 2)
+    units = tmp_path / "units"
+    _write(units / "watch.path", f"[Path]\nPathExistsGlob={many}/entry*\n")
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(
+        hit.get("status") and "glob" in hit["text"] and "incomplete" in hit["text"]
+        for hit in hits
+    ), hits
