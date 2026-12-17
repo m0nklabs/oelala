@@ -68,21 +68,19 @@ git status --porcelain          # MUST be empty; anything here = report blocked 
 # … the run …
 ```
 
-Recovering a worktree a crashed run left behind — in this order, because neither command alone works:
-a directory that still exists stays registered through `prune`, and a branch a worktree has checked
-out cannot be deleted.
+Recovering a worktree a crashed run left behind — a directory that still exists stays registered
+through `prune`, and a branch a worktree has checked out cannot be deleted, so `prune` plus
+`branch -D` alone release nothing. Locate the stale worktree, preserve any uncommitted changes in it
+first (they are the crashed run's work, and `--force` discards them), then remove it explicitly:
 
 ```bash
 git -C "$PRD" worktree list                 # find which path holds loop/workspace
+git -C <that path> status --porcelain       # not empty: copy the changes aside before removing
 git -C "$PRD" worktree remove --force <that path>
 rm -rf <that path>                          # only if the directory survived the removal
 git -C "$PRD" worktree prune                # drops registrations whose directory is gone
 git -C "$PRD" branch -D loop/workspace      # now succeeds: nothing has it checked out
 ```
-
-If a previous run left one behind anyway (a crash that skipped the trap): `git -C "$PRD" worktree
-prune` drops the registration, and `git -C "$PRD" branch -D loop/workspace` frees the branch if it
-is still attached.
 
 Why not one persistent second checkout: the deployment copy has to stay on `main` and stay
 clean — a `git switch` in the directory a service runs from swaps code under a running process,
