@@ -3221,3 +3221,62 @@ def test_the_object_store_inventory_streams_lazily(tmp_path, monkeypatch):
 
     assert counts.get(str(big), 0) <= audit.MAX_OBJECT_ENTRIES, counts
     assert any("NOT fully audited" in str(hit.get("text", "")) for hit in hits), hits
+
+
+def test_a_dotdot_after_a_symlinked_alias_keeps_the_traversal(tmp_path):
+    """`alias/../external.service` traverses the tree before leaving it; normpath lost that hop."""
+    outside = _write(tmp_path / "outside" / "external.service", "[Unit]\n")
+    deploy = tmp_path / "old-checkout" / "deploy"
+    subdir = deploy / "subdir"
+    subdir.mkdir(parents=True)
+    (deploy / "external.service").symlink_to(outside)
+    (tmp_path / "alias").symlink_to(subdir)
+    units = tmp_path / "units"
+    units.mkdir()
+    link = units / "app.service"
+    link.symlink_to(tmp_path / "alias" / ".." / "external.service")
+
+    hits = audit.scan_file(link, str(tmp_path / "old-checkout"))
+
+    assert any(not hit.get("status") for hit in hits), hits
+
+
+def test_an_oversized_symlink_target_keeps_the_dependency_hit(tmp_path, monkeypatch):
+    """An oversized target's incomplete note must not discard the link's dependency hit."""
+    oldtree = tmp_path / "old-checkout"
+    big = oldtree / "big.service"
+    big.parent.mkdir(parents=True)
+    monkeypatch.setattr(audit, "MAX_SCAN_BYTES", 16)
+    big.write_text("x" * 100)
+    units = tmp_path / "units"
+    units.mkdir()
+    link = units / "app.service"
+    link.symlink_to(big)
+
+    hits = audit.scan_file(link, str(oldtree))
+
+    assert any(not hit.get("status") for hit in hits), hits
+    assert any(hit.get("status") and "larger than" in hit["text"] for hit in hits), hits
+
+
+def test_an_oversized_symlink_target_still_exits_one(tmp_path, monkeypatch, capsys):
+    """A known dependency stays exit 1 even when its target is too large to scan."""
+    oldtree = tmp_path / "old-checkout"
+    big = oldtree / "big.service"
+    big.parent.mkdir(parents=True)
+    monkeypatch.setattr(audit, "MAX_SCAN_BYTES", 16)
+    big.write_text("x" * 100)
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "app.service").symlink_to(big)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(oldtree), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report

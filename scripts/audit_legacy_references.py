@@ -32,7 +32,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.16"
+VERSION = "1.1.17"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -334,12 +334,16 @@ def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, 
             except OSError:
                 break
             found.append((candidate, raw))
-            target = Path(raw) if os.path.isabs(raw) else current / raw
-            absolute_target = Path(os.path.abspath(os.path.normpath(target)))
-            # Keep walking from the target: the next link in the chain lives there, and stopping
-            # after the first hop is exactly the blindness this function exists to remove.
-            pending = list(absolute_target.parts)[1:] + pending
-            current = Path(absolute_target.anchor)
+            # Keep the target's components — `..` included — instead of collapsing them with
+            # normpath. `/opt/alias/../external.service` traverses the symlink `alias` first, so a
+            # lexical normpath erased a link whose target lives in the audited tree before it was
+            # ever inspected. Relative targets expand against the link's own directory.
+            target = Path(raw)
+            if target.is_absolute():
+                pending = list(target.parts)[1:] + pending
+                current = Path(target.anchor)
+            else:
+                pending = list(target.parts) + pending
             continue
         current = candidate
     return found, False
@@ -1349,48 +1353,54 @@ def scan_file(path: Path, needle: str) -> list[dict]:
         return hits  # vanished between listing and stat: nothing to inspect
     except OSError as exc:
         # A directory can be listable while search permission on it is denied, which makes every
-        # file's stat fail. Silence here would call an uninspected tree clean.
+        # file's stat fail. Silence here would call an uninspected tree clean. A link hit already
+        # recorded above is a real dependency and must survive the incomplete-audit note.
         return [
+            *hits,
             {
                 "file": str(path),
                 "line": 0,
                 "status": True,
                 "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
-            }
+            },
         ]
     if not stat.S_ISREG(mode):
         return hits
     try:
         if path.stat().st_size > MAX_SCAN_BYTES:
-            # Skipping it silently would call an uninspected file clean.
+            # Skipping it silently would call an uninspected file clean; the recorded link hit is a
+            # known dependency and must not be discarded by the note (exit 1, not 6).
             return [
+                *hits,
                 {
                     "file": str(path),
                     "line": 0,
                     "status": True,
                     "text": f"larger than {MAX_SCAN_BYTES} bytes; NOT audited",
-                }
+                },
             ]
     except FileNotFoundError:
         return hits
     except OSError as exc:
         return [
+            *hits,
             {
                 "file": str(path),
                 "line": 0,
                 "status": True,
                 "text": f"size could not be read ({exc.__class__.__name__}); NOT audited",
-            }
+            },
         ]
     probe = _is_probably_text(path)
     if probe is None:
         return [
+            *hits,
             {
                 "file": str(path),
                 "line": 0,
                 "status": True,
                 "text": "could not be probed for content; NOT audited",
-            }
+            },
         ]
     if not probe:
         return hits
@@ -1399,12 +1409,13 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     except OSError as exc:
         # Readable enough to stat but not to read: reporting nothing would call this clean.
         return [
+            *hits,
             {
                 "file": str(path),
                 "line": 0,
                 "status": True,
                 "text": f"could not read this file ({exc.__class__.__name__}); NOT audited",
-            }
+            },
         ]
     for number, line in enumerate(text.splitlines(), start=1):
         if _matches(line, needle):
