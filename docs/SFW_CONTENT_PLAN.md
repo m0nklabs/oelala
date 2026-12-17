@@ -122,7 +122,7 @@ Motion types: panning, zooming, floating, flowing, drifting, swaying
 `scripts/generate_sfw_batch.py` (to be created)
 
 ## Output Location
-`/home/flip/oelala/generated/sfw_batch/`
+`<CHECKOUT>/generated/sfw_batch/`
 
 ## Success Criteria
 - [ ] 100 unique SFW videos

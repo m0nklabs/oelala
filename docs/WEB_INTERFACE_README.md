@@ -71,13 +71,15 @@ This web interface provides a modern dashboard for the Oelala AI video generatio
 
 **Option 1: Production (recommended)**
 ```bash
+# <CHECKOUT> is the path to this checkout; set it once in your shell:
+#   CHECKOUT=/path/to/checkout
 # Build frontend
-cd /home/flip/oelala/src/frontend
+cd "$CHECKOUT/src/frontend"
 npm run build
 
 # Start backend (serves built frontend)
 source /home/flip/venvs/gpu/bin/activate
-cd /home/flip/oelala/src/backend
+cd "$CHECKOUT/src/backend"
 uvicorn app:app --host 0.0.0.0 --port 7998
 ```
 
@@ -85,11 +87,11 @@ uvicorn app:app --host 0.0.0.0 --port 7998
 ```bash
 # Terminal 1 - Backend
 source /home/flip/venvs/gpu/bin/activate
-cd /home/flip/oelala/src/backend
+cd "$CHECKOUT/src/backend"
 uvicorn app:app --host 0.0.0.0 --port 7998 --reload
 
 # Terminal 2 - Frontend dev server
-cd /home/flip/oelala/src/frontend
+cd "$CHECKOUT/src/frontend"
 npm run dev
 ```
 
@@ -161,7 +163,7 @@ When `include_metadata=true`, each item includes:
 ## File Structure
 
 ```
-/home/flip/oelala/
+<CHECKOUT>/
 ├── src/
 │   ├── backend/
 │   │   ├── app.py                    # FastAPI application
@@ -198,7 +200,7 @@ When `include_metadata=true`, each item includes:
 - **Host**: 0.0.0.0 (all interfaces)
 - **Port**: 7998
 - **ComfyUI**: http://localhost:8188
-- **Output Directory**: `/home/flip/oelala/ComfyUI/output/`
+- **Output Directory**: `<CHECKOUT>/ComfyUI/output/`
 
 ### Frontend Configuration
 - **Dev Port**: 5174

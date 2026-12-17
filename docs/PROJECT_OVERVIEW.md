@@ -77,7 +77,7 @@
 ## Directory Structure
 
 ```
-/home/flip/oelala/
+<CHECKOUT>/
 ├── src/
 │   ├── backend/          # FastAPI application, auth, queue, storage proxy
 │   └── frontend/         # React/Vite dashboard and tools

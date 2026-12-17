@@ -8,7 +8,7 @@
 - Storage download fallback for metadata extraction (Phase 3b cleanup)
 
 ### Fixed
-- Removed hardcoded `/home/flip/oelala/media/generated` and `/home/flip/oelala/media/users` filesystem dependencies
+- Removed hardcoded `<CHECKOUT>/media/generated` and `<CHECKOUT>/media/users` filesystem dependencies
 
 ### Infrastructure
 - Phase 5: Decentralized Cloudflare tunnels — each storage node has its own tunnel (no SPOF)

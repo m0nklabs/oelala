@@ -26,10 +26,10 @@ things a reviewer already found is leaving the shop unattended.
 |---|---|
 | Repository | `m0nklabs/oelala` (public; root `README.md` is a deliberate privacy decoy — never "fix" it) |
 | Tracking issue | **#210** — the run log (one report per run, heading carries the run time) |
-| Work checkout | a **throwaway** worktree of the deployment checkout: `~/oelala-hq/oelala-prd` on `main` is the only persistent copy of the code, and each run creates its own branch checkout next to it and deletes it when done |
+| Work checkout | a **throwaway** worktree of the deployment checkout (`$PRD`, set below): the deployment checkout on `main` is the only persistent copy of the code, and each run creates its own branch checkout next to it and deletes it when done |
 | Operator clone | `$HOME/oelala` — **hands off**: it carries the operator's uncommitted work |
 | Truth for code | `origin/main` (fetch first; the operator clone is often behind) |
-| Test tooling | `~/oelala-hq/oelala-prd/.venv` — pytest + `ruff==0.15.0`, built once from the **full recipe** (`-r requirements-web.txt pytest pytest-asyncio pytest-cov "ruff==0.15.0"`). pytest plugins alone collect nothing (proven 2026-11-21: plugins-only env → 27 collection errors; full recipe → 705 passed). The pin matters: CI uses 0.15.0 and a newer ruff reports 1610 errors on the same tree. It sits in the deployment checkout because **a venv cannot be relocated** and the throwaway worktrees come and go; every worktree uses it by absolute path |
+| Test tooling | `$PRD/.venv` — pytest + `ruff==0.15.0`, built once from the **full recipe** (`-r requirements-web.txt pytest pytest-asyncio pytest-cov "ruff==0.15.0"`). pytest plugins alone collect nothing (proven 2026-11-21: plugins-only env → 27 collection errors; full recipe → 705 passed). The pin matters: CI uses 0.15.0 and a newer ruff reports 1610 errors on the same tree. It sits in the deployment checkout because **a venv cannot be relocated** and the throwaway worktrees come and go; every worktree uses it by absolute path |
 | GPU venv | does not exist on aikvm3; the shared ComfyUI has its own (`~/venvs/comfy`). Never recreate `/home/flip/venvs/gpu` here — that was the old host's protected production runtime |
 
 Work in a throwaway worktree, never in the deployment checkout:

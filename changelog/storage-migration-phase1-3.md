@@ -1,7 +1,7 @@
 ### Changed
 
 - **Storage migration (Phase 1-3)**: Migrated all primary content serving, writing, and deletion operations from local filesystem to oelala-storage API
-  - Moved primary data directory from `media/` to external `/home/flip/oelala-storage-data/` (symlink preserved for backward compat)
+  - Moved primary data directory from `media/` to external `<HOST_DATA_DIR>/oelala-storage-data/` (symlink preserved for backward compat)
   - All serving endpoints (`/comfyui/output/`, `/media/generated/`, `/files/`, `/videos/`, `/avatars/`) now proxy through oelala-storage API
   - ComfyUI output downloads (images + videos) automatically uploaded to `generated` bucket
   - Cloud Max output saved directly to storage instead of local disk

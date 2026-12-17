@@ -25,7 +25,7 @@ LTX-2 is Lightricks' latest audio-video generation model. Thanks to **Kijai's GG
 
 ### ComfyUI-GGUF (PR #399 Branch)
 ```
-/home/flip/oelala/ComfyUI/custom_nodes/ComfyUI-GGUF/
+<CHECKOUT>/ComfyUI/custom_nodes/ComfyUI-GGUF/
 Branch: pr-399 (LTX-2 support)
 ```
 Provides nodes:
@@ -35,7 +35,7 @@ Provides nodes:
 
 ### ComfyUI-LTXVideo (Working)
 ```
-/home/flip/oelala/ComfyUI/custom_nodes/ComfyUI-LTXVideo/
+<CHECKOUT>/ComfyUI/custom_nodes/ComfyUI-LTXVideo/
 ```
 Provides nodes:
 - `LTXVGemmaCLIPModelLoader` - Loads Gemma 3 via HuggingFace
@@ -59,7 +59,7 @@ Provides nodes:
 *(Historical — the workflow file and the model files it loads were removed on 2026-08-23; LTX-2.3 runs cloud-only via RunPod.)*
 
 Use Kijai's workflow for GGUF LTX-2:
-- Workflow file: `/home/flip/oelala/workflows/ltx2_gguf_kijai.json` (removed 2026-08-23)
+- Workflow file: `<CHECKOUT>/workflows/ltx2_gguf_kijai.json` (removed 2026-08-23)
 - Source: https://huggingface.co/Kijai/LTXV2_comfy/discussions/2
 
 ### Key Nodes Setup

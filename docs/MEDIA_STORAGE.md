@@ -74,7 +74,7 @@ MinIO provides standard **S3-compatible** object storage:
 ### User-Scoped Storage
 Each user gets their own bucket (directory) based on Supabase user ID:
 ```
-/home/flip/oelala/media/
+<CHECKOUT>/media/
 ├── users/
 │   ├── {user-uuid-1}/           ← User 1's bucket
 │   │   ├── videos/
@@ -122,7 +122,7 @@ HEAD   /{bucket}/{key}        → Get file metadata (S3 StatObject)
 ## Development vs Production
 
 ### Development (Current)
-- ComfyUI outputs to `/home/flip/oelala/ComfyUI/output/`
+- ComfyUI outputs to `<CHECKOUT>/ComfyUI/output/`
 - Admin can view ComfyUI output in MyMedia
 - Other users only see their user storage
 
