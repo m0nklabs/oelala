@@ -134,8 +134,13 @@ def _candidate_names(checkout: Path) -> list[str]:
 NAMES = _candidate_names(CHECKOUT)
 _NAMES_RE = "|".join(re.escape(n) for n in NAMES)
 
+#: A parent path component may contain spaces (`/Users/Jane Doe/<repo>`): a checkout under a
+#: directory with a space is still a checkout. Spaces are allowed *inside* a component, not as a
+#: trailing separator, so two paths in one sentence (`/tmp and /path/to/<repo>`) stay separate.
+_PARENT_COMPONENT = r"[^\s/`<>]+(?:[ \t]+[^\s/`<>]+)*"
+
 ABSOLUTE_REPO_PATH = re.compile(
-    rf"(?<![\w.>])(?:~|/)(?:[^\s/`<>]+/)*(?:{_NAMES_RE})(?!\.(?=[A-Za-z0-9])|[\w-])"
+    rf"(?<![\w.>])(?:~|/)(?:{_PARENT_COMPONENT}/)*(?:{_NAMES_RE})(?!\.(?=[A-Za-z0-9])|[\w-])"
 )
 
 
@@ -194,6 +199,7 @@ def test_the_scan_catches_the_shapes_it_forbids(tmp_path):
             f"`/Users/operator/{REPO_NAME}/ComfyUI/models/`",
             f"clone at /srv/{REPO_NAME}-prd/src/backend",
             f"/home/élise/{REPO_NAME}/src/backend",
+            f"/Users/Jane Doe/{REPO_NAME}/src/backend/",
             f"home-relative: ~/{REPO_NAME}/media/generated",
             f"The path is /home/someone/{REPO_NAME}.",
             (
@@ -215,6 +221,7 @@ def test_the_scan_accepts_relative_paths_and_urls(tmp_path):
         "Relative paths are fine: `src/backend/`, `ComfyUI/models/`.\n"
         f"And so is a URL: https://github.com/m0nklabs/{REPO_NAME}/blob/main/README.md\n"
         # the generic allowances the changelog advertises — they must keep passing
+        "Two paths in one sentence: /tmp and /path/to/" + REPO_NAME + "/data.\n"
         "Illustrations: `/path/to/"
         + REPO_NAME
         + "/data`, `/home/<user>/"
