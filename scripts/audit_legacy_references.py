@@ -32,7 +32,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.10"
+VERSION = "1.1.11"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -255,6 +255,13 @@ MAX_GREP_OUTPUT = 2 * 1024 * 1024
 #: How many oversized files may be excluded from the grep pathspec before the whole content scan is
 #: skipped with an incomplete-audit note instead of building an unbounded argument list.
 MAX_OVERSIZED_PATHSPEC = 200
+
+#: Bound on the link-only inventory of an object store (loose-object directories, pack files).
+MAX_OBJECT_ENTRIES = 20000
+
+#: How deep the object-store inventory descends: loose objects one level below the store root, pack
+#: files two. Anything deeper is reported as untraversed rather than skipped silently.
+MAX_OBJECT_DEPTH = 3
 
 #: Bytes of ``git grep`` stderr kept for diagnostics. It is normally a line or two.
 MAX_GREP_STDERR = 64 * 1024
@@ -725,6 +732,12 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
             seen_origins.add(origin)
             if origin.startswith("file:"):
                 found.extend(_link_hits(Path(origin[len("file:"):]), needle))
+        # The configuration file itself can be the dependency: an origin inside the audited tree (a
+        # global config reached through GIT_CONFIG_GLOBAL, for example) is removed with it, whatever
+        # its values resolve to. Judged here so no later branch can skip it.
+        if _matches(origin, needle):
+            found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
+            continue
         if _matches(value, needle):
             found.append({"file": origin, "line": 0, "text": f"{key} = {value}"})
             continue
@@ -741,24 +754,17 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
         # Every base a relative value resolves against is inspected, not just the first: with two
         # execution bases the second one can be an external symlink into the tree, or hold a hook
         # that calls into it, while the first is perfectly clean.
-        inspected = False
         for resolved in candidates:
             # The normalized path can still lead into the tree through a symlinked parent, which a
             # lexical comparison cannot see: `hooks -> /opt/alias/hooks`, `/opt/alias -> /srv/old`.
             linked = _link_hits(Path(resolved), needle)
             if linked:
                 found.extend(linked)
-                inspected = True
                 continue
             # A configured hooks directory outside the roots is still a dependency: a hook in it can
             # invoke a script inside the tree, and only its path was ever judged.
             if key.strip().lower() == "core.hookspath" and Path(resolved).is_dir():
                 found.extend(_scan_directory(Path(resolved), needle))
-                inspected = True
-        if inspected:
-            continue
-        if _matches(origin, needle):
-            found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
     return found
 
 
@@ -1048,6 +1054,98 @@ def scan_git_hooks(repository: Path, needle: str) -> list[dict]:
     return found
 
 
+def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
+    """Bounded link-only inventory of an object store's subdirectories.
+
+    Loose objects live in ``objects/ab``, packs in ``objects/pack``. Only the store root, the pack
+    directory and ``info/alternates`` were judged, so a loose-object directory symlinked into the
+    audited tree — or a pack directory linked externally with a pack-file symlink inside it — was
+    invisible: discovery prunes ``.git`` and no git command reports the object store as a reference.
+    Every entry is inspected for links; a linked directory's immediate entries are inventoried too,
+    and any subtree the bounds or an unreadable listing prevent is reported as incomplete.
+    """
+    found: list[dict] = []
+    try:
+        pending: list[tuple[Path, int]] = [(entry, 1) for entry in sorted(store.iterdir())]
+    except FileNotFoundError:
+        return found
+    except OSError as exc:
+        found.append(
+            {
+                "file": str(store),
+                "line": 0,
+                "status": True,
+                "text": f"object store could not be listed ({exc.__class__.__name__}); NOT audited",
+            }
+        )
+        return found
+    seen = 0
+    while pending:
+        if seen >= MAX_OBJECT_ENTRIES:
+            found.append(
+                {
+                    "file": str(store),
+                    "line": 0,
+                    "status": True,
+                    "text": f"more than {MAX_OBJECT_ENTRIES} object-store entries; NOT fully audited",
+                }
+            )
+            break
+        seen += 1
+        path, depth = pending.pop()
+        linked = path.is_symlink()
+        if linked:
+            found.extend(_link_hits(path, needle))
+        try:
+            is_dir = path.is_dir()
+        except OSError:
+            is_dir = False
+        if not is_dir:
+            continue
+        if depth >= MAX_OBJECT_DEPTH:
+            if linked:
+                found.append(
+                    {
+                        "file": str(path),
+                        "line": 0,
+                        "status": True,
+                        "text": "linked object-store subtree not traversed (depth bound); NOT audited",
+                    }
+                )
+            continue
+        try:
+            children = sorted(path.iterdir())
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": f"object-store directory could not be listed ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            continue
+        if linked:
+            # A linked directory's entries are inventoried for links; nested directories inside it are
+            # reported rather than assumed clean, because following links through them can loop.
+            for child in children:
+                if child.is_symlink():
+                    found.extend(_link_hits(child, needle))
+                elif child.is_dir():
+                    found.append(
+                        {
+                            "file": str(child),
+                            "line": 0,
+                            "status": True,
+                            "text": "directory inside a linked object-store subtree not traversed; NOT audited",
+                        }
+                    )
+            continue
+        for child in children:
+            pending.append((child, depth + 1))
+    return found
+
+
 def scan_alternates(repository: Path, needle: str) -> list[dict]:
     """Findings for a checkout whose object database borrows from another repository.
 
@@ -1075,16 +1173,10 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
         # the tree leaves nothing behind in `info/alternates`, and discovery prunes `.git`, so this
         # was the one hop that neither the link walk nor the alternates walk looked at.
         found.extend(_link_hits(current, needle))
-        # Packed objects live in `objects/pack`: a link on that directory, or on one of its entries,
-        # removes the packed history when the tree goes, and only the store root and
-        # `info/alternates` were inspected.
-        pack = current / "pack"
-        if pack.exists() or pack.is_symlink():
-            found.extend(_link_hits(pack, needle))
-            if pack.is_dir() and not pack.is_symlink():
-                for entry in sorted(pack.iterdir()):
-                    if entry.is_symlink():
-                        found.extend(_link_hits(entry, needle))
+        # Loose-object directories and packs live below the store root: a link on any of them, on a
+        # pack file, or inside a linked pack directory removes history on deletion, and only the
+        # store root and `info/alternates` were inspected before.
+        found.extend(_scan_object_subtrees(current, needle))
         index = current / "info" / "alternates"
         # The index file itself can be the dependency: a link to an alternates file means deleting
         # the tree removes the pointer that keeps the borrowed objects reachable.
@@ -1584,8 +1676,16 @@ def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[
     truncated = False
 
     def drain_stderr() -> None:
+        kept = 0
         try:
-            stderr_chunks.append(process.stderr.read(MAX_GREP_STDERR) or b"")
+            while True:
+                chunk = process.stderr.read1(65536)
+                if not chunk:
+                    break
+                if kept < MAX_GREP_STDERR:
+                    take = chunk[: MAX_GREP_STDERR - kept]
+                    stderr_chunks.append(take)
+                    kept += len(take)
         except (OSError, ValueError):
             pass
 

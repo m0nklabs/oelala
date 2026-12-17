@@ -2890,3 +2890,104 @@ def test_the_grep_child_is_killed_once_the_output_bound_is_crossed(monkeypatch):
     assert truncated is True, (returncode, len(out))
     assert killed, "the child was not killed at the bound"
     assert len(out) == 1024, len(out)
+
+
+def test_a_global_config_file_inside_the_tree_is_reported_even_with_clean_hooks(tmp_path, monkeypatch):
+    """GIT_CONFIG_GLOBAL names a config file inside the checkout: the origin is the dependency.
+
+    Its `core.hooksPath` points at a clean external directory, which used to set `inspected` and skip
+    the origin check — exit 0 although deleting the tree removes the surviving repo's global config.
+    """
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    hooks = tmp_path / "outside-hooks"
+    hooks.mkdir()
+    (oldtree / "global.cfg").write_text(f"[core]\n\thooksPath = {hooks}\n")
+    repo = _repo_with_commit(tmp_path / "survivor")
+    assert _git(repo, "config", "core.hooksPath").returncode == 1
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(oldtree / "global.cfg"))
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_a_loose_object_directory_symlinked_into_the_tree_is_reported(tmp_path):
+    """`.git/objects/ab` symlinked into the old checkout corrupts the repository on deletion."""
+    oldtree = tmp_path / "oldtree"
+    (oldtree / "hidden-objects").mkdir(parents=True)
+    repo = _repo_with_commit(tmp_path / "survivor")
+    objects = repo / ".git" / "objects"
+    loose = sorted(
+        d for d in objects.iterdir() if d.is_dir() and not d.is_symlink() and d.name not in {"info", "pack"}
+    )
+    assert loose, "expected loose object directories after a commit"
+    victim = loose[0]
+    for entry in sorted(victim.iterdir()):
+        entry.unlink()
+    victim.rmdir()
+    victim.symlink_to(oldtree / "hidden-objects", target_is_directory=True)
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_a_pack_file_symlinked_inside_a_linked_pack_directory_is_reported(tmp_path):
+    """`objects/pack` -> external dir whose pack file symlinks into the tree must not read as clean."""
+    oldtree = tmp_path / "oldtree"
+    pack_target = _write(oldtree / "pack-target.pack", "x")
+    external = tmp_path / "external-pack"
+    external.mkdir()
+    (external / "pack-1.pack").symlink_to(pack_target)
+    repo = _repo_with_commit(tmp_path / "survivor")
+    pack = repo / ".git" / "objects" / "pack"
+    if pack.exists():
+        for entry in sorted(pack.iterdir()):
+            entry.unlink()
+        pack.rmdir()
+    pack.symlink_to(external, target_is_directory=True)
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_the_grep_stderr_reader_keeps_draining_after_the_kept_bound(monkeypatch):
+    """A reader that stops at MAX_GREP_STDERR blocks the child once the pipe fills up."""
+    import io
+
+    class FakeStderr(io.BytesIO):
+        def __init__(self) -> None:
+            super().__init__(b"e" * (audit.MAX_GREP_STDERR + 5_000))
+            self.drained_to_eof = False
+
+        def read1(self, size: int = -1) -> bytes:
+            chunk = super().read1(size)
+            if not chunk:
+                self.drained_to_eof = True
+            return chunk
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdout = io.BytesIO(b"")
+            self.stderr = FakeStderr()
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self, timeout=None) -> int:
+            return 0
+
+    fake = FakeProcess()
+    monkeypatch.setattr(audit.subprocess, "Popen", lambda *args, **kwargs: fake)
+
+    code, out, err, truncated = audit._run_git_grep(["git", "grep"], limit=1024)
+
+    assert code == 0
+    assert truncated is False
+    assert len(err) == audit.MAX_GREP_STDERR, len(err)
+    assert fake.stderr.drained_to_eof, "stderr was not drained to EOF"
