@@ -32,7 +32,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.13"
+VERSION = "1.1.14"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -246,6 +246,13 @@ MAX_SCAN_BYTES = 2 * 1024 * 1024
 
 #: A `.git` file holds one `gitdir:` pointer line. Anything longer is not that file.
 MAX_GITFILE_BYTES = 4096
+
+#: Bound on a metadata file that is read whole (Git config, ``objects/info/alternates``). A valid
+#: configuration with huge comments is otherwise an unbounded read; past this the parse is partial.
+MAX_METADATA_BYTES = 2 * 1024 * 1024
+
+#: Bound on captured ``git config --list --show-origin`` output.
+MAX_GIT_CONFIG_OUTPUT = 2 * 1024 * 1024
 
 #: Hard cap on the bytes ``git grep`` may return. ``capture_output=True`` buffers everything, so an
 #: ignored multi-gigabyte log with the needle on every line exhausted memory before the timeout
@@ -525,6 +532,13 @@ def _read_gitfile(path: Path, limit: int = MAX_GITFILE_BYTES) -> bytes:
         return handle.read(limit)
 
 
+def _read_metadata(path: Path, limit: int = MAX_METADATA_BYTES) -> tuple[bytes, bool]:
+    """Read at most ``limit`` bytes of a metadata file; the flag says the file continues past it."""
+    with path.open("rb") as handle:
+        data = handle.read(limit + 1)
+    return data[:limit], len(data) > limit
+
+
 def _common_git_dir(gitdir: Path) -> Path:
     """The directory that holds the shared object store for ``gitdir``.
 
@@ -685,7 +699,7 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
     """
     found: list[dict] = []
     try:
-        completed = subprocess.run(
+        returncode, stdout_text, stderr_text, truncated = _run_capture_bounded(
             [
                 "git",
                 "-C",
@@ -697,11 +711,9 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
                 "--list",
                 "--show-origin",
             ],
-            capture_output=True,
-            text=True,
-            timeout=120,
+            limit=MAX_GIT_CONFIG_OUTPUT,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return [
             {
                 "file": str(repository / ".git" / "config"),
@@ -710,15 +722,24 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
                 "text": f"configuration could not be read ({exc.__class__.__name__}); NOT audited",
             }
         ]
-    if completed.returncode != 0:
-        detail = (completed.stderr or "").strip().splitlines()
+    if truncated:
+        found.append(
+            {
+                "file": str(repository / ".git" / "config"),
+                "line": 0,
+                "status": True,
+                "text": f"git config output exceeded {MAX_GIT_CONFIG_OUTPUT} bytes; NOT fully audited",
+            }
+        )
+    if returncode != 0 and not truncated:
+        detail = (stderr_text or "").strip().splitlines()
         return [
             {
                 "file": str(repository / ".git" / "config"),
                 "line": 0,
                 "status": True,
                 "text": (
-                    f"git config exited {completed.returncode}"
+                    f"git config exited {returncode}"
                     + (f": {detail[0][:120]}" if detail else "")
                     + "; configuration NOT audited"
                 ),
@@ -727,7 +748,7 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
     # `--null` alternates records: `origin`, then `key\nvalue`. Splitting on NUL therefore yields
     # an even-length list of origins and payloads, not self-contained records.
     seen_origins: set[str] = set()
-    fields = completed.stdout.split("\0")
+    fields = stdout_text.split("\0")
     for index in range(0, len(fields) - 1, 2):
         origin = fields[index]
         payload = fields[index + 1]
@@ -819,7 +840,7 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
         if not stat.S_ISREG(info.st_mode):
             continue
         try:
-            raw = config.read_bytes()
+            raw, truncated = _read_metadata(config)
         except OSError as exc:
             found.append(
                 {
@@ -830,6 +851,15 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
                 }
             )
             continue
+        if truncated:
+            found.append(
+                {
+                    "file": str(config),
+                    "line": 0,
+                    "status": True,
+                    "text": f"larger than {MAX_METADATA_BYTES} bytes; NOT fully audited",
+                }
+            )
         for number, line in enumerate(raw.decode("utf-8", "ignore").splitlines(), start=1):
             text = line.strip()
             if not text or text.startswith(("#", ";")):
@@ -1038,9 +1068,12 @@ def scan_git_refs(repository: Path, needle: str) -> list[dict]:
         if candidate.exists() or candidate.is_symlink():
             found.extend(_scan_tree(candidate, needle))
     for name in ("packed-refs", "HEAD", "FETCH_HEAD", "ORIG_HEAD"):
-        path = common / name
-        if path.exists() or path.is_symlink():
-            found.extend(_link_hits(path, needle))
+        # A linked worktree has its own HEAD and FETCH_HEAD in its worktree gitdir: the common
+        # directory's copy is the owning checkout's and does not speak for this one.
+        for directory in dict.fromkeys((common, gitdir)):
+            path = directory / name
+            if path.exists() or path.is_symlink():
+                found.extend(_link_hits(path, needle))
     # The worktree-local index can be linked into the audited tree too: discovery prunes `.git`,
     # and `git ls-files`/`git grep` read the index without reporting where it lives, so deletion
     # would remove the surviving checkout's index — staged state included.
@@ -1213,7 +1246,7 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
         if not stat.S_ISREG(info.st_mode):
             continue
         try:
-            raw = index.read_bytes()
+            raw, truncated = _read_metadata(index)
         except OSError as exc:
             found.append(
                 {
@@ -1224,6 +1257,15 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
                 }
             )
             continue
+        if truncated:
+            found.append(
+                {
+                    "file": str(index),
+                    "line": 0,
+                    "status": True,
+                    "text": f"larger than {MAX_METADATA_BYTES} bytes; NOT fully audited",
+                }
+            )
         for entry in raw.decode("utf-8", "ignore").splitlines():
             entry = entry.strip()
             if not entry or entry.startswith("#"):
@@ -1674,8 +1716,10 @@ def find_repos(
     return found
 
 
-def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[int, str, str, bool]:
-    """Run ``git grep`` and stop it as soon as its output passes ``limit`` bytes.
+def _run_capture_bounded(
+    argv: list[str], limit: int, timeout: float = 120.0
+) -> tuple[int, str, str, bool]:
+    """Run a command and stop it as soon as its output passes ``limit`` bytes.
 
     Spooling the whole output to a file first is not a bound: tonnes of small matching files fill the
     temporary filesystem — or tmpfs memory — before any check happens. The child's streams are
@@ -1733,6 +1777,11 @@ def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[
         b"".join(stderr_chunks).decode("utf-8", "replace"),
         truncated,
     )
+
+
+def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[int, str, str, bool]:
+    """Run ``git grep`` with a bounded capture; see ``_run_capture_bounded``."""
+    return _run_capture_bounded(argv, limit, timeout)
 
 
 def scan_repos(

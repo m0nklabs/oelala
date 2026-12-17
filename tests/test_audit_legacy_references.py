@@ -1956,14 +1956,14 @@ def test_an_unreadable_alternates_file_is_not_clean(tmp_path, monkeypatch):
     """An alternates file that cannot be read must be reported, never skipped."""
     clone = _repo_with_commit(tmp_path / "survivor")
     index = _write(clone / ".git" / "objects" / "info" / "alternates", "/elsewhere/objects\n")
-    real_read = Path.read_bytes
+    real_read = audit._read_metadata
 
-    def boom(self):
-        if self == index:
+    def boom(path, limit=audit.MAX_METADATA_BYTES):
+        if path == index:
             raise PermissionError("denied")
-        return real_read(self)
+        return real_read(path, limit)
 
-    monkeypatch.setattr(Path, "read_bytes", boom)
+    monkeypatch.setattr(audit, "_read_metadata", boom)
 
     hits = audit.scan_alternates(clone, str(tmp_path / "old-checkout"))
 
@@ -3043,3 +3043,93 @@ def test_an_oversized_git_pointer_is_not_read_whole(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_bytes", refuse)
 
     assert audit._git_dir(worktree) == gitdir
+
+
+def test_a_linked_worktree_local_head_symlinked_into_the_tree_is_reported(tmp_path):
+    """The worktree-local HEAD can be a link into the audited tree while the common HEAD is clean."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    worktree, gitdir = _linked_worktree(tmp_path)
+    saved = _write(oldtree / "worktree-HEAD", "")
+    saved.write_text((gitdir / "HEAD").read_text())
+    (gitdir / "HEAD").unlink()
+    (gitdir / "HEAD").symlink_to(saved)
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_an_oversized_git_config_is_reported_not_read_whole(tmp_path):
+    """A huge Git configuration must be bounded and reported partial, not slurped into memory."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    config = repo / ".git" / "config"
+    limit = getattr(audit, "MAX_METADATA_BYTES", 2 * 1024 * 1024)
+    config.write_text(config.read_text() + "#" + "x" * (limit * 2))
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert any("NOT fully audited" in str(note) for note in report.get("notes", [])), report
+
+
+def test_an_oversized_alternates_file_is_reported_not_read_whole(tmp_path):
+    """A huge objects/info/alternates file must be bounded and reported partial."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    alternates = repo / ".git" / "objects" / "info" / "alternates"
+    alternates.parent.mkdir(parents=True, exist_ok=True)
+    limit = getattr(audit, "MAX_METADATA_BYTES", 2 * 1024 * 1024)
+    alternates.write_text("#" + "x" * (limit * 2) + "\n")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert any("NOT fully audited" in str(note) for note in report.get("notes", [])), report
+
+
+def test_git_config_output_over_the_bound_is_an_incomplete_audit(tmp_path, monkeypatch):
+    """A `git config --list` output past the bound must be killed and reported, not captured whole."""
+    import io
+
+    class FakeProcess:
+        def __init__(self, data: bytes) -> None:
+            self.stdout = io.BytesIO(data)
+            self.stderr = io.BytesIO(b"")
+            self.args: list[str] = []
+            self.killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout=None) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+        def communicate(self, input=None, timeout=None):
+            return ("", "")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    repo = _repo_with_commit(tmp_path / "survivor")
+    monkeypatch.setattr(audit, "MAX_GIT_CONFIG_OUTPUT", 64, raising=False)
+    data = b"file:/x/config\0core.worktree\n/clean\0" * 10
+    process = FakeProcess(data)
+    monkeypatch.setattr(audit.subprocess, "Popen", lambda *args, **kwargs: process)
+
+    hits = audit.scan_git_config_semantics(repo, "/srv/old-checkout")
+
+    assert process.killed
+    assert any(hit.get("status") and "exceeded" in str(hit.get("text")) for hit in hits), hits
