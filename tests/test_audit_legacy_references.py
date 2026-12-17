@@ -3009,3 +3009,37 @@ def test_the_excluded_subtree_pathspec_is_literal_not_a_glob(tmp_path):
     report = json.loads(completed.stdout)
 
     assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_a_symlinked_index_in_the_git_dir_is_reported(tmp_path):
+    """`.git/index` symlinked into the audited checkout removes the surviving checkout's index."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    index = repo / ".git" / "index"
+    saved = _write(oldtree / "saved-index", "")
+    saved.write_bytes(index.read_bytes())
+    index.unlink()
+    index.symlink_to(saved)
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_an_oversized_git_pointer_is_not_read_whole(tmp_path, monkeypatch):
+    """A malformed `.git` pointer must be read bounded, not slurped before the size limit applies."""
+    worktree, gitdir = _linked_worktree(tmp_path)
+    pointer = worktree / ".git"
+    pointer.write_text(f"gitdir: {gitdir}\n" + "x" * (audit.MAX_GITFILE_BYTES * 10))
+    real_read_bytes = Path.read_bytes
+
+    def refuse(self):
+        if self == pointer:
+            raise AssertionError("the .git pointer was read whole")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+
+    assert audit._git_dir(worktree) == gitdir

@@ -32,7 +32,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.12"
+VERSION = "1.1.13"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -515,6 +515,16 @@ def scan_git_pointer(repository: Path, needle: str) -> list[dict]:
     ]
 
 
+def _read_gitfile(path: Path, limit: int = MAX_GITFILE_BYTES) -> bytes:
+    """Read at most ``limit`` bytes of a Git pointer or marker file.
+
+    ``Path.read_bytes()[:limit]`` still reads the whole file first: a multi-gigabyte malformed
+    ``.git`` pointer exhausted memory instead of reaching the bounded incomplete-audit report.
+    """
+    with path.open("rb") as handle:
+        return handle.read(limit)
+
+
 def _common_git_dir(gitdir: Path) -> Path:
     """The directory that holds the shared object store for ``gitdir``.
 
@@ -525,9 +535,7 @@ def _common_git_dir(gitdir: Path) -> Path:
     """
     marker = gitdir / "commondir"
     try:
-        raw = marker.read_bytes()[:MAX_GITFILE_BYTES]
-    except FileNotFoundError:
-        return gitdir
+        raw = _read_gitfile(marker)
     except OSError:
         return gitdir
     value = raw.decode("utf-8", "ignore").strip()
@@ -557,7 +565,7 @@ def _git_dir(repository: Path) -> Path | None:
     if not stat.S_ISREG(info.st_mode):
         return None
     try:
-        raw = pointer.read_bytes()[:MAX_GITFILE_BYTES]
+        raw = _read_gitfile(pointer)
     except OSError:
         return None
     for line in raw.decode("utf-8", "ignore").splitlines():
@@ -984,7 +992,7 @@ def scan_git_common_dir(repository: Path, needle: str) -> list[dict]:
         return found
     found.extend(_link_hits(marker, needle))
     try:
-        raw = marker.read_bytes()[:MAX_GITFILE_BYTES]
+        raw = _read_gitfile(marker)
     except OSError as exc:
         found.append(
             {
@@ -1016,9 +1024,10 @@ def scan_git_common_dir(repository: Path, needle: str) -> list[dict]:
 def scan_git_refs(repository: Path, needle: str) -> list[dict]:
     """Findings for the repository's reference metadata.
 
-    ``.git/refs`` linked into the audited checkout is invisible to every other pass: discovery prunes
-    ``.git``, the configuration pass looks at config, the object pass at object stores and the hooks
-    pass at hooks. Deleting the tree then removes the repository's branch refs.
+    ``.git/refs`` and the worktree-local index linked into the audited checkout are invisible to
+    every other pass: discovery prunes ``.git``, the configuration pass looks at config, the object
+    pass at object stores and the hooks pass at hooks. Deleting the tree then removes the repository's
+    branch refs or its index.
     """
     found: list[dict] = []
     gitdir = _git_dir(repository)
@@ -1032,6 +1041,12 @@ def scan_git_refs(repository: Path, needle: str) -> list[dict]:
         path = common / name
         if path.exists() or path.is_symlink():
             found.extend(_link_hits(path, needle))
+    # The worktree-local index can be linked into the audited tree too: discovery prunes `.git`,
+    # and `git ls-files`/`git grep` read the index without reporting where it lives, so deletion
+    # would remove the surviving checkout's index — staged state included.
+    for index in dict.fromkeys((gitdir / "index", common / "index")):
+        if index.exists() or index.is_symlink():
+            found.extend(_link_hits(index, needle))
     return found
 
 
