@@ -46,10 +46,27 @@ def _describe_weight(path: Path):
     is gone would be dropped entirely instead of being reported as a broken link.
     """
     try:
-        if path.is_symlink():
+        is_link = path.is_symlink()
+    except OSError:
+        return None
+    if is_link:
+        try:
             target = path.resolve()
+        except (OSError, RuntimeError) as exc:
+            # Python <=3.12 raises RuntimeError for a symlink loop, newer versions ELOOP; one
+            # malformed link must not abort the report, but silently dropping it would hide it.
+            print(
+                f"warning: cannot resolve symlink {path} ({exc.__class__.__name__}); "
+                "entry omitted",
+                file=sys.stderr,
+            )
+            return None
+        try:
             size = target.stat().st_size if target.exists() else 0
-            return path, size, True, str(target)
+        except OSError:
+            return None
+        return path, size, True, str(target)
+    try:
         if not path.is_file():
             return None
         return path, path.stat().st_size, False, None
@@ -288,33 +305,48 @@ def _tokens_in(text: str) -> set[str]:
     return found
 
 
-def classify(model_roots, by_workflow: set[str], by_code: set[str]) -> dict:
-    """Split every weight into by-workflow / by-code / neither, plus a symlink bucket.
+def _weight_inventory(model_roots) -> list[tuple[Path, int, bool, str | None]]:
+    """One consistent snapshot of the weight files under the roots, deduplicated by identity.
 
-    ``bytes`` counts only files that physically live under the scanned roots; symlinked
-    weights are listed with their target and count as zero, because deleting a link frees
-    nothing.
+    `--models-root` is repeatable and the roots may overlap (a parent and one of its children), so
+    the same file would be counted twice and the total would be fiction. The snapshot is used for
+    BOTH the reference searches and the classification: collecting candidates from one walk and
+    classifying with a second walk left a weight added in between unreferenced although a workflow
+    already named it.
     """
-    buckets = {"workflow": [], "code": [], "none": [], "symlink": []}
-    # `--models-root` is repeatable and the roots may overlap (a parent and one of its children),
-    # so the same file would be counted twice and the total would be fiction. Dedupe by identity.
     seen: set[str] = set()
+    inventory: list[tuple[Path, int, bool, str | None]] = []
     for root in model_roots:
         for path, size, is_link, target in _iter_weight_files(Path(root)):
             key = str(path.resolve()) if not is_link else str(path)
             if key in seen:
                 continue
             seen.add(key)
-            entry = {"path": str(path), "size": size}
-            if is_link:
-                buckets["symlink"].append({**entry, "target": target})
-                continue
-            if path.name in by_workflow:
-                buckets["workflow"].append(entry)
-            elif path.name in by_code:
-                buckets["code"].append(entry)
-            else:
-                buckets["none"].append(entry)
+            inventory.append((path, size, is_link, target))
+    return inventory
+
+
+def classify(model_roots, by_workflow: set[str], by_code: set[str], inventory=None) -> dict:
+    """Split every weight into by-workflow / by-code / neither, plus a symlink bucket.
+
+    ``bytes`` counts only files that physically live under the scanned roots; symlinked
+    weights are listed with their target and count as zero, because deleting a link frees
+    nothing. ``inventory``, when supplied, is the already-captured snapshot from
+    ``_weight_inventory`` so classification cannot see a different tree than the searches did.
+    """
+    buckets = {"workflow": [], "code": [], "none": [], "symlink": []}
+    entries = inventory if inventory is not None else _weight_inventory(model_roots)
+    for path, size, is_link, target in entries:
+        entry = {"path": str(path), "size": size}
+        if is_link:
+            buckets["symlink"].append({**entry, "target": target})
+            continue
+        if path.name in by_workflow:
+            buckets["workflow"].append(entry)
+        elif path.name in by_code:
+            buckets["code"].append(entry)
+        else:
+            buckets["none"].append(entry)
     sizes = {k: sum(e["size"] for e in v) for k, v in buckets.items()}
     sizes["symlink"] = 0
     return {
@@ -410,13 +442,10 @@ def main(argv=None) -> int:
             root, "--models-root" if args.models_root else "default models root"
         )
 
-    # The inventory first: every weight file we know about is a candidate, so the searches
-    # below are exact substring tests of those names.
-    candidates = {
-        path.name
-        for root in model_roots
-        for path, _size, _link, _target in _iter_weight_files(Path(root))
-    }
+    # One inventory snapshot serves both the candidate names and the final classification, so a
+    # weight appearing mid-run can never be classified without having been searched.
+    inventory = _weight_inventory(model_roots)
+    candidates = {path.name for path, _size, _link, _target in inventory}
     by_workflow = collect_references(workflows_root, ("*.json",), candidates)
     by_code = collect_references(code_root, ("*.py",), candidates)
     for registry in registry_roots:
@@ -427,7 +456,7 @@ def main(argv=None) -> int:
         elif registry.is_file():
             text = _read_text(registry)
             by_code |= {name for name in candidates if name in text}
-    report = classify(model_roots, by_workflow, by_code)
+    report = classify(model_roots, by_workflow, by_code, inventory=inventory)
 
     if args.json:
         print(json.dumps(report, indent=2))

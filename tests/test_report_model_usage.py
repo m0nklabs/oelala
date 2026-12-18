@@ -456,3 +456,68 @@ def test_a_registry_directory_scans_its_json_catalog(tmp_path, as_file):
     payload = json.loads(completed.stdout)
     assert payload["bytes"]["code"] == 12, payload
     assert [Path(e["path"]).name for e in payload["by_code"]] == ["catalog-only.safetensors"]
+
+
+def test_a_weight_added_after_the_inventory_is_not_misreported(tmp_path, monkeypatch, capsys):
+    """One inventory snapshot: a weight appearing mid-run must not be classified unreferenced."""
+    models = tmp_path / "models"
+    _write(models / "old.safetensors", "x" * 4)
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "raced.safetensors"}')
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    real_collect = report.collect_references
+    raced = []
+
+    def racing_collect(*args, **kwargs):
+        result = real_collect(*args, **kwargs)
+        if not raced:
+            raced.append(True)
+            _write(models / "raced.safetensors", "x" * 8)
+        return result
+
+    monkeypatch.setattr(report, "collect_references", racing_collect)
+    argv = [
+        "--models-root", str(models),
+        "--workflows-root", str(workflows),
+        "--code-root", str(code),
+        "--registry", str(registry),
+        "--json",
+    ]
+    code_status = report.main(argv)
+    payload = json.loads(capsys.readouterr().out)
+    names = [Path(entry["path"]).name for entry in payload["unreferenced"]]
+
+    assert code_status == 0, payload
+    assert "old.safetensors" in names
+    assert "raced.safetensors" not in names, payload
+
+
+def test_a_looped_weight_symlink_is_warned_not_fatal(tmp_path, monkeypatch, capsys):
+    """A symlink loop raises RuntimeError on Python <=3.12; it must warn, not abort the report."""
+    models = tmp_path / "models"
+    models.mkdir()
+    first = models / "loop-a.safetensors"
+    second = models / "loop-b.safetensors"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    _write(models / "real.safetensors", "x" * 4)
+    real_resolve = Path.resolve
+
+    def raising_resolve(self, *args, **kwargs):
+        if self in (first, second):
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", raising_resolve)
+
+    result = report.classify([models], set(), set())
+    captured = capsys.readouterr()
+
+    assert [Path(entry["path"]).name for entry in result["unreferenced"]] == [
+        "real.safetensors"
+    ]
+    assert "cannot resolve symlink" in captured.err
+    assert str(first) in captured.err or str(second) in captured.err

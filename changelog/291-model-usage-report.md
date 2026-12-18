@@ -27,3 +27,9 @@
   reported as unreferenced.
 - A dangling weight symlink supplied directly as `--models-root` is reported in the symlink
   bucket with size 0 instead of disappearing (both `is_file()` and `is_dir()` are false for it).
+- One inventory snapshot now serves both the reference searches and the final classification:
+  a weight added between the candidate walk and the classification walk was classified
+  unreferenced although a workflow already named it.
+- A weight symlink that is part of a loop warns and is omitted instead of aborting the report:
+  `Path.resolve()` raises `RuntimeError` on Python 3.12 and earlier (and ELOOP later); the
+  resolution failure is reported on stderr like other walk errors.
