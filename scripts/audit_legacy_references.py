@@ -27,13 +27,14 @@ import argparse
 import fnmatch
 import json
 import re
+import shlex
 import os
 import stat
 import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.28"
+VERSION = "1.1.29"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -586,11 +587,9 @@ def _common_git_dir(gitdir: Path) -> Path:
     value = raw.decode("utf-8", "ignore").strip()
     if not value:
         return gitdir
-    return Path(
-        os.path.abspath(
-            os.path.normpath(value if Path(value).is_absolute() else str(gitdir / value))
-        )
-    )
+    # Preserve the components: `/opt/alias/../shared` traverses `alias` before `..` applies, and
+    # normalising it here would make every metadata pass inspect an unrelated directory.
+    return Path(value) if Path(value).is_absolute() else gitdir / value
 
 
 def _git_dir(repository: Path) -> Path | None:
@@ -1081,19 +1080,19 @@ def scan_git_common_dir(repository: Path, needle: str) -> list[dict]:
         return found
     value = raw.decode("utf-8", "ignore").strip()
     if value:
-        resolved = os.path.abspath(
-            os.path.normpath(value if Path(value).is_absolute() else str(gitdir / value))
-        )
-        if _matches(resolved, needle):
+        candidate = Path(value) if Path(value).is_absolute() else gitdir / value
+        textual = os.path.abspath(os.path.normpath(str(candidate)))
+        if _matches(textual, needle):
             found.append(
                 {
                     "file": str(marker),
                     "line": 0,
-                    "text": f"commondir = {value} (resolves to {resolved})",
+                    "text": f"commondir = {value} (normalizes to {textual})",
                 }
             )
-        else:
-            found.extend(_link_hits(Path(resolved), needle))
+        # The textual comparison is an addition; the filesystem inspection must keep symlink
+        # components so a `/opt/alias/../shared` marker is followed the way Git and the kernel do.
+        found.extend(_link_hits(candidate, needle))
     return found
 
 
@@ -1638,11 +1637,12 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
                 return []
             value = rest.strip()
         if key.startswith(("Condition", "Assert")):
-            value = value.lstrip("!")
+            # Conditions support both the negation prefix `!` and the trigger prefix `|`.
+            value = value.lstrip("!|")
         candidates = _systemd_split(value)
     paths: list[tuple[str, str]] = []
     for token in candidates:
-        if key not in UNIT_EXEC_DIRECTIVES and token[:1] in ("-", "+"):
+        while key not in UNIT_EXEC_DIRECTIVES and token[:1] in ("-", "+"):
             # `-` ignores a missing path; `+` keeps the path in the namespace (ReadWritePaths=+…).
             token = token[1:]
         if key in UNIT_BIND_DIRECTIVES:
@@ -2223,10 +2223,47 @@ def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[
             hits.extend(scan_file(path, needle))
         else:
             hits.extend(scan_tree(path, needle))
+    seen_exec: set[str] = set()
     for number, line in enumerate(crontab_lines, start=1):
         if _matches(line, needle):
             hits.append({"file": "crontab", "line": number, "text": line.strip()[:200]})
+            continue
+        for value in _cron_command_paths(line):
+            path = Path(value)
+            for link_hit in _link_hits(path, needle):
+                hit = {
+                    "file": "crontab",
+                    "line": number,
+                    "text": f"{line.strip()[:120]} — {link_hit.get('text', '')}",
+                }
+                if link_hit.get("status"):
+                    hit["status"] = True
+                hits.append(hit)
+            # A cron command naming an external script can invoke the audited tree without
+            # spelling it in the crontab line; scan the file's content like an ExecStart path.
+            hits.extend(_execution_content_hits(path, needle, seen_exec))
     return hits
+
+
+def _cron_command_paths(line: str) -> list[str]:
+    """Absolute paths in a user crontab command (5 schedule fields, then the command)."""
+    fields = line.split(None, 5)
+    if len(fields) < 6:
+        return []
+    try:
+        tokens = shlex.split(fields[5], posix=True)
+    except ValueError:
+        tokens = fields[5].split()
+    paths: list[str] = []
+    for token in tokens:
+        candidates = [token]
+        if "=" in token:
+            candidates.append(token.split("=", 1)[1])
+        for candidate in candidates:
+            value = candidate.strip("'\"()<>;&|")
+            if value.startswith("/") and value not in paths:
+                paths.append(value)
+    return paths
 
 
 def scan_processes(proc_root: Path, needle: str) -> list[dict]:

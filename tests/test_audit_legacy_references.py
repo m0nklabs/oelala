@@ -3166,6 +3166,94 @@ def test_the_file_inventories_are_bounded_and_report_truncation(tmp_path, monkey
     assert any("symlinks NOT fully audited" in text for text in texts), hits
 
 
+def test_a_commondir_with_a_symlinked_dotdot_component_is_reported(tmp_path):
+    """`/opt/alias/../shared` traverses alias before `..`; normalising loses the hop."""
+    oldtree = tmp_path / "oldtree"
+    (oldtree / "sub").mkdir(parents=True)
+    (oldtree / "shared").mkdir()
+    opt = tmp_path / "opt"
+    opt.mkdir()
+    (opt / "alias").symlink_to(oldtree / "sub", target_is_directory=True)
+    worktree, gitdir = _linked_worktree(tmp_path)
+    (gitdir / "commondir").write_text(f"{opt}/alias/../shared\n")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_a_trigger_prefixed_condition_path_is_inspected(tmp_path, capsys):
+    """`ConditionPathExists=|/opt/active` uses the supported `|` trigger prefix."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nConditionPathExists=|{active}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(hit["file"] == str(unit) for hit in report["units"]), report
+
+
+def test_a_double_prefixed_sandbox_path_is_inspected(tmp_path, capsys):
+    """`ReadWritePaths=-+/opt/active` carries both the `-` and `+` prefixes."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nReadWritePaths=-+{active}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(hit["file"] == str(unit) for hit in report["units"]), report
+
+
+def test_a_crontab_command_path_through_a_symlink_is_reported(tmp_path):
+    """`0 4 * * * /opt/active/run.sh` reaches the tree through the /opt/active symlink."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    _write(old / "run.sh", "#!/bin/sh\n")
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+
+    hits = audit.scan_cron([], [f"0 4 * * * {active}/run.sh"], str(old))
+
+    assert any(hit["file"] == "crontab" for hit in hits), hits
+
+
+def test_a_crontab_command_external_script_is_content_scanned(tmp_path):
+    """A cron script outside the roots that invokes the audited tree is a live dependency."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    script = _write(tmp_path / "opt" / "run.sh", f"#!/bin/sh\nexec {old}/real.sh\n")
+
+    hits = audit.scan_cron([], [f"0 4 * * * {script}"], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(script)
+        for hit in hits
+    ), hits
+
+
 def test_a_non_utf8_symlink_name_is_still_inspected(tmp_path):
     """A symlink name with a non-UTF-8 byte must not be mangled into a different, missing path."""
     repo = tmp_path / "repo"
