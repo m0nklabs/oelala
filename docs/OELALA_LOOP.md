@@ -24,11 +24,10 @@ things a reviewer already found is leaving the shop unattended.
 |---|---|
 | Repository | `m0nklabs/oelala` (public) |
 | Tracking issue | **#210** — the run log (one report per run, heading carries the run time) |
-| Work checkout | a **throwaway** worktree of the deployment checkout (`$PRD`, set below): the deployment checkout on `main` is the only persistent copy of the code, and each run creates its own branch checkout next to it and deletes it when done |
+| Work checkout | a **throwaway** worktree of the deployment checkout (`$PRD`, set below) |
 | Operator clone | `$HOME/oelala` — **hands off**: it carries the operator's uncommitted work |
 | Truth for code | `origin/main` (fetch first; the operator clone is often behind) |
 | Test tooling | `$PRD/.venv` — pytest + `ruff==0.15.0`, built once from the **full recipe** (`-r requirements-web.txt pytest pytest-asyncio pytest-cov "ruff==0.15.0"`). pytest plugins alone collect nothing (proven 2026-11-21: plugins-only env → 27 collection errors; full recipe → 705 passed). The pin matters: CI uses 0.15.0 and a newer ruff reports 1610 errors on the same tree. It sits in the deployment checkout because **a venv cannot be relocated** and the throwaway worktrees come and go; every worktree uses it by absolute path |
-| GPU venv | not present on aikvm3; the shared ComfyUI has its own (`~/venvs/comfy`); tests use `$PRD/.venv` |
 
 Work in a throwaway worktree, never in the deployment checkout:
 
@@ -111,9 +110,9 @@ handoffs and host restrictions.
 
 - read every issue, PR, review thread and CI result in this repo;
 - create branches, commit, push branches, open and update PRs;
-- handle PR review findings (fix or evidence-backed reply on the thread) and request reviews
-  (`/review`, `/describe`, `/improve`, `/review2`) from the human `gh` account (`m0nk111`)
-  after each push;
+- handle PR review findings (fix or evidence-backed reply on the thread) and request review
+  with a PR comment whose body is exactly `/review` from the committer account after the last
+  commit;
 - open issues that describe verified defects or the next roadmap step;
 - close issues whose verdict is done, refuted or no longer reproducible, with the evidence
   comment on the issue (closing is allowed; deleting issues or branches is not);
@@ -133,10 +132,10 @@ Runs happen several times a day, so the budget is **per run** and deliberately s
 - **at most one** new implementation (one issue or one roadmap step), from a branch
   off `origin/main`;
 - **at most one** pipeline-seeding action (§6) when PRs and issues are empty;
-- **issue work does not stop because pull requests are open.** A pull request waiting for a
-  human review or merge is *not* work the agent can advance; a pull request with open findings
-  is. So: remediate what has findings, and spend the remaining budget on one executable issue
-  even when several pull requests are parked;
+- **issue work does not stop because pull requests are open.** A pull request with no open
+  findings is not work the agent can advance; a pull request with open findings is. So:
+  remediate what has findings, and spend the remaining budget on one executable issue even
+  when several pull requests are parked;
 - **the loop's own open pull requests are capped at 6, and the cap bites at 6.** With six already
   open it opens no seventh: it lands or closes one first, and says so in the report.
 
@@ -267,7 +266,7 @@ reviews, completed review on the current head, checks, human-gated areas). Loop-
 
 PR-Piet is wired through `.github/workflows/pr-piet.yml` → reusable
 `m0nklabs/pr-piet/.github/workflows/reusable-pr-piet.yml`. It reviews on PR events
-and on a `/review` comment from `m0nk111`; suggestions arrive as review bodies and
+and on a `/review` comment from the committer account; suggestions arrive as review bodies and
 `suggestion` fences on inline threads.
 
 For every finding in the latest PR-Piet or Copilot review at the current head SHA:
@@ -275,8 +274,8 @@ For every finding in the latest PR-Piet or Copilot review at the current head SH
 1. Treat it as a hypothesis — verify against the code, docs and tests.
 2. Correct and in scope → fix it in the same batch as the other findings for that head.
 3. Wrong, already fixed, or out of scope → reply on the thread with the evidence
-   (file:line, test output, or the commit that already covers it). Leave the thread open for
-   the human.
+   (file:line, test output, or the commit that already covers it). Never resolve a thread that
+   still has an unanswered finding.
 
 Then one coherent batch per PR:
 
@@ -453,8 +452,8 @@ Report facts, not intentions: failed or unrun checks are named as such.
 
 The reminder is a durable DSH Schedule task bound to the loop Session. Resolve the live task
 (title `Oelala loop — development run`) with `schedule_list` for its cadence, next run and
-prompt; the prompt only tells the run to read and execute this file, so the standard rules and
-this procedure are not duplicated in it. Verify with `schedule_list`, then prove delivery once
+prompt; the reminder triggers the run and this file holds its procedure. Verify with
+`schedule_list`, then prove delivery once
 with a short `after_seconds` test reminder before trusting a new schedule. The Host restores a
 cold Session when delivery is due, so the loop survives restarts and missed runs.
 
