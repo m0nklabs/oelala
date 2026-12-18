@@ -3745,7 +3745,14 @@ def test_an_environment_file_symlink_loop_is_not_clean(tmp_path, capsys):
     assert report["notes"], report
 
 
-@pytest.mark.parametrize("relative", ["deploy/app.service", "deploy/app.service.d/override.conf"])
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "deploy/app.service",
+        "deploy/app.service.d/override.conf",
+        "deploy/service.d/override.conf",
+    ],
+)
 def test_an_escaped_directive_in_a_tracked_repository_unit_is_reported(tmp_path, relative):
     """`git grep` searches the literal needle; a tracked unit with `\\x2d` needs semantic scanning."""
     old = tmp_path / "old-checkout"
@@ -3765,3 +3772,28 @@ def test_an_escaped_directive_in_a_tracked_repository_unit_is_reported(tmp_path,
         and str(hit.get("file", "")).endswith(relative)
         for hit in hits
     ), hits
+
+
+def test_a_collapsed_gitdir_pointer_keeps_the_link_traversal(tmp_path):
+    """`gitdir: /opt/alias/../metadata` traverses alias into the tree before `..`."""
+    old = tmp_path / "old-checkout"
+    (old / "subdir").mkdir(parents=True)
+    external = tmp_path / "external-metadata"
+    external.mkdir()
+    (old / "metadata").symlink_to(external, target_is_directory=True)
+    opt = tmp_path / "opt"
+    opt.mkdir()
+    (opt / "alias").symlink_to(old / "subdir", target_is_directory=True)
+    (opt / "metadata").mkdir()
+    (opt / "metadata" / "config").write_text("[core]\n")
+    worktree = tmp_path / "survivor"
+    worktree.mkdir()
+    pointer = _write(worktree / ".git", f"gitdir: {opt}/alias/../metadata\n")
+
+    hits = audit.scan_git_pointer(worktree, str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(pointer) and "gitdir" in hit["text"]
+        for hit in hits
+    ), hits
+    assert audit._git_dir(worktree) == Path(f"{opt}/alias/../metadata")

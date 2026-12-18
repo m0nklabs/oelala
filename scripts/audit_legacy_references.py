@@ -33,7 +33,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.24"
+VERSION = "1.1.25"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -503,28 +503,31 @@ def scan_git_pointer(repository: Path, needle: str) -> list[dict]:
         if directive.strip() != "gitdir" or not value.strip():
             continue
         target = value.strip()
-        lexical = os.path.abspath(
-            os.path.normpath(target if Path(target).is_absolute() else str(repository / target))
-        )
-        if _matches(lexical, needle) or _matches(target, needle):
+        # Keep `..` components: `/opt/alias/../metadata` traverses the symlink `alias` on the
+        # kernel before `..` applies; collapsing it first inspected an unrelated /opt/metadata
+        # while Git followed the symlink through the audited tree.
+        lexical = target if Path(target).is_absolute() else str(repository / target)
+        if (
+            _matches(lexical, needle)
+            or _matches(target, needle)
+            or _matches(os.path.abspath(lexical), needle)
+        ):
             return [{"file": str(pointer), "line": 0, "text": f"gitdir -> {target}"}]
-        try:
-            real = str(Path(lexical).resolve())
-        except (OSError, RuntimeError):
+        for hit in _link_hits(Path(lexical), needle):
+            if hit.get("status"):
+                return [
+                    {
+                        "file": str(pointer),
+                        "line": 0,
+                        "status": True,
+                        "text": f"gitdir -> {target}: {hit['text']}",
+                    }
+                ]
             return [
                 {
                     "file": str(pointer),
                     "line": 0,
-                    "status": True,
-                    "text": "the gitdir chain could not be resolved; NOT audited",
-                }
-            ]
-        if real != lexical and _matches(real, needle):
-            return [
-                {
-                    "file": str(pointer),
-                    "line": 0,
-                    "text": f"gitdir -> {target} (resolves to {real})",
+                    "text": f"gitdir -> {target} ({hit['text']})",
                 }
             ]
         return []
@@ -615,11 +618,9 @@ def _git_dir(repository: Path) -> Path | None:
         if directive.strip() != "gitdir" or not value.strip():
             continue
         target = value.strip()
-        return Path(
-            os.path.abspath(
-                os.path.normpath(target if Path(target).is_absolute() else str(repository / target))
-            )
-        )
+        # Preserve the pointer's components so metadata passes follow the path Git resolves
+        # (`alias/..` keeps the symlink hop); normalising would inspect an unrelated directory.
+        return Path(target) if Path(target).is_absolute() else repository / target
     return None
 
 
@@ -1448,6 +1449,24 @@ UNIT_GLOB_DIRECTIVES = {
     "ConditionPathExistsGlob",
     "AssertPathExistsGlob",
     "EnvironmentFile",
+}
+#: Type-wide drop-in directories (`service.d`, `socket.d`, ...): systemd reads them for every
+#: unit of that type, besides the per-unit `<name>.<type>.d/` form.
+UNIT_TYPE_DROPIN_DIRS = {
+    f"{suffix[1:]}.d"
+    for suffix in (
+        ".service",
+        ".socket",
+        ".device",
+        ".mount",
+        ".automount",
+        ".swap",
+        ".target",
+        ".path",
+        ".timer",
+        ".slice",
+        ".scope",
+    )
 }
 #: File-name suffixes of systemd unit files; a `.conf` drop-in lives under `<unit>.d/`.
 UNIT_FILE_SUFFIXES = {
@@ -2645,7 +2664,10 @@ def _looks_like_systemd_unit(relative: str) -> bool:
     if suffix != ".conf":
         return False
     for part in path.parts[:-1]:
-        if part.lower().endswith(".d") and Path(part[:-2]).suffix.lower() in UNIT_FILE_SUFFIXES:
+        lowered = part.lower()
+        if lowered in UNIT_TYPE_DROPIN_DIRS:
+            return True
+        if lowered.endswith(".d") and Path(part[:-2]).suffix.lower() in UNIT_FILE_SUFFIXES:
             return True
     return False
 
