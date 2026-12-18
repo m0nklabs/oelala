@@ -284,3 +284,38 @@ class TestV2Estimate:
             },
         )
         assert resp.status_code == 400
+
+
+def test_generate_missing_supabase_url_is_503_configuration_error(monkeypatch):
+    """Issue #301: an unset SUPABASE_URL used to be a 500 Internal generation error."""
+    import credits
+    import credits_api
+
+    monkeypatch.setattr(credits, "SUPABASE_URL", "")
+    monkeypatch.setattr(credits, "CREDITS_ENABLED", True)
+    manager = credits.CreditManager(supabase_url="", service_key="service")
+    monkeypatch.setattr(credits_api, "get_credit_manager", lambda: manager)
+
+    app = FastAPI()
+    registry = AdapterRegistry()
+    registry.register(FakeLocalAdapter())
+    init_v2_api(
+        registry=registry,
+        gen_router=GenerationRouter(registry),
+        get_current_user=_fake_current_user,
+        check_credits=credits_api.check_credits,
+        deduct_credits=AsyncMock(return_value=True),
+    )
+    app.include_router(router)
+    response = TestClient(app).post(
+        "/v2/generate",
+        json={
+            "operation": "generate",
+            "target_type": "image",
+            "prompt": "a beautiful landscape",
+            "adapter_hint": "fake-local-t2i",
+        },
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "configuration missing: SUPABASE_URL"

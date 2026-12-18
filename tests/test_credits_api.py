@@ -387,3 +387,89 @@ async def test_check_credits_raises_402_with_the_frontend_envelope(monkeypatch):
     assert detail["required"] == 10
     assert detail["available"] == 2
     assert detail["packages"][0]["id"] == "pro"
+
+
+# ---------------------------------------------------------------------------
+# missing Supabase configuration — 503 configuration error, not 500
+# ---------------------------------------------------------------------------
+
+
+def _credits_user():
+    return User(id="u", email="e@_.test.invalid", role="user")
+
+
+@pytest.mark.asyncio
+async def test_check_credits_missing_supabase_url_is_503_configuration_error(monkeypatch):
+    """An unset SUPABASE_URL must say so (503), not surface as a generic 500."""
+    import credits
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(credits, "SUPABASE_URL", "")
+    monkeypatch.setattr(credits, "CREDITS_ENABLED", True)
+    manager = credits.CreditManager(supabase_url="", service_key="service")
+    monkeypatch.setattr(credits_api, "get_credit_manager", lambda: manager)
+
+    with pytest.raises(HTTPException) as exc:
+        await credits_api.check_credits(_credits_user(), 10)
+    assert exc.value.status_code == 503
+    assert exc.value.detail == "configuration missing: SUPABASE_URL"
+
+
+@pytest.mark.asyncio
+async def test_check_credits_schemeless_supabase_url_is_503_configuration_error(monkeypatch):
+    """A URL without an http(s) scheme is validated once instead of reaching httpx."""
+    import credits
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(credits, "SUPABASE_URL", "supabase.invalid.example")
+    monkeypatch.setattr(credits, "CREDITS_ENABLED", True)
+    manager = credits.CreditManager(supabase_url="", service_key="service")
+    monkeypatch.setattr(credits_api, "get_credit_manager", lambda: manager)
+
+    with pytest.raises(HTTPException) as exc:
+        await credits_api.check_credits(_credits_user(), 10)
+    assert exc.value.status_code == 503
+    assert exc.value.detail.startswith("configuration invalid: SUPABASE_URL")
+
+
+@pytest.mark.asyncio
+async def test_check_credits_disabled_ignores_missing_supabase_url(monkeypatch):
+    """CREDITS_ENABLED=0 keeps the unlimited path; no Supabase configuration is needed."""
+    import credits
+
+    monkeypatch.setattr(credits, "SUPABASE_URL", "")
+    monkeypatch.setattr(credits, "CREDITS_ENABLED", False)
+    manager = credits.CreditManager(supabase_url="", service_key="")
+    monkeypatch.setattr(credits_api, "get_credit_manager", lambda: manager)
+
+    assert await credits_api.check_credits(_credits_user(), 10) is True
+
+
+def test_balance_missing_supabase_url_is_503_configuration_error(monkeypatch):
+    import credits
+
+    app = FastAPI()
+    app.include_router(credits_api.router)
+    app.dependency_overrides[credits_api.get_current_user] = lambda: _credits_user()
+    monkeypatch.setattr(credits, "SUPABASE_URL", "")
+    monkeypatch.setattr(credits, "CREDITS_ENABLED", True)
+    manager = credits.CreditManager(supabase_url="", service_key="service")
+    monkeypatch.setattr(credits_api, "get_credit_manager", lambda: manager)
+
+    r = TestClient(app, raise_server_exceptions=False).get("/api/credits")
+    assert r.status_code == 503
+    assert r.json()["detail"] == "configuration missing: SUPABASE_URL"
+
+
+def test_estimate_missing_supabase_url_is_503_configuration_error(client, monkeypatch):
+    import credits
+
+    c, _manager = client
+    monkeypatch.setattr(credits, "SUPABASE_URL", "")
+    monkeypatch.setattr(credits, "CREDITS_ENABLED", True)
+    manager = credits.CreditManager(supabase_url="", service_key="service")
+    monkeypatch.setattr(credits_api, "get_credit_manager", lambda: manager)
+
+    r = c.post("/api/credits/estimate", json={"generation_type": "sdxl"})
+    assert r.status_code == 503
+    assert r.json()["detail"] == "configuration missing: SUPABASE_URL"

@@ -408,3 +408,17 @@ def test_comfyui_unavailable(client, mock_comfyui):
 
     assert response.status_code == 503
     assert "unavailable" in response.json()["detail"].lower()
+
+
+def test_get_credits_missing_supabase_url_is_503_configuration_error(client, monkeypatch):
+    import credits
+
+    monkeypatch.setattr(credits, "SUPABASE_URL", "")
+    monkeypatch.setattr(credits, "CREDITS_ENABLED", True)
+    manager = credits.CreditManager(supabase_url="", service_key="service")
+    with patch("api_v1.get_credit_manager", return_value=manager):
+        response = client.get(
+            "/api/v1/credits", headers={"X-API-Key": "oelala_test_valid_key"}
+        )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "configuration missing: SUPABASE_URL"

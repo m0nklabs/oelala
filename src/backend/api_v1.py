@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from api_key_auth import get_api_key_user
 from auth import User
-from credits import calculate_credits, get_credit_manager
+from credits import calculate_credits, get_credit_manager, CreditConfigurationError
 from credits_api import check_credits, deduct_credits
 from comfyui_client import get_comfyui_client
 
@@ -330,6 +330,8 @@ async def get_credits(
             lifetime_purchased=balance.lifetime_purchased,
             lifetime_used=balance.lifetime_used,
         )
+    except CreditConfigurationError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         logger.error(f"Error getting balance: {e}")
         raise HTTPException(status_code=500, detail="Failed to get credit balance")
