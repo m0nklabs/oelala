@@ -3665,3 +3665,103 @@ def test_an_alternate_with_dotdot_after_a_symlink_keeps_the_traversal(tmp_path):
     hits = audit.scan_alternates(clone, str(old))
 
     assert any(not hit.get("status") for hit in hits), hits
+
+
+def test_an_external_environment_file_is_content_scanned(tmp_path, capsys):
+    """A unit naming an external EnvironmentFile whose content references the tree must exit 1."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    env_file = _write(tmp_path / "etc" / "app.env", f"MEDIA_ROOT={old}/media\n")
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nEnvironmentFile={env_file}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(env_file) and hit["line"] == 1
+        for hit in report["units"]
+    ), report
+
+
+def test_an_environment_file_glob_matching_a_link_is_expanded(tmp_path, capsys):
+    """`EnvironmentFile=/opt/env*/app.env` must expand and inspect a matching symlink."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    target = old / "app.env"
+    target.write_text("OK=1\n")
+    matching = tmp_path / "env-one"
+    matching.mkdir()
+    (matching / "app.env").symlink_to(target)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nEnvironmentFile={tmp_path}/env*/app.env\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in report["units"]
+    ), report
+
+
+def test_an_environment_file_symlink_loop_is_not_clean(tmp_path, capsys):
+    """A looping EnvironmentFile cannot be read; the audit must be incomplete, not clean."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    envs = tmp_path / "etc"
+    envs.mkdir()
+    first = envs / "a.env"
+    second = envs / "b.env"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nEnvironmentFile={first}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert report["notes"], report
+
+
+@pytest.mark.parametrize("relative", ["deploy/app.service", "deploy/app.service.d/override.conf"])
+def test_an_escaped_directive_in_a_tracked_repository_unit_is_reported(tmp_path, relative):
+    """`git grep` searches the literal needle; a tracked unit with `\\x2d` needs semantic scanning."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    escaped = str(old).replace("-", "\\x2d")
+    _write(repo / relative, f"[Service]\nWorkingDirectory={escaped}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(repo, str(old))
+
+    assert any(
+        not hit.get("status")
+        and "decodes to" in hit.get("text", "")
+        and str(hit.get("file", "")).endswith(relative)
+        for hit in hits
+    ), hits

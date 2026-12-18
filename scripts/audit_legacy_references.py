@@ -33,7 +33,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.23"
+VERSION = "1.1.24"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1442,7 +1442,27 @@ UNIT_STREAM_DIRECTIVES = {"StandardInput", "StandardOutput", "StandardError"}
 UNIT_STREAM_PATH_SCHEMES = {"file", "append", "truncate"}
 
 #: Directives whose value is a glob pattern; systemd watches every path it expands to.
-UNIT_GLOB_DIRECTIVES = {"PathExistsGlob", "ConditionPathExistsGlob", "AssertPathExistsGlob"}
+#: `EnvironmentFile=` accepts globs too; its matches are both link-inspected and content-scanned.
+UNIT_GLOB_DIRECTIVES = {
+    "PathExistsGlob",
+    "ConditionPathExistsGlob",
+    "AssertPathExistsGlob",
+    "EnvironmentFile",
+}
+#: File-name suffixes of systemd unit files; a `.conf` drop-in lives under `<unit>.d/`.
+UNIT_FILE_SUFFIXES = {
+    ".service",
+    ".socket",
+    ".device",
+    ".mount",
+    ".automount",
+    ".swap",
+    ".target",
+    ".path",
+    ".timer",
+    ".slice",
+    ".scope",
+}
 #: Bound on directory entries inspected while expanding glob directive values.
 MAX_GLOB_ENTRIES = 5000
 #: Glob metacharacters systemd treats as wildcards.
@@ -1665,8 +1685,43 @@ def _expand_unit_glob(
     return roots, intermediates, incomplete
 
 
+def _environment_content_hits(
+    path: Path, needle: str, seen: set[str]
+) -> list[dict]:
+    """Content hits for one EnvironmentFile path, bounded and deduplicated by resolved identity.
+
+    ``scan_file(..., check_links=False, unit_semantics=False)`` contributes the file's own lines
+    and the bounded-read/type status notes; link hits are attached to the unit directive by the
+    caller. An environment file is never parsed as a unit, so two files naming each other cannot
+    recurse, and the ``seen`` set stops a glob and a literal directive scanning it twice.
+    """
+    try:
+        identity = str(path.resolve())
+    except (OSError, RuntimeError):
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "environment file could not be resolved; NOT audited",
+            }
+        ]
+    if identity in seen:
+        return []
+    seen.add(identity)
+    return scan_file(path, needle, check_links=False, unit_semantics=False)
+
+
 def _unit_glob_hits(
-    unit: Path, number: int, line: str, pattern: str, needle: str, remaining: list[int]
+    unit: Path,
+    number: int,
+    line: str,
+    pattern: str,
+    needle: str,
+    remaining: list[int],
+    *,
+    environment: bool = False,
+    seen_env: set[str] | None = None,
 ) -> list[dict]:
     """Hits for a glob-valued directive whose expanded paths link into the audited tree."""
     found: list[dict] = []
@@ -1679,6 +1734,10 @@ def _unit_glob_hits(
                 continue
             seen.add(key)
             found.append(_directive_hit(unit, number, line, hit))
+    if environment:
+        env_seen = seen_env if seen_env is not None else set()
+        for path in matches:
+            found.extend(_environment_content_hits(path, needle, env_seen))
     if incomplete:
         found.append(
             {
@@ -1694,7 +1753,9 @@ def _unit_glob_hits(
     return found
 
 
-def _unit_path_hits(unit: Path, number: int, line: str, needle: str) -> list[dict]:
+def _unit_path_hits(
+    unit: Path, number: int, line: str, needle: str, env_seen: set[str] | None = None
+) -> list[dict]:
     """Hits for path-valued unit directives whose path links into the audited tree.
 
     The literal scan only sees what the line spells. A directive such as `WorkingDirectory=/opt/active`
@@ -1703,6 +1764,7 @@ def _unit_path_hits(unit: Path, number: int, line: str, needle: str) -> list[dic
     """
     found: list[dict] = []
     remaining = [MAX_GLOB_ENTRIES]
+    seen_env = env_seen if env_seen is not None else set()
     for key, value in _unit_path_values(line):
         if _unresolved_specifier(value):
             # `%h/old-checkout` depends on the manager/user context we do not have here. Dropping
@@ -1732,6 +1794,26 @@ def _unit_path_hits(unit: Path, number: int, line: str, needle: str) -> list[dic
                     "text": f"{line.strip()[:120]} — decodes to {value}",
                 }
             )
+            continue
+        if key == "EnvironmentFile":
+            if UNIT_GLOB_MAGIC.search(value):
+                found.extend(
+                    _unit_glob_hits(
+                        unit,
+                        number,
+                        line,
+                        value,
+                        needle,
+                        remaining,
+                        environment=True,
+                        seen_env=seen_env,
+                    )
+                )
+                continue
+            path = Path(value)
+            for hit in _link_hits(path, needle):
+                found.append(_directive_hit(unit, number, line, hit))
+            found.extend(_environment_content_hits(path, needle, seen_env))
             continue
         if key in UNIT_GLOB_DIRECTIVES and UNIT_GLOB_MAGIC.search(value):
             found.extend(_unit_glob_hits(unit, number, line, value, needle, remaining))
@@ -1765,7 +1847,9 @@ def _unit_logical_lines(text: str) -> list[tuple[int, str]]:
     return logical
 
 
-def scan_file(path: Path, needle: str) -> list[dict]:
+def scan_file(
+    path: Path, needle: str, *, check_links: bool = True, unit_semantics: bool = True
+) -> list[dict]:
     """Return every line of ``path`` that mentions ``needle``.
 
     Only regular files are read: opening a FIFO with no writer blocks forever, and a
@@ -1775,7 +1859,8 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     # A symlink INTO the tree is a dependency even when its own content says nothing: the needle sits
     # in the link target, directly or through a further link.
     # `/etc/systemd/system/foo.service -> /srv/old/deploy/foo.service` was clean.
-    hits.extend(_link_hits(path, needle))
+    if check_links:
+        hits.extend(_link_hits(path, needle))
     try:
         mode = path.stat().st_mode
     except FileNotFoundError:
@@ -1863,8 +1948,10 @@ def scan_file(path: Path, needle: str) -> list[dict]:
     for number, line in enumerate(text.splitlines(), start=1):
         if _matches(line, needle):
             hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
-    for number, line in _unit_logical_lines(text):
-        hits.extend(_unit_path_hits(path, number, line, needle))
+    if unit_semantics:
+        env_seen: set[str] = set()
+        for number, line in _unit_logical_lines(text):
+            hits.extend(_unit_path_hits(path, number, line, needle, env_seen))
     return hits
 
 
@@ -2493,6 +2580,14 @@ def scan_repos(
                         continue
                     if stat.S_ISLNK(mode):
                         hits.extend(scan_file(link, needle))
+                    elif (
+                        stat.S_ISREG(mode)
+                        and path not in oversized
+                        and _looks_like_systemd_unit(path)
+                    ):
+                        # git grep only searches the literal needle; a tracked unit or drop-in
+                        # with an escaped path (\x2d) or a linked directive would be missed.
+                        hits.extend(scan_file(link, needle))
 
         # Git can emit read/stat errors yet exit 1 (no matches) or 0 (another file matched).
         # Exit status alone therefore cannot establish a complete scan. Keep actual hits too.
@@ -2539,6 +2634,20 @@ def scan_repos(
                 }
             )
     return hits
+
+
+def _looks_like_systemd_unit(relative: str) -> bool:
+    """True for a unit file name or a drop-in under `<unit>.d/*.conf`."""
+    path = Path(relative)
+    suffix = path.suffix.lower()
+    if suffix in UNIT_FILE_SUFFIXES:
+        return True
+    if suffix != ".conf":
+        return False
+    for part in path.parts[:-1]:
+        if part.lower().endswith(".d") and Path(part[:-2]).suffix.lower() in UNIT_FILE_SUFFIXES:
+            return True
+    return False
 
 
 def normalize_needle(raw: str) -> str:
