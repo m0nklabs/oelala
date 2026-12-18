@@ -33,7 +33,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.22"
+VERSION = "1.1.23"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1322,10 +1322,18 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
             entry = entry.strip()
             if not entry or entry.startswith("#"):
                 continue
-            lexical = os.path.abspath(
-                os.path.normpath(entry if Path(entry).is_absolute() else str(current / entry))
-            )
-            if _matches(lexical, needle) or _matches(entry, needle):
+            # Keep `..` components: `/opt/alias/../objects` traverses the symlink `alias` on the
+            # kernel before `..` applies; normalising it first erased that hop.
+            if Path(entry).is_absolute():
+                lexical = entry
+            else:
+                base = current if current.is_absolute() else Path(os.getcwd()) / current
+                lexical = str(base / entry)
+            if (
+                _matches(lexical, needle)
+                or _matches(os.path.abspath(lexical), needle)
+                or _matches(entry, needle)
+            ):
                 found.append({"file": str(index), "line": 0, "text": f"alternate -> {entry}"})
                 continue
             try:
@@ -1550,6 +1558,11 @@ def _systemd_split(value: str) -> list[str]:
     return [_decode_systemd_escapes(token) for token in tokens]
 
 
+def _unresolved_specifier(value: str) -> bool:
+    """True when a unit value still holds a systemd specifier (`%h`, `%i`, `%t`, ..., not `%%`)."""
+    return "%" in value.replace("%%", "")
+
+
 def _unit_path_values(line: str) -> list[tuple[str, str]]:
     """The (directive, absolute path) pairs a unit directive line names, prefixes stripped."""
     key, separator, raw = line.partition("=")
@@ -1585,8 +1598,9 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
         else:
             values = [token]
         for value in values:
-            if value.startswith("/") and (key, value) not in paths:
-                paths.append((key, value))
+            if value and (value.startswith("/") or _unresolved_specifier(value)):
+                if (key, value) not in paths:
+                    paths.append((key, value))
     return paths
 
 
@@ -1690,8 +1704,35 @@ def _unit_path_hits(unit: Path, number: int, line: str, needle: str) -> list[dic
     found: list[dict] = []
     remaining = [MAX_GLOB_ENTRIES]
     for key, value in _unit_path_values(line):
+        if _unresolved_specifier(value):
+            # `%h/old-checkout` depends on the manager/user context we do not have here. Dropping
+            # the value silently would call it clean; report the directive as unaudited instead.
+            if value.startswith(("/", "%")):
+                found.append(
+                    {
+                        "file": str(unit),
+                        "line": number,
+                        "status": True,
+                        "text": f"{line.strip()[:120]} — uses a systemd specifier; NOT audited",
+                    }
+                )
+            continue
+        value = value.replace("%%", "%")
+        if not value.startswith("/"):
+            continue
         if _matches(value, needle):
-            continue  # the literal line scan already reports this directive
+            if _matches(line, needle):
+                continue  # the literal line scan already reports this line
+            # The escaped spelling (`\x2d`) hides the needle from the literal scan; the decoded
+            # path is a reference even when no link is involved.
+            found.append(
+                {
+                    "file": str(unit),
+                    "line": number,
+                    "text": f"{line.strip()[:120]} — decodes to {value}",
+                }
+            )
+            continue
         if key in UNIT_GLOB_DIRECTIVES and UNIT_GLOB_MAGIC.search(value):
             found.extend(_unit_glob_hits(unit, number, line, value, needle, remaining))
             continue

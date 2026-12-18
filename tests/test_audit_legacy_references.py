@@ -3598,3 +3598,70 @@ def test_a_collapsed_dotdot_in_hooks_path_keeps_the_traversal(tmp_path, relative
     report = json.loads(completed.stdout)
 
     assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_a_systemd_escaped_needle_is_reported(tmp_path, capsys):
+    """`WorkingDirectory=/srv/old\\x2dcheckout` decodes to the needle; the literal scan misses it."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    units = tmp_path / "units"
+    escaped = str(old).replace("-", "\\x2d")
+    unit = _write(units / "app.service", f"[Service]\nWorkingDirectory={escaped}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        hit["file"] == str(unit) and "decodes to" in hit["text"] for hit in report["units"]
+    ), report
+
+
+def test_a_systemd_specifier_directive_is_reported_unaudited(tmp_path, capsys):
+    """`WorkingDirectory=%h/old-checkout` needs user context; it must not be silently dropped."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", "[Service]\nWorkingDirectory=%h/old-checkout\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert any(
+        hit.get("status") and "specifier" in hit["text"] and hit["file"] == str(unit)
+        for hit in report["notes"]
+    ), report
+
+
+def test_an_alternate_with_dotdot_after_a_symlink_keeps_the_traversal(tmp_path):
+    """`alternates` entry `/opt/alias/../objects` traverses the alias link before `..`."""
+    old = tmp_path / "old-checkout"
+    (old / "subdir").mkdir(parents=True)
+    outside = tmp_path / "outside-store"
+    outside.mkdir()
+    (old / "objects").symlink_to(outside, target_is_directory=True)
+    opt = tmp_path / "opt"
+    opt.mkdir()
+    (opt / "alias").symlink_to(old / "subdir", target_is_directory=True)
+    (opt / "objects").mkdir()
+    clone = _repo_with_commit(tmp_path / "survivor")
+    alternates = clone / ".git" / "objects" / "info" / "alternates"
+    alternates.parent.mkdir(parents=True, exist_ok=True)
+    alternates.write_text(f"{opt}/alias/../objects\n")
+
+    hits = audit.scan_alternates(clone, str(old))
+
+    assert any(not hit.get("status") for hit in hits), hits
