@@ -1,13 +1,11 @@
 # Oelala Loop — development run procedure (cold file)
 
-> Executed by a cron reminder bound to the **oelala-loop Session**: **4× per day at
-> 04:00, 10:00, 16:00 and 22:00 UTC**. This file is the authoritative procedure: the
-> reminder only says "run the oelala loop", so a compacted or restored Session re-reads
-> this document and continues here.
->
-> Operator decisions baked in: autonomy **everything except merge** and scope **this
-> repository only** (2026-10-25); cadence **4× per day** (2026-10-27, replacing the
-> single 04:00 UTC nightly run — the guardian loop still runs once at 04:00 UTC).
+> Executed by the DSH Schedule task bound to the **oelala-loop Session** (live cadence and
+> next run: resolve with `schedule_list`; see §10). This file holds the loop-specific
+> procedure only. The standard rules — the shared and user-level `AGENTS.md` files, the
+> repository `AGENTS.md`, and the run prompt — are authoritative and lead on every point;
+> this file does not restate them. A compacted or restored Session re-reads this document
+> and continues here.
 
 ## 0. Role — project manager of this shop
 
@@ -24,20 +22,20 @@ things a reviewer already found is leaving the shop unattended.
 
 | Fact | Value |
 |---|---|
-| Repository | `m0nklabs/oelala` (public; root `README.md` is a deliberate privacy decoy — never "fix" it) |
+| Repository | `m0nklabs/oelala` (public) |
 | Tracking issue | **#210** — the run log (one report per run, heading carries the run time) |
 | Work checkout | a **throwaway** worktree of the deployment checkout (`$PRD`, set below): the deployment checkout on `main` is the only persistent copy of the code, and each run creates its own branch checkout next to it and deletes it when done |
 | Operator clone | `$HOME/oelala` — **hands off**: it carries the operator's uncommitted work |
 | Truth for code | `origin/main` (fetch first; the operator clone is often behind) |
 | Test tooling | `$PRD/.venv` — pytest + `ruff==0.15.0`, built once from the **full recipe** (`-r requirements-web.txt pytest pytest-asyncio pytest-cov "ruff==0.15.0"`). pytest plugins alone collect nothing (proven 2026-11-21: plugins-only env → 27 collection errors; full recipe → 705 passed). The pin matters: CI uses 0.15.0 and a newer ruff reports 1610 errors on the same tree. It sits in the deployment checkout because **a venv cannot be relocated** and the throwaway worktrees come and go; every worktree uses it by absolute path |
-| GPU venv | does not exist on aikvm3; the shared ComfyUI has its own (`~/venvs/comfy`). Never recreate `/home/flip/venvs/gpu` here — that was the old host's protected production runtime |
+| GPU venv | not present on aikvm3; the shared ComfyUI has its own (`~/venvs/comfy`); tests use `$PRD/.venv` |
 
 Work in a throwaway worktree, never in the deployment checkout:
 
 ```bash
 export PRD="$HOME/oelala-hq/oelala-prd"
 # A failed fetch leaves only the cached origin/main, so the run would work against a stale base.
-# Stop here, before anything is created (§10: report blocked, make no changes).
+# Stop here, before anything is created (§9: report blocked, make no changes).
 git -C "$PRD" fetch origin --prune || { echo "BLOCKED: fetch failed — stale base" >&2; exit 1; }
 export WT="${OELALA_LOOP_WT:-$(mktemp -d)/oelala-work}"
 
@@ -94,57 +92,42 @@ The cleanliness check comes **first**. `git switch` and `git pull` both succeed 
 edits present as long as they do not overlap the incoming changes, so a dirty worktree
 would otherwise be modified before §4 gets a chance to stop the run.
 
-## 2. Scope and autonomy boundary
+Never use `git stash` in the loop worktree: it shares `.git` with the operator clone
+(`git rev-parse --git-common-dir` → `$HOME/oelala/.git`), so `refs/stash` is one stack for both
+checkouts. A `stash pop` here can pull the operator's WIP into this tree and a `stash drop` can
+destroy it; park work on a throwaway branch instead. (2026-10-27: a dropped stash became
+unreachable and was only recoverable until Git garbage-collected it — `gc.pruneExpire` defaults
+to two weeks, but `gc --prune=now` is immediate. Recover promptly with
+`git stash store -m "<message>" <sha>` using the sha the drop printed; after pruning the work is
+gone, so recovery is a race, not a guarantee.)
 
-**In scope:** `m0nklabs/oelala` only — backend, frontend, workflows, compute
-backends, docs, CI. Anything else (including `oelala-storage`, the guardian
-gateway, the DSH harness) is out of scope, even when it looks related.
+## 2. Scope and autonomy
 
-**Autonomy granted:**
+**In scope:** `m0nklabs/oelala` only — backend, frontend, workflows, compute backends, docs,
+CI. Other repositories and host configuration are out of scope; the standard rules govern
+handoffs and host restrictions.
+
+**The loop may:**
 
 - read every issue, PR, review thread and CI result in this repo;
-- create branches, commit, push **branches**, open and update PRs;
-- apply correct PR-Piet suggestions, reply on review threads with evidence;
-- request PR-Piet reviews (`/review`, `/describe`, `/improve`, `/review2`) from the
-  human `gh` account (`m0nk111`) after each push;
+- create branches, commit, push branches, open and update PRs;
+- handle PR review findings (fix or evidence-backed reply on the thread) and request reviews
+  (`/review`, `/describe`, `/improve`, `/review2`) from the human `gh` account (`m0nk111`)
+  after each push;
 - open issues that describe verified defects or the next roadmap step;
 - close issues whose verdict is done, refuted or no longer reproducible, with the evidence
-  comment on the issue (closing is allowed; deleting issues is not);
+  comment on the issue (closing is allowed; deleting issues or branches is not);
 - comment the run report on the tracking issue.
 
-**Not granted (hard stops):**
-
-1. **Merging is allowed only under §5.2** (after the waiting window — 24 h default, this account 1 h since 2026-11-28 — with the
-   latest activity read and the merge re-verified at merge time). Never approve a PR, never dismiss a
-   review, never resolve a thread that still has an unanswered finding. Everything else is
-   left ready for the human merge.
-2. **Never push to `main`** or any long-lived branch, never force-push, never rewrite
-   published history, never delete branches or issues (closing a resolved issue is allowed;
-   deleting one is not).
-3. **Never restart or stop a systemd unit** (`oelala-backend`, `oelala-frontend`,
-   `comfyui`, `minio`, and `frigate` especially). Validation only; a restart is a
-   recommendation in the report.
-4. **Never touch the operator clone** `$HOME/oelala` (dirty tree = their work), never
-   stash/checkout/reset/clean it.
-5. **Never touch `$HOME/venvs`** (production runtime, `chattr +i`) and never run
-   `npm run dev`, `uvicorn` or `python main.py` — services are systemd-only.
-6. **Frigate is hands off** (security cameras, 24/7): read-only config, never "fix" it.
-7. **Never touch another repository.** Cross-project findings are reported, not fixed.
-8. **Never commit secrets**; never add private IPs, hostnames or environment-specific
-   values to committed files (read them from `.env` / `compute_backends.json`).
-9. **Never use `git stash` in the loop worktree.** It shares `.git` with the operator
-   clone (`git rev-parse --git-common-dir` → `$HOME/oelala/.git`), so `refs/stash` is one
-   stack for both checkouts: a `stash pop` here can pull the operator's WIP into this
-   tree and a `stash drop` can destroy it. Park work on a throwaway branch instead.
-   (2026-10-27: exactly that happened. A dropped stash becomes unreachable and is only
-   recoverable until Git garbage-collects it — `gc.pruneExpire` defaults to two weeks,
-   but `gc --prune=now` is immediate. Recover promptly with
-   `git stash store -m "<message>" <sha>` using the sha the drop printed; after pruning
-   the work is gone, so recovery is a race, not a guarantee.)
+The standard rules (shared/user `AGENTS.md`, the repository `AGENTS.md`, and the run prompt)
+define approval, review, merge-readiness, human-gated areas, host and repository hard stops,
+secrets, dependency rules and activity-log reporting. They are authoritative and are not
+repeated here. The loop-specific worktree constraint is in §1; the loop-specific merge
+mechanics are in §5.2.
 
 ## 3. Budget per run
 
-Four runs a day multiply everything, so the budget is **per run** and deliberately small:
+Runs happen several times a day, so the budget is **per run** and deliberately small:
 
 - **all** open-PR remediation (batched: one coherent tested push per PR head);
 - **at most one** new implementation (one issue or one roadmap step), from a branch
@@ -153,13 +136,9 @@ Four runs a day multiply everything, so the budget is **per run** and deliberate
 - **issue work does not stop because pull requests are open.** A pull request waiting for a
   human review or merge is *not* work the agent can advance; a pull request with open findings
   is. So: remediate what has findings, and spend the remaining budget on one executable issue
-  even when several pull requests are parked. The old rule here said "no new PR while 3 or more
-  loop PRs are open", and it produced two weeks of pull-request-only runs while ten issues sat
-  untouched — the operator corrected that on 2026-12-03;
+  even when several pull requests are parked;
 - **the loop's own open pull requests are capped at 6, and the cap bites at 6.** With six already
-  open it opens no seventh: it lands or closes one first, and says so in the report. "Above that"
-  would only stop the *eighth*, which is not a cap;
-- no speculative refactors, dependency bumps or cleanup outside the task at hand.
+  open it opens no seventh: it lands or closes one first, and says so in the report.
 
 A finished short run beats a long speculative one. "Nothing to do" is a valid,
 reportable outcome.
@@ -181,7 +160,7 @@ systemctl is-active oelala-backend oelala-frontend comfyui minio
 ```
 
 - Dirty loop worktree → report and stop; never clean someone else's work.
-- A service down → report it, but do **not** restart it (§2.3).
+- A service down → report it; restarting is outside the loop.
 - Read `docs/HANDOFF.md` (current state) and `docs/ROADMAP.md` (next product step)
   on demand — cold files, not by habit in full.
 
@@ -275,33 +254,29 @@ git rev-list --count "$(git merge-base <headRefOid> origin/main)"..origin/main
 git diff --name-only "$(git merge-base <headRefOid> origin/main)" origin/main | head -20
 ```
 
-Rules for what you find:
+The standard merge-readiness rules govern how to judge what changed (latest activity, answered
+reviews, completed review on the current head, checks, human-gated areas). Loop-specific handling:
 
-- **Base moved and touches the PR's files** → merge `origin/main` into the PR head (never
-  force-push), re-run the suite against the current pins, and say so in a comment. Green
-  checks from before a dependency merge prove nothing about the merged state.
-- **New review or comments** → answer them; findings get fixed or refuted with evidence.
+- **Base moved and touches the PR's files** → merge `origin/main` into the PR head, re-run the
+  suite against the current pins, and say so in a comment. Green checks from before a dependency
+  merge prove nothing about the merged state.
 - **Something that changes the PR's premise** (a merged PR introduced a helper this PR
   duplicates, a config knob that replaced a literal) → treat it as a finding: adapt the code
   and pin the relationship with a test, so the two cannot drift apart later.
 - **Nothing new** → say so in one line with the timestamp and move on. Do not pad a report.
-
-Requested by the operator on 2026-11-03 (translated from Dutch): *"You are also supposed to
-check open items for new additions, and then respond to those."*
 
 PR-Piet is wired through `.github/workflows/pr-piet.yml` → reusable
 `m0nklabs/pr-piet/.github/workflows/reusable-pr-piet.yml`. It reviews on PR events
 and on a `/review` comment from `m0nk111`; suggestions arrive as review bodies and
 `suggestion` fences on inline threads.
 
-For every finding in the latest PR-Piet review **at the current head SHA**:
+For every finding in the latest PR-Piet or Copilot review at the current head SHA:
 
 1. Treat it as a hypothesis — verify against the code, docs and tests.
 2. Correct and in scope → fix it in the same batch as the other findings for that head.
 3. Wrong, already fixed, or out of scope → reply on the thread with the evidence
-   (file:line, test output, or the commit that already covers it). Leave the thread
-   open for the human.
-4. Never leave a finding unaddressed and unanswered.
+   (file:line, test output, or the commit that already covers it). Leave the thread open for
+   the human.
 
 Then one coherent batch per PR:
 
@@ -309,49 +284,20 @@ Then one coherent batch per PR:
 # pytest.ini registers the `gpu`/`integration` markers but does not exclude them, and
 # tests/gpu calls the live backend and ComfyUI (POSTs included). Exclude both here;
 # GPU/integration runs belong to the dedicated runner.
-$HOME/venvs/gpu/bin/python -m pytest tests/ -x -q \
+"$PRD/.venv/bin/python" -m pytest tests/ -x -q \
     --ignore=tests/gpu --ignore=tests/manual -m "not gpu and not integration"
 ruff check src/                          # plus ruff format --check on touched files
 git commit … && git push origin HEAD:<headRefName>   # branch only
 gh pr comment <N> -R m0nklabs/oelala --body '/review'
 ```
 
-When a PR is settled (CI green, latest review covers the merge head, every finding
-resolved or answered), leave one closing comment: what changed, the evidence, and
-`Ready for human merge`. Merging follows §5.2 only. Draft PRs stay draft until validated.
+Settling and merging follow the standard merge-readiness rules; the loop-specific merge
+mechanics are in §5.2.
 
-### 5.2 Merge readiness and the waiting window
+### 5.2 Merge mechanics
 
-Merge-readiness means the review is **finished**, not merely quiet: every outstanding review is
-closed out — with a fix, or with a reply that explains with evidence why the change is not needed.
-When there was nothing to review, the PR is merge-ready as soon as it is up and its checks pass.
-A closing comment that says what the change does is the normal way to mark that point, but it is
-**never a precondition**. This mirrors the user-level rule in `$DSH_HOME/AGENTS.md`.
-
-Merge after the **waiting window** if the operator has not intervened. Operator silence for the
-whole window is standing permission — do not ask again at merge time. A quiet PR is not a stalled
-one: no comment on it and the window gone means merge it.
-
-The window is a per-account setting, not a constant of this repo: the shared charter names 24 hours
-as the default, and the operator's own account ran **2 hours** from 2026-11-15 and **1 hour** since
-2026-11-28 (his decision, in `~/.dsh/AGENTS.md`). Everything else in
-this section — the finished review, the activity read, the re-verification — applies unchanged; a
-shorter window buys speed, not a licence to skip a step.
-
-**The clock.** It starts when the last outstanding review is answered, or — with nothing to review
-— at the last push on the head. Not at the PR's creation. An unanswered review never becomes
-eligible through age, and answering a newer review does not absolve an older one. Restart the
-clock whenever new work is pushed.
-
-**Read the latest activity before every merge.** A reply from the operator, a reviewer or a bot can
-carry a question, a suggestion, a correction or context. Fetch that PR's latest comments, reviews
-and commits and read them — never scan for a veto signature only. If the last activity still needs
-a reply, a fix or a decision, do that instead of merging, and the clock restarts. A recent
-`updated_at`, a green check or yesterday's state proves nothing.
-
-Then re-verify at merge time — an old green check says nothing about `main` today. The
-verification does **not** push anything: a pushed refresh is new work, and new work restarts the
-waiting-window clock, so a refresh-then-merge in one run would be impossible by construction.
+Whether a PR may be merged is decided by the standard merge-readiness rules; this file does
+not repeat them. When those rules allow a merge, verify and merge on the current base:
 
 ```bash
 git fetch origin --prune || { echo "BLOCKED: fetch failed" >&2; exit 1; }
@@ -365,7 +311,7 @@ gh api repos/m0nklabs/oelala/commits/<headSHA>/check-runs \
 if git merge-tree --write-tree origin/main origin/<headRefName> >/dev/null; then
     echo "merge is clean"
 else
-    echo "CONFLICT — refresh the base; that push is new work, so the clock restarts"
+    echo "CONFLICT — refresh the base; that push is new work, so the window restarts"
 fi
 
 # 2. Test the RESULT of the merge, not the branch. A conflict-free merge can still
@@ -378,7 +324,7 @@ git worktree add -q "$WT" origin/<headRefName>
 # Stop here on a failed merge or a failed test: the cleanup must not turn a red
 # suite into a green-looking step, and the merge command below must not run.
 ( cd "$WT" && git merge -q --no-edit origin/main && \
-  $HOME/venvs/gpu/bin/python -m pytest tests/ -x -q \
+  "$PRD/.venv/bin/python" -m pytest tests/ -x -q \
       --ignore=tests/gpu --ignore=tests/manual -m "not gpu and not integration" ) || {
     echo "❌ the merged tree does not pass — do NOT merge"; exit 1; }
 #    A part of the tree with its own suite needs the same check there. For
@@ -396,53 +342,16 @@ gh pr merge <N> -R m0nklabs/oelala --merge --delete-branch=false \
     --match-head-commit "<headSHA>"
 ```
 
-CI already tests GitHub's synthetic merge ref for a `pull_request` event — but only for the merge
-state **at the time it ran**. If `main` moves afterwards, that combination is untested and, with
-`strict_required_status_checks_policy: false`, still mergeable. Step 2 is what covers that gap.
+Loop-specific merge practice:
 
-Refresh the base with a merge commit **only when the dry run conflicts**, and treat that push as
-new work: the clock restarts and the next run merges. `strict_required_status_checks_policy` is
-`false` on this repo, so a green head does not need a base update to be mergeable.
-
-`gh pr merge` answers a refused merge with "the base branch policy prohibits the merge" and
-offers `--admin`. **Never use `--admin`** (or any other bypass): the policy that just refused the
-merge is the gate, and a PR it refuses is a finding to report, not a rule to override. The same
-goes for `--auto` — it is not a bypass, but it hides the verification this section requires, so
-the loop merges explicitly or not at all.
-
-Stop and report instead of merging when: a required check is not green on the head, the review
-on that head is unanswered or requests changes, the base merge conflicts, `main` itself is red,
-or the PR touches the human-gated five (auth, migrations, secrets, deploy, dependency majors) —
-those keep their gate regardless of the clock.
-
-**More than one merge per pass is allowed, each one a deliberate act.** A merge is never a side
-effect of a sweep: for every PR it merges, the pass reads that PR's activity, re-verifies it on the
-current base, and records its own anchor in the merge comment (`answered-review` with the link, or
-`auto-merged after N hours` with the re-verification result). Landing several PRs without that
-per-PR verification is the sweep this section forbids. Order them oldest first; if a pass cannot
-give a PR that attention, leave it for the next run — the queue is not a backlog when every entry
-has its own clock.
-
-"Settled" is a checklist, not a feeling. A PR is **not** finished until 1–4 hold:
-
-1. CI green on the current head SHA.
-2. The latest PR-Piet review is on that **same** SHA — a review of an older head proves
-   nothing about the current one.
-3. Every finding is resolved or answered, and no thread is unanswered.
-4. Any finding the review marked `[backlog]` is recorded somewhere durable (an issue), not
-   just mentioned in passing.
-5. **The point is recorded**, so the clock stays reconstructable — a closing comment naming that
-   SHA when one is written, or the merge comment when it is not. Recording is after the fact:
-   **it is never a precondition for merging, with or without a completed review.**
-
-Points 1–4 are the gate; (5) is bookkeeping. A PR whose reviews are all answered is merge-ready the
-moment it is green, comment or no comment, and its clock is running from the last answered review.
-When there was a review, answer it — an unanswered review blocks regardless of age and never
-becomes eligible by waiting. If a run cannot settle a PR, the run report says so explicitly instead
-of leaving it implicit. (Learned the hard way on 2026-11-03: #225 was green and review-covered and
-the run moved on without closing it out, so the human had to ask. Revised 2026-11-09: the operator
-made the record explicit but non-blocking — the window, silence is permission, and a quiet PR is not
-a stalled one.)
+- Merge oldest PR first; each PR gets its own verification above. A pass may land more than one.
+- Record the anchor in the merge comment: the merge time and the answered-review link (or the
+  auto-merge result with its re-verification).
+- Refresh the base with a merge commit **only when the dry run conflicts**; that push is new
+  work, so the window restarts and a later run merges.
+- Never use `--admin` or `--auto`: a refused merge is a finding to report, not a gate to bypass.
+- If a merge fails verification or the run cannot give the PR the attention above, leave it for
+  the next run and say so in the report.
 
 ## 6. Phase 2 — Open issues, then pipeline seeding
 
@@ -492,8 +401,8 @@ remote branches (state 2026-10-25, ahead/behind vs `origin/main`):
 Per branch, oldest first, decide with evidence and report the decision:
 
 - **still wanted** → rebase onto `origin/main` and push the result to a **new** branch
-  (e.g. `revive/<slug>`) — never force-push the existing remote branch, see §2.2 — then
-  verify and open one PR (`Closes #<issue>`, creating the issue first when none exists);
+  (e.g. `revive/<slug>`) — never force-push the existing remote branch — then verify and open
+  one PR (`Closes #<issue>`, creating the issue first when none exists);
 - **already superseded** (its change is on `main` in another form, or the model/feature
   was retired — e.g. Wan 2.2 retired 2026-10-01) → report it as superseded with the
   commit or doc that proves it, and recommend deletion to the operator. Do not delete.
@@ -511,8 +420,8 @@ evidence links), then implement it in the same run — **one step maximum**.
 ## 8. Phase 4 — Report
 
 Post one comment on the tracking issue **#210** in `m0nklabs/oelala`
-(`gh issue comment 210 --body-file <tmp>`). With four runs a day the heading must carry
-the actual run time, otherwise the log becomes unreadable:
+(`gh issue comment 210 --body-file <tmp>`). The heading must carry the actual run time,
+otherwise the log becomes unreadable:
 
 ```markdown
 ## Run <YYYY-MM-DD HH:MM> UTC
@@ -529,24 +438,9 @@ the actual run time, otherwise the log becomes unreadable:
 - restarts needed: <what must be restarted and why — never performed here>
 ```
 
-Report facts, not intentions: failed or unrun checks are named as such. Also send the
-MoniFuse agent-activity events (`task_started`, then `task_achieved` / `task_failed` /
-`blocked`) per the `agent-activity-log` skill (fail-open).
+Report facts, not intentions: failed or unrun checks are named as such.
 
-## 9. Repo conventions that bite
-
-- **Changelog**: every PR adds `changelog/{NNN}-{desc}.md` with `### Added/Fixed/Changed`.
-  Never edit root `CHANGELOG.md` — `scripts/merge_changelog.py` merges on release.
-- **Artifacts in English**; chat with the operator in Dutch.
-- **Frontend** is JSX-only; use `apiFetch()` from `utils/api.ts`, never raw `fetch()`.
-- **Media dirs**: only canonical `media/generated/`, `ComfyUI/output/`, `uploads/`.
-- **Logs are append-only**: never rewrite, trim or delete old log entries.
-- **Docs are not deleted or pruned**; keep `docs/GENERATION_MODES_TREE.md` current
-  after successful generation runs; LoRA metadata lives in `docs/lora_registry.yaml`.
-- **No hardcoded addresses** in committed code, tests or docs — use env/config.
-- **Debug logging** in this repo uses emoji prefixes (🐛🔍⚠️❌✅) with timestamps.
-
-## 10. Failure handling
+## 9. Failure handling
 
 - Uncertain finding or unclear intent → fail closed: leave it for the human with evidence.
 - Red CI caused by the loop's own push → fix it in the same run when in scope; otherwise
@@ -555,47 +449,23 @@ MoniFuse agent-activity events (`task_started`, then `task_achieved` / `task_fai
 - GitHub, the runner pool or the worktree unavailable → report blocked, make no changes.
 - A run that produces nothing is a valid outcome: say so plainly.
 
-## 11. Scheduling (one-time setup, done by the operator's session)
+## 10. Scheduling (one-time setup, done by the operator's session)
 
-The reminder is a durable DSH Schedule task bound to the loop Session, created with
-the `schedule_create` tool (mounted by the `standard`, `cordis` and `ptc` presets —
-not by the Agent-Teams lead preset):
-
-```json
-{
-  "title": "Oelala loop — development run",
-  "cron": { "expression": "0 4,10,16,22 * * *", "time_zone": "UTC" },
-  "prompt": "Oelala loop run. Read <repo>/docs/OELALA_LOOP.md and execute it end-to-end for THIS run, exactly as written: preflight in the loop worktree, open-PR remediation incl. PR-Piet suggestions and /review requests, open issues, at most one implementation (or one pipeline-seeding action when nothing is open), then post a run report as a comment on the tracking issue whose heading carries this run's UTC date and time. Hard stops: never merge a PR, never push to main, never force-push, never approve, never restart any systemd unit, never touch the operator clone or another repository."
-}
-```
-
-Verify with `schedule_list`, then prove delivery once with a short `after_seconds`
-test reminder before trusting the schedule. The Host restores a cold Session when
-delivery is due, so the loop survives restarts and missed runs.
-
-### Created state (verified 2026-10-25, DSH home `$HOME/.dsh-next`)
-
-| Item | Value |
-|---|---|
-| Task id | `<schedule-task-id>` — resolve with `schedule_list` |
-| Cadence | cron `0 4,10,16,22 * * *`, zone `UTC` (= 05:00/11:00/17:00/23:00 CET in winter, one hour later in CEST) |
-| Next run | `<next-run-iso8601>` — resolve with `schedule_list` |
-| State / mode | `active`, `deliveryMode: host` |
-| Created from | a `standard`-preset session; `schedule_create` is mounted there |
-
-Delivery was proven, not assumed: a one-shot `after_seconds: 120` test reminder
-(`<test-task-id>`) fired within milliseconds of its due time and was deleted afterwards.
+The reminder is a durable DSH Schedule task bound to the loop Session. Resolve the live task
+(title `Oelala loop — development run`) with `schedule_list` for its cadence, next run and
+prompt; the prompt only tells the run to read and execute this file, so the standard rules and
+this procedure are not duplicated in it. Verify with `schedule_list`, then prove delivery once
+with a short `after_seconds` test reminder before trusting a new schedule. The Host restores a
+cold Session when delivery is due, so the loop survives restarts and missed runs.
 
 Mechanics behind the guarantee: the `dsh-web-next.service` unit for this DSH home runs
 persistently and owns the scheduler; `@deepseek-ai/dsh-schedule` resolves the bound
 session with `sessionController.resolveAgent(task.sessionId)` when a task is due, and a
 recurring task that missed several slots delivers only its latest missed occurrence — it
-does not catch up on all four. If that unit is down at a slot the run is missed for good:
+does not catch up on all of them. If that unit is down at a slot the run is missed for good:
 check `systemctl --user is-active dsh-web-next` when runs look silent.
 
-The guardian loop keeps the earlier convention: one daily `04:00:00` UTC task (id via
-`schedule_list`, title `Guardian loop — nightly development run`), procedure in
-`$HOME/guardian-llmprovider-gateway/docs/GUARDIAN_LOOP.md`.
+The guardian loop keeps its own schedule and procedure; this document does not govern it.
 
 The reminder prompt resolves this file in order, and **only** from permitted sources:
 
@@ -605,5 +475,5 @@ The reminder prompt resolves this file in order, and **only** from permitted sou
 3. `git show origin/docs/oelala-loop-procedure:docs/OELALA_LOOP.md` — this branch on
    `origin` while the PR is still open.
 
-The operator clone `$HOME/oelala` is **never** consulted (§2.4), not even read-only. If
-none of the three resolve, report blocked (§10) instead of looking elsewhere.
+The operator clone `$HOME/oelala` is never consulted; if none of the three resolve, report
+blocked (§9).
