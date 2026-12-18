@@ -587,3 +587,28 @@ def test_rollback_block_stops_at_the_first_failure(tmp_path):
     assert result.returncode != 0, result.stdout + result.stderr
     ran = calls.read_text().split() if calls.exists() else []
     assert ran == ["git", "pip"], f"commands ran after the failed pip: {ran}"
+
+
+def test_dry_run_on_an_existing_clone_does_not_rewrite_the_index(tmp_path):
+    """A dry run must not even refresh `.git/index` when a tracked file's mtime changed."""
+    source = _make_source_repo(tmp_path / "source")
+    center = tmp_path / "center"
+    first = run(
+        "--center", str(center), "--repo", str(source), "--apply",
+        "--skip-backend", "--skip-frontend",
+    )
+    assert first.returncode == 0, first.stderr
+    clone = center / "oelala-prd"
+    readme = clone / "README.md"
+    readme.touch()
+    os.utime(readme, (readme.stat().st_atime, readme.stat().st_mtime + 60))
+    index = clone / ".git" / "index"
+    before = index.read_bytes()
+
+    second = run(
+        "--center", str(center), "--repo", str(source),
+        "--skip-backend", "--skip-frontend",
+    )
+
+    assert second.returncode == 0, second.stderr
+    assert index.read_bytes() == before, "a dry run refreshed and rewrote .git/index"

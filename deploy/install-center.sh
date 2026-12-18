@@ -212,7 +212,9 @@ sync_code() {
   step "application code"
   if [ "$SKIP_CODE" -eq 1 ]; then log "   skipped (--skip-code)"; return 0; fi
   if [ -d "${APP_DIR}/.git" ]; then
-    if [ -n "$(git -C "$APP_DIR" status --porcelain)" ]; then
+    # GIT_OPTIONAL_LOCKS=0 keeps `git status` from refreshing and writing .git/index during a
+    # dry run: an mtime-only change is enough for git to refresh the index otherwise.
+    if [ -n "$(GIT_OPTIONAL_LOCKS=0 git -C "$APP_DIR" status --porcelain)" ]; then
       warn "${APP_DIR} has local changes; not touching it. Commit or stash them first."
       # Stop here: continuing would let the dependency steps install from (and npm build
       # inside) the checkout that was just refused.

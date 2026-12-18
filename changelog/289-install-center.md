@@ -23,6 +23,8 @@
 - The deploy and rollback blocks in `docs/INSTALL.md` start with `set -euo pipefail`, and the
   rollback's npm commands are separate lines; a failed pull, install or build stops before any
   restart command.
+- The dirty-clone inspection runs `git status --porcelain` with `GIT_OPTIONAL_LOCKS=0`, so a dry
+  run on an existing clone no longer refreshes and rewrites `.git/index` when only an mtime changed.
 
 ### Added
 
