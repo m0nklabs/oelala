@@ -3820,3 +3820,76 @@ def test_a_dotdot_normalized_unit_path_is_reported(tmp_path, capsys):
     assert any(
         hit["file"] == str(unit) and "normalizes to" in hit["text"] for hit in report["units"]
     ), report
+
+
+def test_an_embedded_chdir_argument_is_reported(tmp_path, capsys):
+    """`ExecStart=env --chdir=/opt/active true` names a path inside an assignment-style arg."""
+    old = tmp_path / "old"
+    old.mkdir()
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        f"[Service]\nExecStart=/usr/bin/env --chdir={active} /usr/bin/true\n",
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        hit["file"] == str(unit) and ("symlink" in hit["text"] or "resolves" in hit["text"])
+        for hit in report["units"]
+    ), report
+
+
+def test_a_plus_prefixed_sandbox_path_is_reported(tmp_path, capsys):
+    """`ReadWritePaths=+/opt/active`: systemd accepts the `+` prefix; the path must be inspected."""
+    old = tmp_path / "old"
+    old.mkdir()
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nReadWritePaths=+{active}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        hit["file"] == str(unit) and ("symlink" in hit["text"] or "resolves" in hit["text"])
+        for hit in report["units"]
+    ), report
+
+
+def test_truncated_file_inventories_are_reported_with_a_nonzero_exit(tmp_path, monkeypatch):
+    """A killed inventory returns non-zero and truncated=True; both reports must still appear."""
+    repo = _repo_with_commit(tmp_path / "survivor")
+    _write(repo / "tracked.txt", "x\n")
+    real_capture = audit._run_capture_bounded
+
+    def capped(argv, limit, timeout=120.0, errors="replace"):
+        if "ls-files" in argv:
+            return 1, "tracked.txt\0", "", True
+        return real_capture(argv, limit, timeout=timeout, errors=errors)
+
+    monkeypatch.setattr(audit, "_run_capture_bounded", capped)
+
+    hits = audit.scan_repos(tmp_path, str(tmp_path / "old-checkout"))
+    texts = [str(hit.get("text", "")) for hit in hits if hit.get("status")]
+
+    assert any("file list NOT fully inventoried" in text for text in texts), hits
+    assert any("symlinks NOT fully audited" in text for text in texts), hits

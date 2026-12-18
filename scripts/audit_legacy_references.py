@@ -33,7 +33,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.26"
+VERSION = "1.1.27"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1615,7 +1615,17 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
         return []
     if key in UNIT_EXEC_DIRECTIVES:
         tokens = _systemd_split(value)
-        candidates = [tokens[0].lstrip("-@+!:")] + tokens[1:] if tokens else []
+        if not tokens:
+            return []
+        candidates = [tokens[0].lstrip("-@+!:")]
+        for token in tokens[1:]:
+            candidates.append(token)
+            if "=" in token:
+                # `ExecStart=/usr/bin/env --chdir=/opt/active /usr/bin/true`: the option's value
+                # is a path even though the token itself starts with `--`, not `/`.
+                option_value = token.split("=", 1)[1]
+                if option_value.startswith("/") or _unresolved_specifier(option_value):
+                    candidates.append(option_value)
     else:
         if key in UNIT_STREAM_DIRECTIVES and ":" in value:
             scheme, _, rest = value.partition(":")
@@ -1627,7 +1637,8 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
         candidates = _systemd_split(value)
     paths: list[tuple[str, str]] = []
     for token in candidates:
-        if key not in UNIT_EXEC_DIRECTIVES and token.startswith("-"):
+        if key not in UNIT_EXEC_DIRECTIVES and token[:1] in ("-", "+"):
+            # `-` ignores a missing path; `+` keeps the path in the namespace (ReadWritePaths=+…).
             token = token[1:]
         if key in UNIT_BIND_DIRECTIVES:
             # source[:destination[:options]] — options are not paths.
@@ -2451,7 +2462,20 @@ def scan_repos(
                 }
             )
         else:
-            if inventory_code != 0:
+            # A killed child exits non-zero AND leaves truncated=True; the truncation diagnostic
+            # must not depend on which of the two lands first, and the partial inventory stays
+            # usable for the oversize check below.
+            if inventory_truncated:
+                hits.append(
+                    {
+                        "file": f"{candidate}/<unaudited content>",
+                        "status": True,
+                        "line": 0,
+                        "text": f"git ls-files inventory exceeded {MAX_INVENTORY_OUTPUT} bytes; "
+                        "file list NOT fully inventoried",
+                    }
+                )
+            elif inventory_code != 0:
                 hits.append(
                     {
                         "file": f"{candidate}/<unaudited content>",
@@ -2460,17 +2484,7 @@ def scan_repos(
                         "text": f"git ls-files failed (exit {inventory_code}); files could not be bounded",
                     }
                 )
-            else:
-                if inventory_truncated:
-                    hits.append(
-                        {
-                            "file": f"{candidate}/<unaudited content>",
-                            "status": True,
-                            "line": 0,
-                            "text": f"git ls-files inventory exceeded {MAX_INVENTORY_OUTPUT} bytes; "
-                            "file list NOT fully inventoried",
-                        }
-                    )
+            if inventory_code == 0 or inventory_truncated:
                 listed = inventory_text.split("\0")
                 if inventory_truncated and listed and not inventory_text.endswith("\0"):
                     listed = listed[:-1]
@@ -2573,7 +2587,19 @@ def scan_repos(
                 }
             )
         else:
-            if links_code != 0:
+            # Same ordering as the content inventory: truncation is reported regardless of the
+            # killed child's exit code, and the partial list is still inspected for links.
+            if links_truncated:
+                hits.append(
+                    {
+                        "file": f"{candidate}/<unaudited symlinks>",
+                        "line": 0,
+                        "status": True,
+                        "text": f"git ls-files inventory exceeded {MAX_INVENTORY_OUTPUT} bytes; "
+                        "symlinks NOT fully audited",
+                    }
+                )
+            elif links_code != 0:
                 hits.append(
                     {
                         "file": f"{candidate}/<unaudited symlinks>",
@@ -2582,17 +2608,7 @@ def scan_repos(
                         "text": f"git ls-files failed (exit {links_code}); symlinks NOT audited",
                     }
                 )
-            else:
-                if links_truncated:
-                    hits.append(
-                        {
-                            "file": f"{candidate}/<unaudited symlinks>",
-                            "line": 0,
-                            "status": True,
-                            "text": f"git ls-files inventory exceeded {MAX_INVENTORY_OUTPUT} bytes; "
-                            "symlinks NOT fully audited",
-                        }
-                    )
+            if links_code == 0 or links_truncated:
                 listed = links_text.split("\0")
                 if links_truncated and listed and not links_text.endswith("\0"):
                     listed = listed[:-1]
