@@ -22,3 +22,8 @@
   symlink-target size walk are now reported on stderr via `os.walk(onerror=…)` instead of
   silently skipped: `os.walk()` would otherwise prune an unreadable subdirectory, making its
   weights look unreferenced and understating its size report.
+- `--registry DIR` now scans `*.json` catalogs in the directory as well as YAML/Markdown, matching
+  the direct-file invocation; a JSON catalog passed as a directory was ignored and its weights
+  reported as unreferenced.
+- A dangling weight symlink supplied directly as `--models-root` is reported in the symlink
+  bucket with size 0 instead of disappearing (both `is_file()` and `is_dir()` are false for it).

@@ -108,9 +108,16 @@ def _iter_weight_files(root: Path):
     # A linked directory root is a symlink entry, not a tree of regular files: os.walk follows
     # the top link and would count its target as reclaimable, although deleting the link frees
     # nothing. Report it through the symlink bucket before walking.
-    if root.is_symlink() and root.is_dir():
-        target = root.resolve()
-        yield root, _tree_size(target), True, str(target)
+    # Symlink roots are handled before the existence checks: a dangling weight symlink as the
+    # root used to disappear because both is_file() and is_dir() return False for it.
+    if root.is_symlink():
+        if root.is_dir():
+            target = root.resolve()
+            yield root, _tree_size(target), True, str(target)
+            return
+        described = _describe_weight(root)
+        if described is not None:
+            yield described
         return
     # A single weight file is a legitimate root: `--models-root some/model.safetensors` otherwise
     # produced "0 bytes total", which reads as "nothing to prune" rather than "I scanned nothing".
@@ -415,7 +422,7 @@ def main(argv=None) -> int:
     for registry in registry_roots:
         if registry.is_dir():
             by_code |= collect_references(
-                registry, ("*.yaml", "*.yml", "*.md"), candidates
+                registry, ("*.yaml", "*.yml", "*.md", "*.json"), candidates
             )
         elif registry.is_file():
             text = _read_text(registry)

@@ -410,3 +410,49 @@ def test_walk_errors_in_model_trees_are_reported(tmp_path, monkeypatch, capsys):
 
     assert result["total_bytes"] == 8, result
     assert len(warnings) >= 2, captured.err
+
+
+def test_a_dangling_weight_symlink_can_be_the_models_root(tmp_path):
+    """A dangling symlink root returns False for is_file() and is_dir(); it must still be reported."""
+    link = tmp_path / "missing.safetensors"
+    link.symlink_to(tmp_path / "gone.safetensors")
+
+    result = report.classify([link], set(), set())
+
+    assert result["total_bytes"] == 0, result
+    assert [entry["path"] for entry in result["symlinked"]] == [str(link)], result
+    assert result["symlinked"][0]["size"] == 0
+
+
+@pytest.mark.parametrize("as_file", [False, True])
+def test_a_registry_directory_scans_its_json_catalog(tmp_path, as_file):
+    """`--registry DIR` ignored catalog.json while `--registry DIR/catalog.json` scanned it."""
+    models = tmp_path / "models"
+    _write(models / "catalog-only.safetensors", "x" * 12)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    catalog = _write(registry / "catalog.json", '{"name": "catalog-only.safetensors"}')
+    registry_arg = catalog if as_file else registry
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "report_model_usage.py"),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(code),
+            "--registry", str(registry_arg),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["bytes"]["code"] == 12, payload
+    assert [Path(e["path"]).name for e in payload["by_code"]] == ["catalog-only.safetensors"]
