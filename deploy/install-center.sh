@@ -214,7 +214,9 @@ sync_code() {
   if [ -d "${APP_DIR}/.git" ]; then
     if [ -n "$(git -C "$APP_DIR" status --porcelain)" ]; then
       warn "${APP_DIR} has local changes; not touching it. Commit or stash them first."
-      return 0
+      # Stop here: continuing would let the dependency steps install from (and npm build
+      # inside) the checkout that was just refused.
+      return 1
     fi
     log "   present: clone at $(git -C "$APP_DIR" rev-parse --short HEAD)"
     do_it "fetch ${BRANCH} for ${APP_DIR}" git -C "$APP_DIR" fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"

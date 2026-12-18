@@ -172,7 +172,7 @@ def test_missing_option_value_is_a_usage_error():
 
 
 def test_dirty_clone_is_refused_not_reset(tmp_path):
-    """The runbook promises a clone with local changes is never touched."""
+    """A clone with local changes stops the installer before any dependency step runs there."""
     source = _make_source_repo(tmp_path / "source")
     center = tmp_path / "center"
     first = run(
@@ -190,18 +190,47 @@ def test_dirty_clone_is_refused_not_reset(tmp_path):
     dirty = clone / "LOCAL-WORK.txt"
     dirty.write_text("uncommitted\n")
 
-    second = run(
-        "--center",
-        str(center),
-        "--repo",
-        str(source),
-        "--apply",
-        "--skip-backend",
-        "--skip-frontend",
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    npm_log = tmp_path / "npm-called"
+    npm = fake_bin / "npm"
+    npm.write_text(f"#!/bin/sh\ntouch '{npm_log}'\nexit 0\n")
+    npm.chmod(0o755)
+    venv = tmp_path / "fakevenv"
+    (venv / "bin").mkdir(parents=True)
+    pip_log = tmp_path / "pip-called"
+    pip = venv / "bin" / "pip"
+    pip.write_text(f"#!/bin/sh\ntouch '{pip_log}'\nexit 0\n")
+    pip.chmod(0o755)
+    python = venv / "bin" / "python"
+    python.write_text("#!/bin/sh\nexit 0\n")
+    python.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+
+    second = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--center",
+            str(center),
+            "--repo",
+            str(source),
+            "--venv",
+            str(venv),
+            "--apply",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
     )
-    assert second.returncode == 0, second.stderr
+
+    assert second.returncode == 4, second.stdout + second.stderr
     assert "has local changes" in second.stderr
     assert dirty.exists(), "the installer must not touch a dirty clone"
+    assert not npm_log.exists(), "npm must not run in the refused checkout"
+    assert not pip_log.exists(), "pip must not install into the refused checkout"
 
 
 def test_existing_env_is_never_overwritten(tmp_path):
@@ -492,3 +521,69 @@ def test_dependency_steps_skip_an_empty_checkout(tmp_path, extra):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "skipped: no clone" in result.stdout
     assert not npm_log.exists(), "npm must not run in an empty checkout"
+
+
+def _extract_bash_block(markdown: str, heading: str) -> str:
+    section = markdown.split(heading, 1)[1]
+    start = section.index("```bash") + len("```bash")
+    end = section.index("```", start)
+    return section[start:end].strip("\n")
+
+
+def _stub(path: Path, log: Path, exit_code: int = 0) -> None:
+    path.write_text(f"#!/bin/sh\necho \"$(basename \"$0\")\" >> '{log}'\nexit {exit_code}\n")
+    path.chmod(0o755)
+
+
+def test_deploy_block_stops_at_the_first_failure(tmp_path):
+    """A failed pull must stop before any pip/npm/restart command runs."""
+    markdown = (SCRIPT.parent.parent / "docs" / "INSTALL.md").read_text()
+    block = _extract_bash_block(markdown, "## Deploy runbook").replace("<CENTER>", str(tmp_path))
+    calls = tmp_path / "calls"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _stub(fake_bin / "git", calls, exit_code=1)
+    _stub(fake_bin / "npm", calls)
+    _stub(fake_bin / "systemctl", calls)
+    venv_bin = tmp_path / "oelala-gpuvenv" / "bin"
+    venv_bin.mkdir(parents=True)
+    _stub(venv_bin / "pip", calls)
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+
+    result = subprocess.run(
+        ["bash", "-c", block], capture_output=True, text=True, timeout=60, env=env
+    )
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    ran = calls.read_text().split() if calls.exists() else []
+    assert ran == ["git"], f"commands ran after the failed pull: {ran}"
+
+
+def test_rollback_block_stops_at_the_first_failure(tmp_path):
+    """A failed dependency install must stop before the rollback restart."""
+    markdown = (SCRIPT.parent.parent / "docs" / "INSTALL.md").read_text()
+    block = (
+        _extract_bash_block(markdown, "### Rollback")
+        .replace("<CENTER>", str(tmp_path))
+        .replace("<PREVIOUS_SHA>", "deadbeef")
+    )
+    calls = tmp_path / "calls"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _stub(fake_bin / "git", calls)
+    _stub(fake_bin / "npm", calls)
+    _stub(fake_bin / "systemctl", calls)
+    venv_bin = tmp_path / "oelala-gpuvenv" / "bin"
+    venv_bin.mkdir(parents=True)
+    _stub(venv_bin / "pip", calls, exit_code=1)
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+
+    result = subprocess.run(
+        ["bash", "-c", block], capture_output=True, text=True, timeout=60, env=env
+    )
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    ran = calls.read_text().split() if calls.exists() else []
+    assert ran == ["git", "pip"], f"commands ran after the failed pip: {ran}"

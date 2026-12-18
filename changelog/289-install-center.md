@@ -18,6 +18,11 @@
 - `docs/INSTALL.md`: step 3 builds a fresh virtualenv at its final path instead of copying the
   shared one (a copied `bin/pip` keeps absolute paths to the original environment); the restart
   block chains the backend health check to the frontend restart with `&&`.
+- A clone with local changes now stops the installer (exit 4) before the backend/frontend steps;
+  it used to warn and return success, letting `pip`/`npm` run inside the refused checkout.
+- The deploy and rollback blocks in `docs/INSTALL.md` start with `set -euo pipefail`, and the
+  rollback's npm commands are separate lines; a failed pull, install or build stops before any
+  restart command.
 
 ### Added
 

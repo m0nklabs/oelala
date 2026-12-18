@@ -121,6 +121,8 @@ service account and takes `MINIO_VOLUMES` from its environment file.
 ## Deploy runbook
 
 ```bash
+set -euo pipefail   # stop at the first failure; never restart after an incomplete deploy
+
 # 1. code
 git -C <CENTER>/oelala-prd pull --ff-only
 
@@ -150,12 +152,15 @@ and the backend log must be free of `ERROR`/`Traceback` lines since the restart.
 Every deploy is a fast-forward of a clone, so rollback is a checkout plus a restart:
 
 ```bash
+set -euo pipefail   # stop at the first failure; never restart after an incomplete rollback
+
 git -C <CENTER>/oelala-prd reset --hard <PREVIOUS_SHA>
 # if deps moved — both files, as in the deploy step
 <CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements.txt
 [ -f <CENTER>/oelala-prd/requirements-web.txt ] \
   && <CENTER>/oelala-gpuvenv/bin/pip install -r <CENTER>/oelala-prd/requirements-web.txt
-npm --prefix <CENTER>/oelala-prd/src/frontend ci && npm --prefix <CENTER>/oelala-prd/src/frontend run build
+npm --prefix <CENTER>/oelala-prd/src/frontend ci
+npm --prefix <CENTER>/oelala-prd/src/frontend run build
 systemctl restart oelala-backend oelala-frontend
 ```
 
