@@ -41,8 +41,21 @@ def validate_supabase_url(value: str) -> str:
     url = (value or "").strip()
     if not url:
         raise CreditConfigurationError("configuration missing: SUPABASE_URL")
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urlparse(url)
+        # Accessing .port validates a non-numeric port; urlparse raises ValueError itself for a
+        # malformed host such as `https://[broken`. Both must be configuration errors, not 500s.
+        _ = parsed.port
+        valid = (
+            parsed.scheme in ("http", "https")
+            and bool(parsed.netloc)
+            and bool(parsed.hostname)
+        )
+    except ValueError as exc:
+        raise CreditConfigurationError(
+            "configuration invalid: SUPABASE_URL (must be an http(s) URL)"
+        ) from exc
+    if not valid:
         raise CreditConfigurationError(
             "configuration invalid: SUPABASE_URL (must be an http(s) URL)"
         )

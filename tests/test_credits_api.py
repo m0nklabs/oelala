@@ -450,7 +450,7 @@ def test_balance_missing_supabase_url_is_503_configuration_error(monkeypatch):
 
     app = FastAPI()
     app.include_router(credits_api.router)
-    app.dependency_overrides[credits_api.get_current_user] = lambda: _credits_user()
+    app.dependency_overrides[credits_api.get_current_user] = _credits_user
     monkeypatch.setattr(credits, "SUPABASE_URL", "")
     monkeypatch.setattr(credits, "CREDITS_ENABLED", True)
     manager = credits.CreditManager(supabase_url="", service_key="service")
@@ -473,3 +473,38 @@ def test_estimate_missing_supabase_url_is_503_configuration_error(client, monkey
     r = c.post("/api/credits/estimate", json={"generation_type": "sdxl"})
     assert r.status_code == 503
     assert r.json()["detail"] == "configuration missing: SUPABASE_URL"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url", ["https://[broken", "https://example.invalid:notaport"]
+)
+async def test_check_credits_malformed_supabase_url_is_503_configuration_error(monkeypatch, url):
+    """urlparse/port validation failures must be configuration errors, not uncaught ValueError."""
+    import credits
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(credits, "SUPABASE_URL", url)
+    monkeypatch.setattr(credits, "CREDITS_ENABLED", True)
+    manager = credits.CreditManager(supabase_url="", service_key="service")
+    monkeypatch.setattr(credits_api, "get_credit_manager", lambda: manager)
+
+    with pytest.raises(HTTPException) as exc:
+        await credits_api.check_credits(_credits_user(), 10)
+    assert exc.value.status_code == 503
+    assert exc.value.detail.startswith("configuration invalid: SUPABASE_URL")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("https://example.supabase.co", "https://example.supabase.co"),
+        ("http://127.0.0.1:54321/", "http://127.0.0.1:54321"),
+        ("https://example.supabase.co/", "https://example.supabase.co"),
+    ],
+)
+def test_validate_supabase_url_accepts_a_valid_base_url(raw, expected):
+    """A URL without an explicit port is valid; stripping the trailing slash is enough."""
+    import credits
+
+    assert credits.validate_supabase_url(raw) == expected
