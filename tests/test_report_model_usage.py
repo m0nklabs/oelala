@@ -571,3 +571,25 @@ def test_unreferenced_weight_with_external_hardlink_reclaims_nothing(tmp_path):
     assert result["bytes"]["none"] == 0
     assert result["unreferenced"][0]["reclaimable"] == 0
     assert result["total_bytes"] == 80
+
+
+@pytest.mark.parametrize("reference_kind", ["workflow", "code"])
+def test_a_referenced_symlink_alias_protects_its_regular_target(tmp_path, reference_kind):
+    """A workflow/code reference to the symlink also references the regular target it resolves to."""
+    models = tmp_path / "models"
+    models.mkdir()
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    alias = models / "used.safetensors"
+    alias.symlink_to(target)
+    by_workflow = {"used.safetensors"} if reference_kind == "workflow" else set()
+    by_code = {"used.safetensors"} if reference_kind == "code" else set()
+
+    result = report.classify([models], by_workflow, by_code)
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["used.safetensors"]
+    bucket = result["by_workflow"] if reference_kind == "workflow" else result["by_code"]
+    assert [Path(e["path"]).name for e in bucket] == ["orphan.safetensors"]
+    assert result["unreferenced"] == []
+    assert result["bytes"]["none"] == 0
+    assert result["bytes"][reference_kind] == 50
+    assert result["total_bytes"] == 50

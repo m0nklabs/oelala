@@ -345,6 +345,19 @@ def classify(model_roots, by_workflow: set[str], by_code: set[str], inventory=No
     """
     buckets = {"workflow": [], "code": [], "none": [], "symlink": []}
     entries = inventory if inventory is not None else _weight_inventory(model_roots)
+    # A referenced symlink alias names the weight its target provides. Propagate the reference
+    # to the resolved target's basename before classifying regular weights, otherwise the target
+    # is reported unreferenced and "reclaimable" while deleting it breaks the referenced alias.
+    workflow_refs = set(by_workflow)
+    code_refs = set(by_code)
+    for path, _size, is_link, target, _dev, _ino, _nlink in entries:
+        if not is_link or not target:
+            continue
+        target_name = Path(target).name
+        if path.name in workflow_refs:
+            workflow_refs.add(target_name)
+        elif path.name in code_refs:
+            code_refs.add(target_name)
     buckets_for: list[str | None] = []
     placed: list[dict | None] = []
     inode_groups: dict[tuple[int, int], list[int]] = {}
@@ -360,9 +373,9 @@ def classify(model_roots, by_workflow: set[str], by_code: set[str], inventory=No
             placed.append(None)
             continue
         entry = {"path": str(path), "size": size, "reclaimable": 0}
-        if path.name in by_workflow:
+        if path.name in workflow_refs:
             bucket = "workflow"
-        elif path.name in by_code:
+        elif path.name in code_refs:
             bucket = "code"
         else:
             bucket = "none"

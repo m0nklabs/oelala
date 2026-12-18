@@ -38,3 +38,7 @@
   are counted once per inode. An unreferenced entry carries `reclaimable`, which is zero when a
   referenced hard link or a link outside the scanned roots survives; `bytes["none"]` sums only
   what deleting the unreferenced set would actually free.
+- A workflow or code reference to a file-symlink alias now propagates to the regular target it
+  resolves to before classification: previously the alias sat in the symlink bucket while its
+  target was reported unreferenced and reclaimable, and deleting the target broke the referenced
+  alias.
