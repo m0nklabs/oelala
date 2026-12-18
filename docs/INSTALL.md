@@ -43,8 +43,9 @@ itself is created by the installer, so the virtualenv cannot be in place before 
 # 2. create the layout and the code clone (no dependencies yet)
 ./deploy/install-center.sh --center <CENTER> --skip-backend --skip-frontend --apply
 
-# 3. put a virtualenv at <CENTER>/oelala-gpuvenv (see "The GPU venv" below): copy the shared
-#    one, or create a fresh one. Nothing is installed into it yet.
+# 3. create a fresh virtualenv at <CENTER>/oelala-gpuvenv — its FINAL path. Do not copy an
+#    existing virtualenv: bin/pip and console scripts embed absolute paths to the original
+#    environment. Reproduce the approved Python/CUDA package set as described in "The GPU venv".
 
 # 4. install the dependencies into it, and build the frontend
 ./deploy/install-center.sh --center <CENTER> --venv <CENTER>/oelala-gpuvenv --apply
@@ -88,8 +89,11 @@ govern moving it:
 2. Three units share it — backend, frontend and ComfyUI — so repointing it is a joint change, not a
    per-service one.
 
-Moving it, in order: unlock, copy (not move — keep the original until the new one serves), repoint
-the units, restart, verify a real generation, and only then remove the old copy.
+Replacing it, in order: unlock, build the replacement at its final path with the approved Python,
+package versions and CUDA wheels (**do not copy the virtualenv** — a copied `bin/pip` and console
+scripts still point at the original environment), repoint the units, restart, verify a real
+generation, and only then remove the old copy (unlocking that too if needed). Keep the original
+until the new one serves.
 
 ## Configuration
 
@@ -132,8 +136,10 @@ npm --prefix <CENTER>/oelala-prd/src/frontend ci
 npm --prefix <CENTER>/oelala-prd/src/frontend run build
 
 # 4. restart, backend first, and verify before touching the frontend
-systemctl restart oelala-backend && curl -fsS localhost:7998/health
-systemctl restart oelala-frontend && curl -fsS -o /dev/null -w '%{http_code}\n' localhost:5174/
+systemctl restart oelala-backend \
+  && curl -fsS localhost:7998/health \
+  && systemctl restart oelala-frontend \
+  && curl -fsS -o /dev/null -w '%{http_code}\n' localhost:5174/
 ```
 
 **Verify, do not assume:** `/health` must report the compute backends, the units must be `active`,

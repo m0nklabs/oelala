@@ -370,3 +370,125 @@ def test_a_symlinked_concern_directory_is_refused(tmp_path):
     assert result.returncode == 3, result
     assert "symlinks" in result.stderr
     assert "oelala-prd" in result.stderr
+
+
+def _commit(path: Path, message: str) -> None:
+    subprocess.run(["git", "-C", str(path), "add", "."], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.email=t@t.invalid",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ],
+        check=True,
+    )
+
+
+def test_rerunning_with_another_branch_switches_the_clone(tmp_path):
+    """`--branch main` on a clean feature-branch clone must switch, not leave feature deployed."""
+    source = _make_source_repo(tmp_path / "source")
+    subprocess.run(["git", "-C", str(source), "switch", "-q", "-c", "feature"], check=True)
+    (source / "FEATURE-ONLY.txt").write_text("feature\n")
+    _commit(source, "feature only")
+
+    center = tmp_path / "center"
+    first = run(
+        "--center",
+        str(center),
+        "--repo",
+        str(source),
+        "--branch",
+        "feature",
+        "--apply",
+        "--skip-backend",
+        "--skip-frontend",
+    )
+    assert first.returncode == 0, first.stderr
+    clone = center / "oelala-prd"
+    assert (clone / "FEATURE-ONLY.txt").exists()
+
+    second = run(
+        "--center",
+        str(center),
+        "--repo",
+        str(source),
+        "--branch",
+        "main",
+        "--apply",
+        "--skip-backend",
+        "--skip-frontend",
+    )
+
+    assert second.returncode == 0, second.stderr
+    branch = subprocess.run(
+        ["git", "-C", str(clone), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert branch == "main", branch
+    assert not (clone / "FEATURE-ONLY.txt").exists()
+
+
+def test_center_with_parent_traversal_is_refused(tmp_path):
+    """`--center /tmp/new/../checkout/center` must not slip past the ancestor walk."""
+    checkout = tmp_path / "checkout"
+    _make_source_repo(checkout)
+    missing = tmp_path / "new"
+
+    result = run("--center", f"{missing}/../checkout/center", "--apply", *OFFLINE)
+
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert ".." in result.stderr
+    assert not (checkout / "center").exists()
+    assert not missing.exists()
+
+
+@pytest.mark.parametrize("extra", [[], ["--skip-backend"]])
+def test_dependency_steps_skip_an_empty_checkout(tmp_path, extra):
+    """`--skip-code --apply` leaves `oelala-prd` empty; deps must skip, not run npm/pip there."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    npm_log = tmp_path / "npm-called"
+    npm = fake_bin / "npm"
+    npm.write_text(f"#!/bin/sh\ntouch '{npm_log}'\nexit 1\n")
+    npm.chmod(0o755)
+    venv = tmp_path / "fakevenv"
+    (venv / "bin").mkdir(parents=True)
+    python = venv / "bin" / "python"
+    python.write_text("#!/bin/sh\nexit 0\n")
+    python.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+    center = tmp_path / "center"
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--center",
+            str(center),
+            "--skip-code",
+            "--venv",
+            str(venv),
+            "--apply",
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+        cwd=None,
+        timeout=120,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "skipped: no clone" in result.stdout
+    assert not npm_log.exists(), "npm must not run in an empty checkout"

@@ -123,6 +123,14 @@ resolve_physical() {
 preflight() {
   step "preflight"
   local missing=0
+  # A missing prefix followed by ".." cannot be checked safely by a textual ancestor walk:
+  # `/tmp/new/../checkout/center` hides the checkout until `mkdir -p` creates `new`.
+  case "/${CENTER}/" in
+    */../*)
+      warn "--center must not contain '..' path components; pass a normalized path"
+      exit 3
+      ;;
+  esac
   if [ "$SKIP_CODE" -eq 0 ]; then
     command -v git >/dev/null 2>&1 || { warn "git is not installed (clone); use --skip-code"; missing=1; }
   fi
@@ -209,7 +217,13 @@ sync_code() {
       return 0
     fi
     log "   present: clone at $(git -C "$APP_DIR" rev-parse --short HEAD)"
-    do_it "fetch and fast-forward ${APP_DIR}" git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
+    do_it "fetch ${BRANCH} for ${APP_DIR}" git -C "$APP_DIR" fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+    if git -C "$APP_DIR" show-ref --verify --quiet "refs/heads/${BRANCH}"; then
+      do_it "check out ${BRANCH} in ${APP_DIR}" git -C "$APP_DIR" switch -- "$BRANCH"
+    else
+      do_it "create ${BRANCH} in ${APP_DIR}" git -C "$APP_DIR" switch --create "$BRANCH" "origin/${BRANCH}"
+    fi
+    do_it "fast-forward ${APP_DIR} to ${BRANCH}" git -C "$APP_DIR" merge --ff-only "origin/${BRANCH}"
   else
     do_it "clone ${REPO_URL} into ${APP_DIR}" git clone --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
   fi
@@ -218,7 +232,7 @@ sync_code() {
 install_backend() {
   step "backend dependencies"
   if [ "$SKIP_BACKEND" -eq 1 ]; then log "   skipped (--skip-backend)"; return 0; fi
-  if [ ! -d "$APP_DIR" ]; then
+  if [ ! -e "${APP_DIR}/.git" ]; then
     log "   skipped: no clone at ${APP_DIR} (run without --skip-code first)"
     return 0
   fi
@@ -238,7 +252,7 @@ install_backend() {
 install_frontend() {
   step "frontend"
   if [ "$SKIP_FRONTEND" -eq 1 ]; then log "   skipped (--skip-frontend)"; return 0; fi
-  if [ ! -d "$APP_DIR" ]; then
+  if [ ! -e "${APP_DIR}/.git" ]; then
     log "   skipped: no clone at ${APP_DIR} (run without --skip-code first)"
     return 0
   fi

@@ -5,7 +5,19 @@
   path is normalised to absolute first and the walk has a hard stop.
 - The four safety guarantees (a center inside a checkout is refused, a missing option value is a
   usage error, a dirty clone is never reset, `.env` is never overwritten) now have tests of their
-  own; the changelog previously listed only seven while the suite has seventeen.
+  own.
+- On an existing clone, `--branch` is now actually switched to before the fast-forward; it used to
+  be passed to `git pull` and a clean feature-branch clone stayed checked out while the run
+  reported success. Fetch, switch/create the branch and `merge --ff-only` the remote branch.
+- `--center` containing `..` components is refused in preflight. A missing prefix before `..` used
+  to hide a checkout from the textual ancestor walk, and `mkdir -p` then created the layout inside
+  it.
+- The backend and frontend steps check for an actual checkout (`${APP_DIR}/.git`), not just a
+  directory, so `--skip-code --apply` on a fresh center skips both instead of invoking npm/pip in
+  an empty `oelala-prd`.
+- `docs/INSTALL.md`: step 3 builds a fresh virtualenv at its final path instead of copying the
+  shared one (a copied `bin/pip` keeps absolute paths to the original environment); the restart
+  block chains the backend health check to the frontend restart with `&&`.
 
 ### Added
 
