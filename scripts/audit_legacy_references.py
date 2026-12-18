@@ -33,7 +33,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.27"
+VERSION = "1.1.28"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1603,7 +1603,12 @@ def _unresolved_specifier(value: str) -> bool:
 
 
 def _unit_path_values(line: str) -> list[tuple[str, str]]:
-    """The (directive, absolute path) pairs a unit directive line names, prefixes stripped."""
+    """The (directive, path) pairs a unit directive line names, prefixes stripped.
+
+    Absolute paths, unresolved specifiers and home-directory shorthands (`~`, `~user`) are
+    returned: the last two need context the audit does not resolve and must be reported as
+    incomplete coverage instead of being dropped.
+    """
     key, separator, raw = line.partition("=")
     if not separator:
         return []
@@ -1624,7 +1629,7 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
                 # `ExecStart=/usr/bin/env --chdir=/opt/active /usr/bin/true`: the option's value
                 # is a path even though the token itself starts with `--`, not `/`.
                 option_value = token.split("=", 1)[1]
-                if option_value.startswith("/") or _unresolved_specifier(option_value):
+                if option_value.startswith(("/", "~")) or _unresolved_specifier(option_value):
                     candidates.append(option_value)
     else:
         if key in UNIT_STREAM_DIRECTIVES and ":" in value:
@@ -1648,7 +1653,7 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
         else:
             values = [token]
         for value in values:
-            if value and (value.startswith("/") or _unresolved_specifier(value)):
+            if value and (value.startswith(("/", "~")) or _unresolved_specifier(value)):
                 if (key, value) not in paths:
                     paths.append((key, value))
     return paths
@@ -1742,6 +1747,31 @@ def _environment_content_hits(
     return scan_file(path, needle, check_links=False, unit_semantics=False)
 
 
+def _execution_content_hits(path: Path, needle: str, seen: set[str]) -> list[dict]:
+    """Content hits for one execution path (the executable or an absolute script argument).
+
+    ``scan_file(..., check_links=False, unit_semantics=False)`` contributes lines and the
+    bounded-read/type status notes; link hits are attached to the unit directive by the caller.
+    An execution file is never parsed as a unit, so two paths naming each other cannot recurse,
+    and the ``seen`` set stops repeated Exec* directives scanning the same file twice.
+    """
+    try:
+        identity = str(path.resolve())
+    except (OSError, RuntimeError):
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "execution path could not be resolved; NOT audited",
+            }
+        ]
+    if identity in seen:
+        return []
+    seen.add(identity)
+    return scan_file(path, needle, check_links=False, unit_semantics=False)
+
+
 def _unit_glob_hits(
     unit: Path,
     number: int,
@@ -1784,7 +1814,12 @@ def _unit_glob_hits(
 
 
 def _unit_path_hits(
-    unit: Path, number: int, line: str, needle: str, env_seen: set[str] | None = None
+    unit: Path,
+    number: int,
+    line: str,
+    needle: str,
+    env_seen: set[str] | None = None,
+    exec_seen: set[str] | None = None,
 ) -> list[dict]:
     """Hits for path-valued unit directives whose path links into the audited tree.
 
@@ -1795,11 +1830,12 @@ def _unit_path_hits(
     found: list[dict] = []
     remaining = [MAX_GLOB_ENTRIES]
     seen_env = env_seen if env_seen is not None else set()
+    seen_exec = exec_seen if exec_seen is not None else set()
     for key, value in _unit_path_values(line):
         if _unresolved_specifier(value):
             # `%h/old-checkout` depends on the manager/user context we do not have here. Dropping
             # the value silently would call it clean; report the directive as unaudited instead.
-            if value.startswith(("/", "%")):
+            if value.startswith(("/", "%", "~")):
                 found.append(
                     {
                         "file": str(unit),
@@ -1808,6 +1844,18 @@ def _unit_path_hits(
                         "text": f"{line.strip()[:120]} — uses a systemd specifier; NOT audited",
                     }
                 )
+            continue
+        if value.startswith("~"):
+            # `WorkingDirectory=~` resolves to the User='s home directory, which this audit does
+            # not resolve; dropping the shorthand silently would call the unit clean.
+            found.append(
+                {
+                    "file": str(unit),
+                    "line": number,
+                    "status": True,
+                    "text": f"{line.strip()[:120]} — uses a home-directory shorthand; NOT audited",
+                }
+            )
             continue
         value = value.replace("%%", "%")
         if not value.startswith("/"):
@@ -1865,6 +1913,10 @@ def _unit_path_hits(
             continue
         for hit in _link_hits(Path(value), needle):
             found.append(_directive_hit(unit, number, line, hit))
+        if key in UNIT_EXEC_DIRECTIVES:
+            # The executable or an absolute script argument may itself be a script that names the
+            # audited tree, outside the unit file and outside the scanned roots.
+            found.extend(_execution_content_hits(Path(value), needle, seen_exec))
     return found
 
 
@@ -1995,8 +2047,9 @@ def scan_file(
             hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
     if unit_semantics:
         env_seen: set[str] = set()
+        exec_seen: set[str] = set()
         for number, line in _unit_logical_lines(text):
-            hits.extend(_unit_path_hits(path, number, line, needle, env_seen))
+            hits.extend(_unit_path_hits(path, number, line, needle, env_seen, exec_seen))
     return hits
 
 

@@ -3646,6 +3646,59 @@ def test_a_systemd_specifier_directive_is_reported_unaudited(tmp_path, capsys):
     ), report
 
 
+def test_a_home_directory_unit_path_is_reported_unaudited(tmp_path, capsys):
+    """`WorkingDirectory=~` resolves through User= at runtime; it must not be dropped as clean."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service", "[Service]\nUser=flip\nWorkingDirectory=~\n"
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert any(
+        hit.get("status") and "home-directory" in hit["text"] and hit["file"] == str(unit)
+        for hit in report["notes"]
+    ), report
+
+
+@pytest.mark.parametrize("exec_form", ["executable", "argument"])
+def test_an_external_exec_script_is_content_scanned(tmp_path, capsys, exec_form):
+    """The executable or an absolute ExecStart argument is content-scanned for the audited tree."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    script = _write(
+        tmp_path / "opt" / "start.sh", f"#!/bin/sh\nexec {old}/run.sh\n"
+    )
+    directive = f"ExecStart={script}" if exec_form == "executable" else f"ExecStart=/bin/sh {script}"
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\n{directive}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(script) and hit["line"] == 2
+        for hit in report["units"]
+    ), report
+
+
 def test_an_alternate_with_dotdot_after_a_symlink_keeps_the_traversal(tmp_path):
     """`alternates` entry `/opt/alias/../objects` traverses the alias link before `..`."""
     old = tmp_path / "old-checkout"
