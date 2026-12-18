@@ -7,6 +7,7 @@ nothing. Both were real bugs during development; these tests pin them.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -521,3 +522,52 @@ def test_a_looped_weight_symlink_is_warned_not_fatal(tmp_path, monkeypatch, caps
     ]
     assert "cannot resolve symlink" in captured.err
     assert str(first) in captured.err or str(second) in captured.err
+
+
+def test_hardlinked_unreferenced_alias_is_listed_but_reclaims_nothing(tmp_path):
+    """A referenced weight with an unreferenced hard link: keep the basename, free no bytes."""
+    models = tmp_path / "models"
+    used = _write(models / "used.safetensors", "x" * 100)
+    alias = models / "alias.safetensors"
+    os.link(used, alias)
+
+    result = report.classify([models], {"used.safetensors"}, set())
+
+    assert [Path(entry["path"]).name for entry in result["unreferenced"]] == ["alias.safetensors"]
+    assert result["bytes"]["workflow"] == 100
+    assert result["bytes"]["none"] == 0
+    assert result["total_bytes"] == 100
+    assert result["unreferenced"][0]["size"] == 100
+    assert result["unreferenced"][0]["reclaimable"] == 0
+
+
+def test_two_unreferenced_hardlinks_count_their_data_once(tmp_path):
+    """Deleting both unreferenced links frees one inode's data, not twice."""
+    models = tmp_path / "models"
+    first = _write(models / "first.safetensors", "x" * 60)
+    second = models / "second.safetensors"
+    os.link(first, second)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(entry["path"]).name for entry in result["unreferenced"]] == [
+        "first.safetensors",
+        "second.safetensors",
+    ]
+    assert result["bytes"]["none"] == 60
+    assert result["total_bytes"] == 60
+    assert sum(entry["reclaimable"] for entry in result["unreferenced"]) == 60
+
+
+def test_unreferenced_weight_with_external_hardlink_reclaims_nothing(tmp_path):
+    """A surviving hard link outside the scanned roots means deleting the scanned one frees 0."""
+    models = tmp_path / "models"
+    inside = _write(models / "inside.safetensors", "x" * 80)
+    os.link(inside, tmp_path / "outside.safetensors")
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(entry["path"]).name for entry in result["unreferenced"]] == ["inside.safetensors"]
+    assert result["bytes"]["none"] == 0
+    assert result["unreferenced"][0]["reclaimable"] == 0
+    assert result["total_bytes"] == 80

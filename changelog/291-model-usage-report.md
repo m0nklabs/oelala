@@ -33,3 +33,8 @@
 - A weight symlink that is part of a loop warns and is omitted instead of aborting the report:
   `Path.resolve()` raises `RuntimeError` on Python 3.12 and earlier (and ELOOP later); the
   resolution failure is reported on stderr like other walk errors.
+- Hard-linked weight paths are tracked by filesystem identity (`st_dev`, `st_ino`, `st_nlink`):
+  every basename keeps its own reference check and remains in the listing, while physical sizes
+  are counted once per inode. An unreferenced entry carries `reclaimable`, which is zero when a
+  referenced hard link or a link outside the scanned roots survives; `bytes["none"]` sums only
+  what deleting the unreferenced set would actually free.

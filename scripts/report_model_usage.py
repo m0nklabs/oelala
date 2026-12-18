@@ -40,10 +40,12 @@ WEIGHT_SUFFIXES = {
 
 
 def _describe_weight(path: Path):
-    """``(path, size, is_symlink, target)`` for one weight file, or ``None`` if it is unusable.
+    """``(path, size, is_symlink, target, dev, ino, nlink)`` for one weight, or ``None``.
 
     is_symlink() runs first: is_file() follows the link, so a weight-suffixed symlink whose target
-    is gone would be dropped entirely instead of being reported as a broken link.
+    is gone would be dropped entirely instead of being reported as a broken link. Regular files
+    carry their filesystem identity and link count so hard-linked paths are not counted twice as
+    reclaimable data.
     """
     try:
         is_link = path.is_symlink()
@@ -65,11 +67,12 @@ def _describe_weight(path: Path):
             size = target.stat().st_size if target.exists() else 0
         except OSError:
             return None
-        return path, size, True, str(target)
+        return path, size, True, str(target), 0, 0, 0
     try:
         if not path.is_file():
             return None
-        return path, path.stat().st_size, False, None
+        st = path.stat()
+        return path, st.st_size, False, None, st.st_dev, st.st_ino, st.st_nlink
     except OSError:
         # Removed, renamed or unreadable between the walk and the stat: skip it rather than abort
         # the whole report on a live tree that is being pruned while we read it.
@@ -116,7 +119,7 @@ def _tree_size(root: Path) -> int:
 
 
 def _iter_weight_files(root: Path):
-    """Yield ``(path, size, is_symlink, target)`` for every weight file under ``root``.
+    """Yield ``(path, size, is_symlink, target, dev, ino, nlink)`` for every weight under root.
 
     Symlinked weights are reported but **counted as zero bytes**: in this repo several model
     entries point at another mount, so following them would claim disk that deleting the link
@@ -130,7 +133,7 @@ def _iter_weight_files(root: Path):
     if root.is_symlink():
         if root.is_dir():
             target = root.resolve()
-            yield root, _tree_size(target), True, str(target)
+            yield root, _tree_size(target), True, str(target), 0, 0, 0
             return
         described = _describe_weight(root)
         if described is not None:
@@ -160,7 +163,7 @@ def _iter_weight_files(root: Path):
                 # Report what is behind the link so the disk math stays honest, without counting
                 # it in the total: deleting the link frees none of it.
                 size = _tree_size(target)
-                yield candidate, size, True, str(target)
+                yield candidate, size, True, str(target), 0, 0, 0
                 dirnames.remove(name)
         for name in sorted(filenames):
             path = current / name
@@ -305,8 +308,8 @@ def _tokens_in(text: str) -> set[str]:
     return found
 
 
-def _weight_inventory(model_roots) -> list[tuple[Path, int, bool, str | None]]:
-    """One consistent snapshot of the weight files under the roots, deduplicated by identity.
+def _weight_inventory(model_roots) -> list[tuple[Path, int, bool, str | None, int, int, int]]:
+    """One consistent snapshot of the weight files under the roots, deduplicated by path.
 
     `--models-root` is repeatable and the roots may overlap (a parent and one of its children), so
     the same file would be counted twice and the total would be fiction. The snapshot is used for
@@ -317,45 +320,85 @@ def _weight_inventory(model_roots) -> list[tuple[Path, int, bool, str | None]]:
     seen: set[str] = set()
     inventory: list[tuple[Path, int, bool, str | None]] = []
     for root in model_roots:
-        for path, size, is_link, target in _iter_weight_files(Path(root)):
+        for path, size, is_link, target, dev, ino, nlink in _iter_weight_files(Path(root)):
             key = str(path.resolve()) if not is_link else str(path)
             if key in seen:
                 continue
             seen.add(key)
-            inventory.append((path, size, is_link, target))
+            inventory.append((path, size, is_link, target, dev, ino, nlink))
     return inventory
 
 
 def classify(model_roots, by_workflow: set[str], by_code: set[str], inventory=None) -> dict:
     """Split every weight into by-workflow / by-code / neither, plus a symlink bucket.
 
-    ``bytes`` counts only files that physically live under the scanned roots; symlinked
-    weights are listed with their target and count as zero, because deleting a link frees
-    nothing. ``inventory``, when supplied, is the already-captured snapshot from
-    ``_weight_inventory`` so classification cannot see a different tree than the searches did.
+    ``bytes`` counts physical data once per filesystem inode (device + inode number):
+    hard-linked paths are all listed and reference-checked by basename, but deleting one link
+    frees no data while another remains. ``bytes["none"]`` is therefore the reclaimable part
+    (an all-unreferenced inode whose every link is inside the scanned inventory), and each
+    unreferenced entry carries ``reclaimable`` accordingly. Symlinked weights are listed with
+    their target and count as zero, because deleting a link frees nothing. ``total_bytes`` is
+    the unique physical size of regular weights under the scanned roots.
+
+    ``inventory``, when supplied, is the already-captured snapshot from ``_weight_inventory``
+    so classification cannot see a different tree than the searches did.
     """
     buckets = {"workflow": [], "code": [], "none": [], "symlink": []}
     entries = inventory if inventory is not None else _weight_inventory(model_roots)
-    for path, size, is_link, target in entries:
-        entry = {"path": str(path), "size": size}
+    buckets_for: list[str | None] = []
+    placed: list[dict | None] = []
+    inode_groups: dict[tuple[int, int], list[int]] = {}
+    inode_sizes: dict[tuple[int, int], int] = {}
+    inode_links: dict[tuple[int, int], int] = {}
+    for index, entry_fields in enumerate(entries):
+        path, size, is_link, target, dev, ino, nlink = entry_fields
         if is_link:
-            buckets["symlink"].append({**entry, "target": target})
+            buckets["symlink"].append(
+                {"path": str(path), "size": size, "target": target}
+            )
+            buckets_for.append(None)
+            placed.append(None)
             continue
+        entry = {"path": str(path), "size": size, "reclaimable": 0}
         if path.name in by_workflow:
-            buckets["workflow"].append(entry)
+            bucket = "workflow"
         elif path.name in by_code:
-            buckets["code"].append(entry)
+            bucket = "code"
         else:
-            buckets["none"].append(entry)
-    sizes = {k: sum(e["size"] for e in v) for k, v in buckets.items()}
-    sizes["symlink"] = 0
+            bucket = "none"
+        buckets[bucket].append(entry)
+        buckets_for.append(bucket)
+        placed.append(entry)
+        key = (dev, ino)
+        inode_groups.setdefault(key, []).append(index)
+        inode_sizes[key] = size
+        inode_links[key] = nlink
+
+    sizes = {"workflow": 0, "code": 0, "none": 0, "symlink": 0}
+    total_bytes = 0
+    for key, indices in inode_groups.items():
+        names = {buckets_for[i] for i in indices}
+        size = inode_sizes[key]
+        total_bytes += size
+        if "workflow" in names:
+            sizes["workflow"] += size
+        elif "code" in names:
+            sizes["code"] += size
+        elif inode_links[key] <= len(indices):
+            # Every link to this inode is an unreferenced entry inside the scanned inventory:
+            # deleting all of them frees the inode's data once. More links than seen entries
+            # means a copy outside the scanned roots survives, so removing the scanned paths
+            # reclaims nothing.
+            sizes["none"] += size
+            first = placed[indices[0]]
+            first["reclaimable"] = size
     return {
         "by_workflow": buckets["workflow"],
         "by_code": buckets["code"],
         "unreferenced": buckets["none"],
         "symlinked": buckets["symlink"],
         "bytes": sizes,
-        "total_bytes": sizes["workflow"] + sizes["code"] + sizes["none"],
+        "total_bytes": total_bytes,
     }
 
 
@@ -445,7 +488,7 @@ def main(argv=None) -> int:
     # One inventory snapshot serves both the candidate names and the final classification, so a
     # weight appearing mid-run can never be classified without having been searched.
     inventory = _weight_inventory(model_roots)
-    candidates = {path.name for path, _size, _link, _target in inventory}
+    candidates = {path.name for path, _size, _link, _target, _dev, _ino, _nlink in inventory}
     by_workflow = collect_references(workflows_root, ("*.json",), candidates)
     by_code = collect_references(code_root, ("*.py",), candidates)
     for registry in registry_roots:
@@ -489,10 +532,16 @@ def main(argv=None) -> int:
         print(
             f"\nlargest unreferenced (review, do not delete blindly) — top {args.top}:"
         )
-        for entry in sorted(report["unreferenced"], key=lambda e: -e["size"])[
-            : args.top
-        ]:
-            print(f"  {_gb(entry['size']):>10}  {entry['path']}")
+        for entry in sorted(
+            report["unreferenced"], key=lambda e: (-e.get("reclaimable", e["size"]), -e["size"])
+        )[: args.top]:
+            reclaimable = entry.get("reclaimable", entry["size"])
+            note = (
+                f"  (file {_gb(entry['size'])}, reclaimable {_gb(reclaimable)})"
+                if reclaimable != entry["size"]
+                else ""
+            )
+            print(f"  {_gb(reclaimable):>10}  {entry['path']}{note}")
     return 0
 
 
