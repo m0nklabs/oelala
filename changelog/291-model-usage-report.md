@@ -42,3 +42,16 @@
   resolves to before classification: previously the alias sat in the symlink bucket while its
   target was reported unreferenced and reclaimable, and deleting the target broke the referenced
   alias.
+- Linked directory trees are traversed for alias-to-target metadata only (with cycle
+  protection and zero storage contribution); alias basenames join the reference search and a
+  workflow/code reference to a linked alias now protects its resolved target.
+- Python string constants are decoded with `ast.parse` before reference matching, like JSON
+  escapes; `"model\u0020v1.safetensors"` finds `model v1.safetensors` while raw text stays the
+  fallback.
+- Model packs loaded by directory name (`FaceAnalysis(name="buffalo_l")`) expand to their
+  constituent weight files instead of leaving them reclaimable.
+- Reclaim totals use allocated disk bytes (`st_blocks * 512`, with a labelled logical-size
+  fallback): a sparse checkpoint reports its logical `size` but zero `reclaimable`/allocated
+  bytes; `bytes`/`total_bytes` are allocated, `logical_bytes`/`total_logical_bytes` are kept.
+- Generated `model_catalog.yaml`/`MODEL_CATALOG.md` are availability records, not usage
+  evidence, and are excluded from registry reference scans.
