@@ -3797,3 +3797,26 @@ def test_a_collapsed_gitdir_pointer_keeps_the_link_traversal(tmp_path):
         for hit in hits
     ), hits
     assert audit._git_dir(worktree) == Path(f"{opt}/alias/../metadata")
+
+
+def test_a_dotdot_normalized_unit_path_is_reported(tmp_path, capsys):
+    """`WorkingDirectory=/srv/x/../old` resolves to the tree without any literal needle or link."""
+    old = tmp_path / "old"
+    old.mkdir()
+    (tmp_path / "x").mkdir()
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nWorkingDirectory={tmp_path}/x/../old\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        hit["file"] == str(unit) and "normalizes to" in hit["text"] for hit in report["units"]
+    ), report

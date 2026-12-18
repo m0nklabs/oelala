@@ -33,7 +33,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.25"
+VERSION = "1.1.26"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -1811,6 +1811,21 @@ def _unit_path_hits(
                     "file": str(unit),
                     "line": number,
                     "text": f"{line.strip()[:120]} — decodes to {value}",
+                }
+            )
+            continue
+        normalized = os.path.abspath(value)
+        if normalized != value and _matches(normalized, needle):
+            if _matches(line, needle):
+                continue  # the literal line scan already reports this line
+            # `/srv/x/../old` is `/srv/old` on the kernel: the literal needle is absent and
+            # _link_hits sees no link, so the normalised absolute spelling must be checked too.
+            # Keep `value` unchanged for the link-chain inspection below.
+            found.append(
+                {
+                    "file": str(unit),
+                    "line": number,
+                    "text": f"{line.strip()[:120]} — normalizes to {normalized}",
                 }
             )
             continue
