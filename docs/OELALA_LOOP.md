@@ -108,6 +108,8 @@ gateway, the DSH harness) is out of scope, even when it looks related.
 - request PR-Piet reviews (`/review`, `/describe`, `/improve`, `/review2`) from the
   human `gh` account (`m0nk111`) after each push;
 - open issues that describe verified defects or the next roadmap step;
+- close issues whose verdict is done, refuted or no longer reproducible, with the evidence
+  comment on the issue (closing is allowed; deleting issues is not);
 - comment the run report on the tracking issue.
 
 **Not granted (hard stops):**
@@ -117,7 +119,8 @@ gateway, the DSH harness) is out of scope, even when it looks related.
    review, never resolve a thread that still has an unanswered finding. Everything else is
    left ready for the human merge.
 2. **Never push to `main`** or any long-lived branch, never force-push, never rewrite
-   published history, never delete branches or issues.
+   published history, never delete branches or issues (closing a resolved issue is allowed;
+   deleting one is not).
 3. **Never restart or stop a systemd unit** (`oelala-backend`, `oelala-frontend`,
    `comfyui`, `minio`, and `frigate` especially). Validation only; a restart is a
    recommendation in the report.
@@ -210,7 +213,9 @@ Write the result down as a table in the run report (§8). Two rules keep it hone
 
 - **Every open issue gets a verdict every run**, in one line: `actionable now`, `needs a decision`
   (say which), `blocked by #N`, `covered by PR #N` or `done, evidence <link>` — and a *done* verdict
-  is reported on the issue itself, never closed by the loop.
+  is reported on the issue itself and the issue is closed by the loop (reason `completed`; use
+  `not planned` when the finding is refuted or no longer reproducible). Never close an issue that
+  is still actionable, needs a decision, or is covered only by an unmerged PR.
 - **The queue is ranked, not listed.** Name the top three things this shop should do next and why,
   including the ones the loop will not do itself. A ranked queue that stays identical for three
   runs is itself a finding: either the ranking is wrong or something is stuck.
@@ -450,7 +455,10 @@ gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&directio
 ```
 
 - Triage: does it still reproduce? Is it already covered by a PR or a commit on
-  `origin/main`? Stale → say so on the issue with evidence; **never close it**.
+  `origin/main`? Stale/refuted → say so on the issue with evidence and **close it**
+  (`completed` when the work landed or the issue is obsolete; `not planned` when the finding is
+  refuted or no longer reproducible). Leave it open when it still reproduces, needs a decision,
+  or is covered only by an unmerged PR.
 - Pick the highest-value *executable* issue that is not already in a PR; implement on
   `feat/<slug>-<issue>` or `fix/<slug>-<issue>` off `origin/main`, add tests that pin
   the changed contract, open the PR (`Closes #N`), then post `/review`.
