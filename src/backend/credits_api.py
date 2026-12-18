@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from auth import get_current_user, User
 from credits import (
     get_credit_manager,
+    CreditConfigurationError,
     CreditBalance,
     CreditPackageResponse,
     CreditEstimate,
@@ -92,6 +93,8 @@ async def get_balance(user: User = Depends(get_current_user)):
         balance = await manager.get_balance(user.id)
         debug_log(f"Balance for {user.id}: {balance.balance}")
         return balance
+    except CreditConfigurationError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         logger.error(f"Error getting balance: {e}")
         raise HTTPException(status_code=500, detail="Failed to get credit balance")
@@ -159,7 +162,10 @@ async def estimate_cost(
     )
 
     # Get current balance
-    balance = await manager.get_balance(user.id)
+    try:
+        balance = await manager.get_balance(user.id)
+    except CreditConfigurationError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
     # Build breakdown for transparency
     breakdown = {
@@ -224,7 +230,10 @@ async def initiate_purchase(
 
     # Find the package
     manager = get_credit_manager()
-    packages = await manager.get_packages()
+    try:
+        packages = await manager.get_packages()
+    except CreditConfigurationError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     package = next((p for p in packages if p.id == request.package_id), None)
 
     if not package:
@@ -360,6 +369,8 @@ async def stripe_webhook(request: Request):
             logger.info(
                 f"✅ Added {credits} credits to user {user_id} (payment: {payment_intent})"
             )
+        except CreditConfigurationError as e:
+            raise HTTPException(status_code=503, detail=str(e))
         except Exception as e:
             logger.error(f"Failed to add credits: {e}")
             # Stripe will retry if we return error
@@ -381,7 +392,10 @@ async def check_credits(user: User, required: int) -> bool:
     Returns True if sufficient.
     """
     manager = get_credit_manager()
-    balance = await manager.get_balance(user.id)
+    try:
+        balance = await manager.get_balance(user.id)
+    except CreditConfigurationError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
     if balance.balance < required:
         packages = await manager.get_packages()

@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Optional, Dict, Any, List
 from dataclasses import dataclass
 from enum import Enum
+from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel
 
@@ -19,6 +20,46 @@ DEBUG = os.getenv("OELALA_DEBUG", "0") == "1"
 
 # Credits system toggle - set to "0" to disable credits checking
 CREDITS_ENABLED = os.getenv("CREDITS_ENABLED", "1") == "1"
+
+
+class CreditConfigurationError(RuntimeError):
+    """Credits are enabled but a required setting is missing or invalid.
+
+    Raised before an HTTP client is built; the HTTP layer maps it to 503 with the
+    message as detail, so an unset env var never surfaces as a generic 500.
+    """
+
+
+def validate_supabase_url(value: str) -> str:
+    """Validate a Supabase base URL once and return it without trailing slashes.
+
+    The empty value used to travel into httpx, whose "Request URL is missing an
+    'http://' or 'https://' protocol." error became `500 Internal generation error`.
+    A relative or scheme-less value is refused here for the same reason
+    project_paths._override refuses relative paths.
+    """
+    url = (value or "").strip()
+    if not url:
+        raise CreditConfigurationError("configuration missing: SUPABASE_URL")
+    try:
+        parsed = urlparse(url)
+        # Accessing .port validates a non-numeric port; urlparse raises ValueError itself for a
+        # malformed host such as `https://[broken`. Both must be configuration errors, not 500s.
+        _ = parsed.port
+        valid = (
+            parsed.scheme in ("http", "https")
+            and bool(parsed.netloc)
+            and bool(parsed.hostname)
+        )
+    except ValueError as exc:
+        raise CreditConfigurationError(
+            "configuration invalid: SUPABASE_URL (must be an http(s) URL)"
+        ) from exc
+    if not valid:
+        raise CreditConfigurationError(
+            "configuration invalid: SUPABASE_URL (must be an http(s) URL)"
+        )
+    return url.rstrip("/")
 
 
 def debug_log(msg: str):
@@ -351,6 +392,26 @@ class CreditManager:
         self.supabase_url = supabase_url or SUPABASE_URL
         self.service_key = service_key or SUPABASE_SERVICE_KEY
         self._client: Optional[httpx.AsyncClient] = None
+        self._configuration_checked = False
+        self._configuration_error: Optional[str] = None
+
+    def _configuration_problem(self) -> Optional[str]:
+        """Return why the manager cannot call Supabase, validating once per instance.
+
+        Validation is skipped entirely while ``CREDITS_ENABLED`` is false: a deployment
+        that runs without credits must not need Supabase configuration. The result is
+        cached so each manager validates its base URL only once.
+        """
+        if not CREDITS_ENABLED:
+            return None
+        if self._configuration_checked:
+            return self._configuration_error
+        try:
+            self.supabase_url = validate_supabase_url(self.supabase_url)
+        except CreditConfigurationError as exc:
+            self._configuration_error = str(exc)
+        self._configuration_checked = True
+        return self._configuration_error
 
     @property
     def headers(self) -> Dict[str, str]:
@@ -364,6 +425,9 @@ class CreditManager:
 
     async def get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
+        problem = self._configuration_problem()
+        if problem:
+            raise CreditConfigurationError(problem)
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
                 base_url=f"{self.supabase_url}/rest/v1",
@@ -822,8 +886,13 @@ async def require_credits(amount: int):
     """
 
     async def check(user):
+        from fastapi import HTTPException
+
         manager = get_credit_manager()
-        await manager.check_and_reserve(user.id, amount)
+        try:
+            await manager.check_and_reserve(user.id, amount)
+        except CreditConfigurationError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
         return amount
 
     return check
