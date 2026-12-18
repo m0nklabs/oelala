@@ -85,6 +85,9 @@ jobs:
             if ! "$python" -c 'import torch' >/dev/null 2>&1; then
               missing+=("torch importable by $python (set OELALA_GPU_VENV to the GPU venv)")
             fi
+            if ! "$python" -c 'import requests, yaml' >/dev/null 2>&1; then
+              missing+=("requests and PyYAML importable by $python (tests/gpu imports both)")
+            fi
             if ! "$python" -m pytest --version >/dev/null 2>&1; then
               missing+=("pytest available to $python")
             fi

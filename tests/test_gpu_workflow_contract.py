@@ -55,3 +55,19 @@ def test_gpu_test_steps_require_ready_prerequisites():
     for step in _gpu_job()["steps"]:
         if step.get("name") in gated:
             assert "steps.prereqs.outputs.ready == 'true'" in step.get("if", ""), step.get("name")
+
+
+def test_gpu_preflight_checks_imports_used_by_the_gpu_tests():
+    steps = {step.get("id") or step.get("name"): step for step in _gpu_job()["steps"]}
+    script = steps["prereqs"]["run"]
+
+    assert "import requests, yaml" in script
+
+
+def test_gpu_tests_read_configured_endpoint_overrides():
+    gpu_test = (Path(__file__).resolve().parents[1] / "tests" / "gpu" / "test_integration.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'os.environ.get("BACKEND_URL", "http://localhost:7998")' in gpu_test
+    assert 'os.environ.get("COMFYUI_URL", "http://localhost:8188")' in gpu_test
