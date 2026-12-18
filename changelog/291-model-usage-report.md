@@ -18,3 +18,7 @@
   references inside it.
 - A `--models-root` that is itself a directory symlink is reported through the symlink bucket
   (zero bytes counted) instead of walking its target and claiming that space as reclaimable.
+- Unreadable directories during the workflow/registry walk, the weight inventory or the
+  symlink-target size walk are now reported on stderr via `os.walk(onerror=…)` instead of
+  silently skipped: `os.walk()` would otherwise prune an unreadable subdirectory, making its
+  weights look unreferenced and understating its size report.

@@ -59,11 +59,27 @@ def _describe_weight(path: Path):
         return None
 
 
+def _warn_walk_error(error: OSError) -> None:
+    """An unreadable directory is an unaudited hole: warn, never skip it in silence.
+
+    A missing reference makes a weight look unreferenced and an unsummed directory understates
+    sizes — both point towards deleting the wrong thing.
+    """
+    print(
+        f"warning: cannot traverse {getattr(error, 'filename', '?')} "
+        f"({error.__class__.__name__}); files there are NOT counted, so more weights may look "
+        "unreferenced and size reports may be understated",
+        file=sys.stderr,
+    )
+
+
 def _tree_size(root: Path) -> int:
     """Total size of the files under ``root``, summing through symlinked directories once."""
     total = 0
     seen: set[str] = set()
-    for dirpath, _dirnames, filenames in os.walk(root, followlinks=True):
+    for dirpath, _dirnames, filenames in os.walk(
+        root, followlinks=True, onerror=_warn_walk_error
+    ):
         real = str(Path(dirpath).resolve())
         if real in seen:
             # A symlink cycle comes back to a directory already summed: stop descending here
@@ -109,7 +125,9 @@ def _iter_weight_files(root: Path):
     # tree assembled from links to other mounts (which is exactly how this deployment stores the
     # 36.9 GB) came out as zero files and read as "nothing here". Such a directory is yielded as a
     # symlink entry with size 0, so the report says what it did not traverse.
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(
+        root, followlinks=False, onerror=_warn_walk_error
+    ):
         current = Path(dirpath)
         for name in list(dirnames):
             candidate = current / name
@@ -199,7 +217,9 @@ def iter_texts(root: Path, patterns) -> list[Path]:
         return []
     found: set[Path] = set()
     seen: set[str] = set()
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+    for dirpath, dirnames, filenames in os.walk(
+        root, followlinks=True, onerror=_warn_walk_error
+    ):
         directory = Path(dirpath)
         try:
             resolved = str(directory.resolve())

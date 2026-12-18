@@ -352,3 +352,61 @@ def test_a_symlinked_models_root_does_not_count_target_bytes(tmp_path):
     assert result["total_bytes"] == 0, result
     assert len(result["symlinked"]) == 1, result
     assert result["symlinked"][0]["path"] == str(root)
+
+
+def test_an_unreadable_reference_directory_warns_instead_of_vanishing(
+    tmp_path, monkeypatch, capsys
+):
+    """os.walk() skips an unreadable subdirectory silently without an onerror handler."""
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "reachable.safetensors"}')
+    blocked = workflows / "blocked"
+    blocked.mkdir()
+    error = PermissionError(13, "Permission denied", str(blocked))
+    import os as _os
+
+    real_walk = _os.walk
+
+    def failing_walk(top, *args, **kwargs):
+        onerror = kwargs.pop("onerror", None)
+        for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+            yield dirpath, dirnames, filenames
+        if onerror is not None:
+            onerror(error)
+
+    monkeypatch.setattr(report.os, "walk", failing_walk)
+
+    report.collect_references(workflows, ("*.json",), {"unreachable.safetensors"})
+    captured = capsys.readouterr()
+
+    assert "cannot traverse" in captured.err
+    assert str(blocked) in captured.err
+
+
+def test_walk_errors_in_model_trees_are_reported(tmp_path, monkeypatch, capsys):
+    """_iter_weight_files and _tree_size must not silently skip unreadable directories."""
+    models = tmp_path / "models"
+    _write(models / "kept.safetensors", "x" * 8)
+    target = tmp_path / "real-models"
+    _write(target / "linked.safetensors", "x" * 16)
+    (models / "linked").symlink_to(target, target_is_directory=True)
+    error = PermissionError(13, "Permission denied", str(models))
+    import os as _os
+
+    real_walk = _os.walk
+
+    def failing_walk(top, *args, **kwargs):
+        onerror = kwargs.pop("onerror", None)
+        for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+            yield dirpath, dirnames, filenames
+        if onerror is not None:
+            onerror(error)
+
+    monkeypatch.setattr(report.os, "walk", failing_walk)
+
+    result = report.classify([models], set(), set())
+    captured = capsys.readouterr()
+    warnings = [line for line in captured.err.splitlines() if "cannot traverse" in line]
+
+    assert result["total_bytes"] == 8, result
+    assert len(warnings) >= 2, captured.err
