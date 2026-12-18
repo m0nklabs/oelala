@@ -612,3 +612,13 @@ def test_dry_run_on_an_existing_clone_does_not_rewrite_the_index(tmp_path):
 
     assert second.returncode == 0, second.stderr
     assert index.read_bytes() == before, "a dry run refreshed and rewrote .git/index"
+
+
+def test_the_runbook_requires_a_daemon_reload_before_restarting():
+    """Editing a unit without `systemctl daemon-reload` leaves systemd using the cached definition."""
+    markdown = (SCRIPT.parent.parent / "docs" / "INSTALL.md").read_text()
+    units_section = markdown.split("## The systemd units", 1)[1].split("## Deploy runbook", 1)[0]
+    deploy_block = _extract_bash_block(markdown, "## Deploy runbook")
+
+    assert "daemon-reload" in units_section
+    assert deploy_block.index("daemon-reload") < deploy_block.index("systemctl restart")

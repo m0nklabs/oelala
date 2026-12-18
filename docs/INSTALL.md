@@ -118,6 +118,13 @@ ExecStart          <CENTER>/oelala-gpuvenv/bin/<entry>  (the venv the service ru
 `comfyui` takes `WorkingDirectory <CENTER>/oelala-comfy` and the same venv. `minio` keeps its own
 service account and takes `MINIO_VOLUMES` from its environment file.
 
+After editing any unit file, reload the unit definitions before restarting — otherwise systemd
+keeps its cached copy and the service can keep starting from the old checkout or virtualenv:
+
+```bash
+systemctl daemon-reload          # system units; use `systemctl --user daemon-reload` for user units
+```
+
 ## Deploy runbook
 
 ```bash
@@ -137,7 +144,8 @@ npm --prefix <CENTER>/oelala-prd/src/frontend ci
 # 3. frontend build (the unit's ExecStartPre rebuilds too, but do it explicitly to see errors)
 npm --prefix <CENTER>/oelala-prd/src/frontend run build
 
-# 4. restart, backend first, and verify before touching the frontend
+# 4. reload units if they changed, then restart backend first, and verify before the frontend
+systemctl daemon-reload
 systemctl restart oelala-backend \
   && curl -fsS localhost:7998/health \
   && systemctl restart oelala-frontend \

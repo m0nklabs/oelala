@@ -25,6 +25,9 @@
   restart command.
 - The dirty-clone inspection runs `git status --porcelain` with `GIT_OPTIONAL_LOCKS=0`, so a dry
   run on an existing clone no longer refreshes and rewrites `.git/index` when only an mtime changed.
+- `docs/INSTALL.md` now requires `systemctl daemon-reload` (`--user` for user units) after editing
+  a unit and before restarting, and the deploy runbook reloads before its restart sequence; a
+  restart without the reload would keep running the cached unit definition.
 
 ### Added
 
