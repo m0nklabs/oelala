@@ -310,3 +310,45 @@ def test_a_symlink_cycle_does_not_hang_the_size_walk(tmp_path):
     (base / "a" / "loop-back").symlink_to(base)
 
     assert report._tree_size(base) == 50
+
+
+def test_an_escaped_unicode_filename_is_recovered(tmp_path):
+    """json.dumps(ensure_ascii=True) stores 模型.safetensors as \\uXXXX; raw search misses it."""
+    workflows = tmp_path / "workflows"
+    workflow = _write(
+        workflows / "wf.json",
+        json.dumps({"nodes": [{"widgets_values": ["模型.safetensors"]}]}),
+    )
+    assert "\\u6a21" in workflow.read_text(), "fixture must exercise JSON escaping"
+
+    referenced = report.collect_references(workflows, ("*.json",), {"模型.safetensors"})
+
+    assert "模型.safetensors" in referenced
+
+
+def test_a_symlinked_workflow_directory_is_traversed(tmp_path):
+    """rglob() does not enter a linked directory; a reference inside it must still count."""
+    real = tmp_path / "real-workflows"
+    _write(real / "wf.json", '{"nodes": [{"widgets_values": ["linked.safetensors"]}]}')
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "linked").symlink_to(real, target_is_directory=True)
+    (workflows / "loop").symlink_to(workflows, target_is_directory=True)
+
+    referenced = report.collect_references(workflows, ("*.json",), {"linked.safetensors"})
+
+    assert "linked.safetensors" in referenced
+
+
+def test_a_symlinked_models_root_does_not_count_target_bytes(tmp_path):
+    """A directory symlink as --models-root must not claim its target as reclaimable."""
+    real = tmp_path / "real-models"
+    _write(real / "big.safetensors", "x" * 4096)
+    root = tmp_path / "models"
+    root.symlink_to(real, target_is_directory=True)
+
+    result = report.classify([root], set(), set())
+
+    assert result["total_bytes"] == 0, result
+    assert len(result["symlinked"]) == 1, result
+    assert result["symlinked"][0]["path"] == str(root)

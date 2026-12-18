@@ -7,3 +7,14 @@
 - Symlinked weights are listed with their target and counted as **zero bytes**: several entries in
   this repo point at another mount, so following them would claim tens of gigabytes that deleting
   the link would never free.
+
+### Fixed
+
+- JSON-escaped filenames are decoded before the substring search: a workflow saved with
+  `json.dumps()` stores `模型.safetensors` as `\u6a21\u578b.safetensors`, which the raw text search
+  missed and put the weight on the unreferenced list.
+- Symlinked workflow/registry directories are traversed with cycle protection (`os.walk` +
+  resolved-path `seen` set) instead of `Path.rglob()`, which skipped a linked directory and lost
+  references inside it.
+- A `--models-root` that is itself a directory symlink is reported through the symlink bucket
+  (zero bytes counted) instead of walking its target and claiming that space as reclaimable.

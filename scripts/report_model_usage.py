@@ -89,6 +89,13 @@ def _iter_weight_files(root: Path):
     entries point at another mount, so following them would claim disk that deleting the link
     would never free. Getting that wrong turns a reclaim estimate into fiction.
     """
+    # A linked directory root is a symlink entry, not a tree of regular files: os.walk follows
+    # the top link and would count its target as reclaimable, although deleting the link frees
+    # nothing. Report it through the symlink bucket before walking.
+    if root.is_symlink() and root.is_dir():
+        target = root.resolve()
+        yield root, _tree_size(target), True, str(target)
+        return
     # A single weight file is a legitimate root: `--models-root some/model.safetensors` otherwise
     # produced "0 bytes total", which reads as "nothing to prune" rather than "I scanned nothing".
     if root.is_file():
@@ -122,14 +129,36 @@ def _iter_weight_files(root: Path):
                 yield described
 
 
-def _read_text(path: Path) -> str:
-    """The file's text, or "" when it cannot be read — and say so on stderr.
+def _decoded_json_strings(text: str) -> list[str]:
+    """Every string key and value in a JSON document, decoded (``\\u6a21\\u578b`` -> ``模型``)."""
+    try:
+        loaded = json.loads(text)
+    except (ValueError, RecursionError):
+        return []
+    strings: list[str] = []
+    stack = [loaded]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            strings.append(value)
+        elif isinstance(value, dict):
+            stack.extend(value.keys())
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return strings
 
-    Returning "" silently would under-count references and push weights towards the prune list,
-    which is the dangerous direction.
+
+def _read_text(path: Path) -> str:
+    """The file's text plus decoded JSON strings, or "" when unreadable — with a warning.
+
+    A JSON-escaped filename (``\\u6a21\\u578b.safetensors``) is the same reference as the literal
+    one; searching only the raw bytes put the weight on the unreferenced list. Returning ""
+    silently would under-count references and push weights towards the prune list, which is the
+    dangerous direction.
     """
     try:
-        return path.read_text(errors="ignore")
+        text = path.read_text(errors="ignore")
     except OSError as exc:
         print(
             f"warning: cannot read {path} ({exc.__class__.__name__}); references in it are NOT "
@@ -137,6 +166,12 @@ def _read_text(path: Path) -> str:
             file=sys.stderr,
         )
         return ""
+    if path.suffix.lower() != ".json":
+        return text
+    strings = _decoded_json_strings(text)
+    if not strings:
+        return text
+    return "\n".join([text, *strings])
 
 
 def _warn_missing(root: Path, label: str) -> None:
@@ -162,10 +197,26 @@ def iter_texts(root: Path, patterns) -> list[Path]:
         return [root]
     if not root.is_dir():
         return []
-    found: list[Path] = []
-    for pattern in patterns:
-        found.extend(sorted(root.rglob(pattern)))
-    return found
+    found: set[Path] = set()
+    seen: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+        directory = Path(dirpath)
+        try:
+            resolved = str(directory.resolve())
+        except (OSError, RuntimeError):
+            dirnames[:] = []
+            continue
+        if resolved in seen:
+            # A symlinked directory cycle comes back to a directory already visited: stop
+            # descending here instead of relying on the next-level check.
+            dirnames[:] = []
+            continue
+        seen.add(resolved)
+        for name in filenames:
+            path = directory / name
+            if any(path.match(pattern) for pattern in patterns):
+                found.add(path)
+    return sorted(found)
 
 
 def collect_references(root: Path, patterns=("*.json",), candidates=None) -> set[str]:
