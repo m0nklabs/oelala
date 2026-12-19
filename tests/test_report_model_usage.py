@@ -708,6 +708,53 @@ def test_a_model_pack_directory_name_expands_to_its_weight_files(tmp_path):
     assert payload["total_bytes"] == _allocated(first) + _allocated(second)
 
 
+def test_a_symlinked_model_pack_directory_protects_its_target_weights(tmp_path):
+    """A pack loaded through a directory alias must protect the target pack's weights.
+
+    ``models/usedpack`` links to ``models/orphanpack`` while the Python loader names
+    ``usedpack``. The symlink entry is inventoried under the alias name and the regular ONNX
+    files under the target dir name; matching only lexical parent names leaves those files
+    unreferenced (and reclaimable) even though the alias loads them.
+    """
+    models = tmp_path / "models"
+    target_pack = models / "orphanpack"
+    first = _write(target_pack / "w600k_r50.onnx", "x" * 30)
+    second = _write(target_pack / "det_10g.onnx", "x" * 20)
+    (models / "usedpack").symlink_to(target_pack, target_is_directory=True)
+    code = tmp_path / "code"
+    _write(code / "face.py", 'FaceAnalysis(name="usedpack", root="/models")\n')
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(code),
+            "--registry", str(empty),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert [Path(e["path"]).name for e in payload["symlinked"]] == ["usedpack"]
+    assert sorted(Path(e["path"]).name for e in payload["by_code"]) == [
+        "det_10g.onnx",
+        "w600k_r50.onnx",
+    ]
+    assert payload["unreferenced"] == []
+    assert payload["bytes"]["none"] == 0
+    assert payload["total_bytes"] == _allocated(first) + _allocated(second)
+
+
 def test_sparse_weight_reclaims_allocated_bytes_not_logical_size(tmp_path):
     """A sparse checkpoint has a large logical size but frees only its allocated blocks."""
     models = tmp_path / "models"

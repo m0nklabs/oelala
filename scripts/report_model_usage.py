@@ -343,13 +343,23 @@ def _python_model_pack_names(code_root: Path) -> set[str]:
 
 
 def _model_pack_weight_names(inventory, pack_names: set[str]) -> set[str]:
-    """Basenames of weights inside a directory named by a model-pack reference."""
+    """Basenames of weights inside a directory named by a model-pack reference.
+
+    A pack directory can be a symlink (``models/usedpack`` -> ``models/orphanpack``). Its target
+    weights are inventoried under the target directory's lexical name, so a referenced alias must
+    expand to that name before matching; otherwise the constituent weights look unreferenced and
+    reclaimable while deleting them breaks the referenced pack.
+    """
     if not pack_names:
         return set()
+    expanded = set(pack_names)
+    for path, _size, _allocated, is_link, target, _dev, _ino, _nlink in inventory:
+        if is_link and target and path.name in pack_names:
+            expanded.add(Path(target).name)
     return {
         path.name
         for path, *_rest in inventory
-        if any(part in pack_names for part in path.parent.parts)
+        if any(part in expanded for part in path.parent.parts)
     }
 
 
