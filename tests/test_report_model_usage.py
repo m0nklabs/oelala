@@ -1,0 +1,813 @@
+"""The model-usage report has to be right about two things or it is dangerous.
+
+It decides which weights are candidates for deletion, so (a) it must count code references, not
+only workflows — a 12 GB model referenced solely by an adapter looked unreferenced until it did —
+and (b) it must not count symlinked weights as reclaimable bytes, because deleting a link frees
+nothing. Both were real bugs during development; these tests pin them.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
+SCRIPT = SCRIPTS_DIR / "report_model_usage.py"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import report_model_usage as report  # noqa: E402
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _allocated(path: Path) -> int:
+    """Allocated disk bytes, matching the report's st_blocks basis (logical fallback elsewhere)."""
+    st = os.stat(path)
+    return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
+
+
+def test_a_known_filename_is_found_in_any_file_type(tmp_path):
+    """The real path: known filenames are substring-tested against the file text."""
+    candidates = {"wan_q6.gguf", "krea2_turbo_int8_convrot.safetensors"}
+    _write(tmp_path / "wf.json", '{"1": {"inputs": {"ckpt_name": "wan_q6.gguf"}}}')
+    _write(tmp_path / "adapter.py", 'MODEL = "krea2_turbo_int8_convrot.safetensors"')
+
+    assert (
+        report.collect_references(tmp_path, ("*.json", "*.py"), candidates)
+        == candidates
+    )
+
+
+def test_filenames_with_spaces_are_recovered(tmp_path):
+    """A whitespace split turned "wan 2.2.safetensors" into "2.2.safetensors".
+
+    The real file then matched nothing and landed in "referenced nowhere" — the
+    dangerous direction, because that bucket is the prune list.
+    """
+    _write(tmp_path / "wf.json", '{"ckpt_name": "wan 2.2.safetensors"}')
+
+    models = tmp_path / "models"
+    _write(models / "wan 2.2.safetensors", "x" * 5)
+    candidates = {"wan 2.2.safetensors"}
+    result = report.classify(
+        [models], report.collect_references(tmp_path, ("*.json",), candidates), set()
+    )
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == [
+        "wan 2.2.safetensors"
+    ]
+    assert result["unreferenced"] == []
+
+
+def test_an_apostrophe_before_the_filename_does_not_hide_it(tmp_path):
+    """A minified workflow can hold a prompt like "a person's hat" on the same line.
+
+    Quote-pairing tokenisation shifted on that apostrophe and pushed a live space-named weight
+    onto the prune list; a substring match has no pairing to shift.
+    """
+    _write(
+        tmp_path / "wf.json",
+        '{"prompt": "a person\'s hat", "ckpt_name": "wan 2.2.safetensors"}',
+    )
+    found = report.collect_references(tmp_path, ("*.json",), {"wan 2.2.safetensors"})
+    assert found == {"wan 2.2.safetensors"}
+
+
+def test_workflow_paths_still_match_a_known_filename(tmp_path):
+    """Workflows store paths, not bare names; a substring test still finds the file."""
+    _write(tmp_path / "wf.json", '"models/diffusion_models/krea2_turbo.safetensors"')
+    found = report.collect_references(
+        tmp_path, ("*.json",), {"krea2_turbo.safetensors"}
+    )
+    assert found == {"krea2_turbo.safetensors"}
+
+
+def test_collect_references_walks_nested_roots(tmp_path):
+    _write(tmp_path / "a" / "b" / "deep.json", '"x.safetensors"')
+    assert report.collect_references(tmp_path, ("*.json",)) == {"x.safetensors"}
+
+
+def test_missing_root_is_not_an_error(tmp_path):
+    assert report.collect_references(tmp_path / "nope", ("*.json",)) == set()
+
+
+def test_classify_separates_workflow_code_and_unreferenced(tmp_path):
+    models = tmp_path / "models"
+    for name in ("by_workflow.safetensors", "by_code.gguf", "orphan.ckpt"):
+        _write(models / name, "x" * 10)
+
+    result = report.classify([models], {"by_workflow.safetensors"}, {"by_code.gguf"})
+
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == [
+        "by_workflow.safetensors"
+    ]
+    assert [Path(e["path"]).name for e in result["by_code"]] == ["by_code.gguf"]
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == ["orphan.ckpt"]
+    assert result["bytes"]["none"] == _allocated(models / "orphan.ckpt")
+    assert result["logical_bytes"]["none"] == 10
+
+
+def test_symlinked_weights_are_reported_but_count_zero_bytes(tmp_path):
+    """The bug this pins: following symlinks claimed 36 GB that lived on another mount."""
+    real = _write(tmp_path / "elsewhere" / "big.safetensors", "x" * 100)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "big.safetensors").symlink_to(real)
+    _write(models / "local.safetensors", "x" * 7)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["big.safetensors"]
+    assert result["symlinked"][0]["target"] == str(real)
+    assert result["total_bytes"] == _allocated(models / "local.safetensors"), (
+        "only the real file may count toward reclaim"
+    )
+
+
+def test_a_single_weight_file_can_be_a_root(tmp_path):
+    """Otherwise `--models-root some/model.safetensors` reports "0 bytes", i.e. nothing to prune."""
+    one = tmp_path / "one.safetensors"
+    _write(one, "x" * 12)
+
+    result = report.classify([one], set(), set())
+
+    assert result["unreferenced"], result
+    assert Path(result["unreferenced"][0]["path"]).name == "one.safetensors"
+    assert result["unreferenced"][0]["size"] == 12
+
+
+def test_cli_json_output_is_machine_readable(tmp_path):
+    models = tmp_path / "models"
+    _write(models / "orphan.ckpt", "x" * 4)
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '"nothing.safetensors"')
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "report_model_usage.py"),
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(tmp_path),  # no code references
+            "--registry",
+            str(tmp_path / "none"),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["bytes"]["none"] == _allocated(models / "orphan.ckpt")
+    assert [Path(e["path"]).name for e in payload["unreferenced"]] == ["orphan.ckpt"]
+
+
+def test_missing_explicit_root_warns_on_stderr(tmp_path):
+    """A typo in --code-root would under-count references; say so instead of shrugging."""
+    models = tmp_path / "models"
+    _write(models / "maybe.ckpt", "x" * 3)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "report_model_usage.py"),
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(tmp_path / "typo-does-not-exist"),
+            "--registry",
+            str(tmp_path / "none"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0
+    assert "does not exist" in completed.stderr
+    assert "more weights will look unreferenced" in completed.stderr
+
+
+@pytest.mark.parametrize("flag", ["--help"])
+def test_help_runs(flag):
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "report_model_usage.py"), flag],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode == 0
+    assert "--models-root" in completed.stdout
+
+
+def test_a_single_file_can_be_a_root(tmp_path):
+    """`--registry` accepts a file, so `--workflows-root` must too, or the set silently empties."""
+    wf = _write(tmp_path / "one-workflow.json", '{"ckpt_name": "wan 2.2.safetensors"}')
+    found = report.collect_references(wf, ("*.json",), {"wan 2.2.safetensors"})
+    assert found == {"wan 2.2.safetensors"}
+
+
+def test_a_vanishing_weight_file_does_not_abort_the_walk(tmp_path, monkeypatch):
+    """The race is between the walk and the stat; simulate it where it happens.
+
+    is_symlink() runs first and needs no stat, so patching stat for that one path makes the
+    guarded stat() fail — which is precisely the case the except clause exists for.
+    """
+    models = tmp_path / "models"
+    _write(models / "vanishing.safetensors", "x" * 4)
+    _write(models / "stays.safetensors", "x" * 6)
+
+    import os as _os
+
+    real_stat = Path.stat
+
+    def flaky_stat(self, *args, **kwargs):
+        if self.name == "vanishing.safetensors":
+            raise FileNotFoundError(
+                _os.errno.ENOENT if hasattr(_os, "errno") else 2, "gone", str(self)
+            )
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", flaky_stat)
+
+    result = report.classify([models], set(), set())
+
+    monkeypatch.undo()
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "stays.safetensors"
+    ]
+
+
+def test_a_dangling_weight_symlink_is_reported_as_a_symlink(tmp_path):
+    """is_file() follows the link, so a broken one would vanish from the report entirely."""
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "broken.safetensors").symlink_to(tmp_path / "does-not-exist.safetensors")
+    _write(models / "real.safetensors", "x" * 7)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["broken.safetensors"]
+    assert result["symlinked"][0]["size"] == 0
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "real.safetensors"
+    ]
+
+
+def test_overlapping_roots_are_not_counted_twice(tmp_path):
+    """`--models-root` is repeatable; a parent plus one of its children must not double the total."""
+    models = tmp_path / "models"
+    _write(models / "a.safetensors", "x" * 10)
+    _write(models / "sub" / "b.safetensors", "x" * 20)
+
+    once = report.classify([models], set(), set())
+    twice = report.classify([models, models / "sub"], set(), set())
+
+    expected = _allocated(models / "a.safetensors") + _allocated(models / "sub" / "b.safetensors")
+    assert once["total_bytes"] == twice["total_bytes"] == expected
+    assert len(twice["unreferenced"]) == 2
+
+
+def test_a_symlinked_model_directory_is_reported_not_silently_skipped(tmp_path):
+    """Production stores 36.9 GB behind symlinked directories; rglob never entered them."""
+    models = tmp_path / "models"
+    outside = tmp_path / "elsewhere"
+    models.mkdir()
+    outside.mkdir()
+    _write(outside / "big.safetensors", "x" * 100)
+    (models / "linked-models").symlink_to(outside)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked-models"]
+    # The size is what is *behind* the link, reported for honesty but never counted in the total:
+    # deleting the link frees none of it.
+    assert result["symlinked"][0]["size"] == 100
+    assert result["total_bytes"] == 0
+
+
+def test_the_no_flag_invocation_resolves_the_defaults():
+    """The documented primary usage must not crash: it resolves the checkout-relative seam."""
+    completed = subprocess.run(
+        [sys.executable, str(SCRIPT), "--top", "1"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert completed.returncode == 0, completed.stderr[-400:]
+    assert "model roots" in completed.stdout
+    assert "total weight size" in completed.stdout
+
+
+def test_a_symlink_cycle_does_not_hang_the_size_walk(tmp_path):
+    """`followlinks=True` plus a cycle: the walk must terminate and count each file once."""
+    base = tmp_path / "tree"
+    (base / "a").mkdir(parents=True)
+    (base / "a" / "x.safetensors").write_text("y" * 50)
+    (base / "a" / "loop-back").symlink_to(base)
+
+    assert report._tree_size(base) == 50
+
+
+def test_an_escaped_unicode_filename_is_recovered(tmp_path):
+    """json.dumps(ensure_ascii=True) stores 模型.safetensors as \\uXXXX; raw search misses it."""
+    workflows = tmp_path / "workflows"
+    workflow = _write(
+        workflows / "wf.json",
+        json.dumps({"nodes": [{"widgets_values": ["模型.safetensors"]}]}),
+    )
+    assert "\\u6a21" in workflow.read_text(), "fixture must exercise JSON escaping"
+
+    referenced = report.collect_references(workflows, ("*.json",), {"模型.safetensors"})
+
+    assert "模型.safetensors" in referenced
+
+
+def test_a_symlinked_workflow_directory_is_traversed(tmp_path):
+    """rglob() does not enter a linked directory; a reference inside it must still count."""
+    real = tmp_path / "real-workflows"
+    _write(real / "wf.json", '{"nodes": [{"widgets_values": ["linked.safetensors"]}]}')
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "linked").symlink_to(real, target_is_directory=True)
+    (workflows / "loop").symlink_to(workflows, target_is_directory=True)
+
+    referenced = report.collect_references(workflows, ("*.json",), {"linked.safetensors"})
+
+    assert "linked.safetensors" in referenced
+
+
+def test_a_symlinked_models_root_does_not_count_target_bytes(tmp_path):
+    """A directory symlink as --models-root must not claim its target as reclaimable."""
+    real = tmp_path / "real-models"
+    _write(real / "big.safetensors", "x" * 4096)
+    root = tmp_path / "models"
+    root.symlink_to(real, target_is_directory=True)
+
+    result = report.classify([root], set(), set())
+
+    assert result["total_bytes"] == 0, result
+    assert len(result["symlinked"]) == 1, result
+    assert result["symlinked"][0]["path"] == str(root)
+
+
+def test_an_unreadable_reference_directory_warns_instead_of_vanishing(
+    tmp_path, monkeypatch, capsys
+):
+    """os.walk() skips an unreadable subdirectory silently without an onerror handler."""
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "reachable.safetensors"}')
+    blocked = workflows / "blocked"
+    blocked.mkdir()
+    error = PermissionError(13, "Permission denied", str(blocked))
+    import os as _os
+
+    real_walk = _os.walk
+
+    def failing_walk(top, *args, **kwargs):
+        onerror = kwargs.pop("onerror", None)
+        for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+            yield dirpath, dirnames, filenames
+        if onerror is not None:
+            onerror(error)
+
+    monkeypatch.setattr(report.os, "walk", failing_walk)
+
+    report.collect_references(workflows, ("*.json",), {"unreachable.safetensors"})
+    captured = capsys.readouterr()
+
+    assert "cannot traverse" in captured.err
+    assert str(blocked) in captured.err
+
+
+def test_walk_errors_in_model_trees_are_reported(tmp_path, monkeypatch, capsys):
+    """_iter_weight_files and _tree_size must not silently skip unreadable directories."""
+    models = tmp_path / "models"
+    _write(models / "kept.safetensors", "x" * 8)
+    target = tmp_path / "real-models"
+    _write(target / "linked.safetensors", "x" * 16)
+    (models / "linked").symlink_to(target, target_is_directory=True)
+    error = PermissionError(13, "Permission denied", str(models))
+    import os as _os
+
+    real_walk = _os.walk
+
+    def failing_walk(top, *args, **kwargs):
+        onerror = kwargs.pop("onerror", None)
+        for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+            yield dirpath, dirnames, filenames
+        if onerror is not None:
+            onerror(error)
+
+    monkeypatch.setattr(report.os, "walk", failing_walk)
+
+    result = report.classify([models], set(), set())
+    captured = capsys.readouterr()
+    warnings = [line for line in captured.err.splitlines() if "cannot traverse" in line]
+
+    assert result["total_bytes"] == _allocated(models / "kept.safetensors"), result
+    assert len(warnings) >= 2, captured.err
+
+
+def test_a_dangling_weight_symlink_can_be_the_models_root(tmp_path):
+    """A dangling symlink root returns False for is_file() and is_dir(); it must still be reported."""
+    link = tmp_path / "missing.safetensors"
+    link.symlink_to(tmp_path / "gone.safetensors")
+
+    result = report.classify([link], set(), set())
+
+    assert result["total_bytes"] == 0, result
+    assert [entry["path"] for entry in result["symlinked"]] == [str(link)], result
+    assert result["symlinked"][0]["size"] == 0
+
+
+@pytest.mark.parametrize("as_file", [False, True])
+def test_a_registry_directory_scans_its_json_catalog(tmp_path, as_file):
+    """`--registry DIR` ignored catalog.json while `--registry DIR/catalog.json` scanned it."""
+    models = tmp_path / "models"
+    _write(models / "catalog-only.safetensors", "x" * 12)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    catalog = _write(registry / "catalog.json", '{"name": "catalog-only.safetensors"}')
+    registry_arg = catalog if as_file else registry
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "report_model_usage.py"),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(code),
+            "--registry", str(registry_arg),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["bytes"]["code"] == _allocated(models / "catalog-only.safetensors"), payload
+    assert [Path(e["path"]).name for e in payload["by_code"]] == ["catalog-only.safetensors"]
+
+
+def test_a_weight_added_after_the_inventory_is_not_misreported(tmp_path, monkeypatch, capsys):
+    """One inventory snapshot: a weight appearing mid-run must not be classified unreferenced."""
+    models = tmp_path / "models"
+    _write(models / "old.safetensors", "x" * 4)
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "raced.safetensors"}')
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    real_collect = report.collect_references
+    raced = []
+
+    def racing_collect(*args, **kwargs):
+        result = real_collect(*args, **kwargs)
+        if not raced:
+            raced.append(True)
+            _write(models / "raced.safetensors", "x" * 8)
+        return result
+
+    monkeypatch.setattr(report, "collect_references", racing_collect)
+    argv = [
+        "--models-root", str(models),
+        "--workflows-root", str(workflows),
+        "--code-root", str(code),
+        "--registry", str(registry),
+        "--json",
+    ]
+    code_status = report.main(argv)
+    payload = json.loads(capsys.readouterr().out)
+    names = [Path(entry["path"]).name for entry in payload["unreferenced"]]
+
+    assert code_status == 0, payload
+    assert "old.safetensors" in names
+    assert "raced.safetensors" not in names, payload
+
+
+def test_a_looped_weight_symlink_is_warned_not_fatal(tmp_path, monkeypatch, capsys):
+    """A symlink loop raises RuntimeError on Python <=3.12; it must warn, not abort the report."""
+    models = tmp_path / "models"
+    models.mkdir()
+    first = models / "loop-a.safetensors"
+    second = models / "loop-b.safetensors"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    _write(models / "real.safetensors", "x" * 4)
+    real_resolve = Path.resolve
+
+    def raising_resolve(self, *args, **kwargs):
+        if self in (first, second):
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", raising_resolve)
+
+    result = report.classify([models], set(), set())
+    captured = capsys.readouterr()
+
+    assert [Path(entry["path"]).name for entry in result["unreferenced"]] == [
+        "real.safetensors"
+    ]
+    assert "cannot resolve symlink" in captured.err
+    assert str(first) in captured.err or str(second) in captured.err
+
+
+def test_hardlinked_unreferenced_alias_is_listed_but_reclaims_nothing(tmp_path):
+    """A referenced weight with an unreferenced hard link: keep the basename, free no bytes."""
+    models = tmp_path / "models"
+    used = _write(models / "used.safetensors", "x" * 100)
+    alias = models / "alias.safetensors"
+    os.link(used, alias)
+
+    result = report.classify([models], {"used.safetensors"}, set())
+
+    assert [Path(entry["path"]).name for entry in result["unreferenced"]] == ["alias.safetensors"]
+    assert result["bytes"]["workflow"] == _allocated(used)
+    assert result["bytes"]["none"] == 0
+    assert result["total_bytes"] == _allocated(used)
+    assert result["unreferenced"][0]["size"] == 100
+    assert result["unreferenced"][0]["reclaimable"] == 0
+
+
+def test_two_unreferenced_hardlinks_count_their_data_once(tmp_path):
+    """Deleting both unreferenced links frees one inode's data, not twice."""
+    models = tmp_path / "models"
+    first = _write(models / "first.safetensors", "x" * 60)
+    second = models / "second.safetensors"
+    os.link(first, second)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(entry["path"]).name for entry in result["unreferenced"]] == [
+        "first.safetensors",
+        "second.safetensors",
+    ]
+    assert result["bytes"]["none"] == _allocated(first)
+    assert result["total_bytes"] == _allocated(first)
+    assert sum(entry["reclaimable"] for entry in result["unreferenced"]) == _allocated(first)
+
+
+def test_unreferenced_weight_with_external_hardlink_reclaims_nothing(tmp_path):
+    """A surviving hard link outside the scanned roots means deleting the scanned one frees 0."""
+    models = tmp_path / "models"
+    inside = _write(models / "inside.safetensors", "x" * 80)
+    os.link(inside, tmp_path / "outside.safetensors")
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(entry["path"]).name for entry in result["unreferenced"]] == ["inside.safetensors"]
+    assert result["bytes"]["none"] == 0
+    assert result["unreferenced"][0]["reclaimable"] == 0
+    assert result["total_bytes"] == _allocated(inside)
+
+
+@pytest.mark.parametrize("reference_kind", ["workflow", "code"])
+def test_a_referenced_symlink_alias_protects_its_regular_target(tmp_path, reference_kind):
+    """A workflow/code reference to the symlink also references the regular target it resolves to."""
+    models = tmp_path / "models"
+    models.mkdir()
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    alias = models / "used.safetensors"
+    alias.symlink_to(target)
+    by_workflow = {"used.safetensors"} if reference_kind == "workflow" else set()
+    by_code = {"used.safetensors"} if reference_kind == "code" else set()
+
+    result = report.classify([models], by_workflow, by_code)
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["used.safetensors"]
+    bucket = result["by_workflow"] if reference_kind == "workflow" else result["by_code"]
+    assert [Path(e["path"]).name for e in bucket] == ["orphan.safetensors"]
+    assert result["unreferenced"] == []
+    assert result["bytes"]["none"] == 0
+    assert result["bytes"][reference_kind] == _allocated(target)
+    assert result["total_bytes"] == _allocated(target)
+
+
+def test_a_linked_directory_alias_protects_its_regular_target(tmp_path):
+    """A workflow naming linked/used.safetensors must protect the target behind the linked dir."""
+    models = tmp_path / "models"
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "used.safetensors").symlink_to(target)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "linked/used.safetensors"}')
+    code = tmp_path / "code"
+    code.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(code),
+            "--registry", str(empty),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert [Path(e["path"]).name for e in payload["by_workflow"]] == ["orphan.safetensors"]
+    assert payload["unreferenced"] == []
+    assert payload["bytes"]["none"] == 0
+    assert payload["total_bytes"] == _allocated(target)
+    assert [Path(e["path"]).name for e in payload["symlinked"]] == ["linked"]
+
+
+def test_a_symlinked_models_root_collects_alias_metadata(tmp_path):
+    """A linked models root must also expose aliases behind it for reference propagation."""
+    target = _write(tmp_path / "models" / "orphan.safetensors", "x" * 40)
+    linked_source = tmp_path / "linked-source"
+    linked_source.mkdir()
+    (linked_source / "used.safetensors").symlink_to(target)
+    root = tmp_path / "linked-root"
+    root.symlink_to(linked_source, target_is_directory=True)
+
+    assert ("used.safetensors", "orphan.safetensors") in report._linked_weight_aliases([root])
+
+
+def test_python_escaped_string_literals_are_decoded_as_references(tmp_path):
+    """`MODEL = "model\\u0020v1.safetensors"` names `model v1.safetensors`; raw text misses it."""
+    code = tmp_path / "code"
+    source = _write(code / "loader.py", 'MODEL = "model\\u0020v1.safetensors"\n')
+    assert "\\u0020" in source.read_text()
+
+    referenced = report.collect_references(
+        code, ("*.py",), {"model v1.safetensors"}
+    )
+
+    assert "model v1.safetensors" in referenced
+
+
+def test_a_model_pack_directory_name_expands_to_its_weight_files(tmp_path):
+    """FaceAnalysis(name="buffalo_l") loads every ONNX inside that pack directory."""
+    models = tmp_path / "models"
+    pack = models / "insightface" / "models" / "buffalo_l"
+    first = _write(pack / "w600k_r50.onnx", "x" * 30)
+    second = _write(pack / "det_10g.onnx", "x" * 20)
+    code = tmp_path / "code"
+    _write(code / "face.py", 'FaceAnalysis(name="buffalo_l", root="/models")\n')
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(code),
+            "--registry", str(empty),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert sorted(Path(e["path"]).name for e in payload["by_code"]) == [
+        "det_10g.onnx",
+        "w600k_r50.onnx",
+    ]
+    assert payload["unreferenced"] == []
+    assert payload["bytes"]["none"] == 0
+    assert payload["total_bytes"] == _allocated(first) + _allocated(second)
+
+
+def test_a_symlinked_model_pack_directory_protects_its_target_weights(tmp_path):
+    """A pack loaded through a directory alias must protect the target pack's weights.
+
+    ``models/usedpack`` links to ``models/orphanpack`` while the Python loader names
+    ``usedpack``. The symlink entry is inventoried under the alias name and the regular ONNX
+    files under the target dir name; matching only lexical parent names leaves those files
+    unreferenced (and reclaimable) even though the alias loads them.
+    """
+    models = tmp_path / "models"
+    target_pack = models / "orphanpack"
+    first = _write(target_pack / "w600k_r50.onnx", "x" * 30)
+    second = _write(target_pack / "det_10g.onnx", "x" * 20)
+    (models / "usedpack").symlink_to(target_pack, target_is_directory=True)
+    code = tmp_path / "code"
+    _write(code / "face.py", 'FaceAnalysis(name="usedpack", root="/models")\n')
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(code),
+            "--registry", str(empty),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert [Path(e["path"]).name for e in payload["symlinked"]] == ["usedpack"]
+    assert sorted(Path(e["path"]).name for e in payload["by_code"]) == [
+        "det_10g.onnx",
+        "w600k_r50.onnx",
+    ]
+    assert payload["unreferenced"] == []
+    assert payload["bytes"]["none"] == 0
+    assert payload["total_bytes"] == _allocated(first) + _allocated(second)
+
+
+def test_sparse_weight_reclaims_allocated_bytes_not_logical_size(tmp_path):
+    """A sparse checkpoint has a large logical size but frees only its allocated blocks."""
+    models = tmp_path / "models"
+    sparse = models / "sparse.safetensors"
+    sparse.parent.mkdir(parents=True)
+    with sparse.open("wb") as handle:
+        handle.truncate(8 * 1024 * 1024)
+
+    result = report.classify([models], set(), set())
+
+    entry = result["unreferenced"][0]
+    assert entry["size"] == 8 * 1024 * 1024
+    assert entry["allocated"] == _allocated(sparse)
+    assert entry["reclaimable"] == _allocated(sparse)
+    assert result["bytes"]["none"] == _allocated(sparse)
+    assert result["total_bytes"] == _allocated(sparse)
+    assert result["logical_bytes"]["none"] == 8 * 1024 * 1024
+    assert result["total_logical_bytes"] == 8 * 1024 * 1024
+
+
+def test_generated_catalogs_are_not_usage_evidence(tmp_path):
+    """Available local files in generated catalogs must not hide prune candidates."""
+    models = tmp_path / "models"
+    weight = _write(models / "orphan.safetensors", "x" * 12)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "docs"
+    _write(
+        registry / "model_catalog.yaml",
+        "meta:\n  generated_by: scripts/build_model_catalog.py\n"
+        "entries:\n  orphan.safetensors:\n    used_by: []\n",
+    )
+    _write(registry / "MODEL_CATALOG.md", "| orphan.safetensors | local only |\n")
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--models-root", str(models),
+            "--workflows-root", str(workflows),
+            "--code-root", str(code),
+            "--registry", str(registry),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert [Path(e["path"]).name for e in payload["unreferenced"]] == ["orphan.safetensors"]
+    assert payload["by_code"] == []
+    assert payload["bytes"]["none"] == _allocated(weight)

@@ -1,0 +1,57 @@
+### Added
+
+- `scripts/report_model_usage.py`: measures which model weights any workflow, adapter or registry
+  still references, so pruning proposals are based on evidence instead of guesses. Reference
+  counting covers three roots (workflow JSON, backend source, `docs/` registries) and reports three
+  buckets — referenced by a workflow, referenced only by code, referenced nowhere — with sizes.
+- Symlinked weights are listed with their target and counted as **zero bytes**: several entries in
+  this repo point at another mount, so following them would claim tens of gigabytes that deleting
+  the link would never free.
+
+### Fixed
+
+- JSON-escaped filenames are decoded before the substring search: a workflow saved with
+  `json.dumps()` stores `模型.safetensors` as `\u6a21\u578b.safetensors`, which the raw text search
+  missed and put the weight on the unreferenced list.
+- Symlinked workflow/registry directories are traversed with cycle protection (`os.walk` +
+  resolved-path `seen` set) instead of `Path.rglob()`, which skipped a linked directory and lost
+  references inside it.
+- A `--models-root` that is itself a directory symlink is reported through the symlink bucket
+  (zero bytes counted) instead of walking its target and claiming that space as reclaimable.
+- Unreadable directories during the workflow/registry walk, the weight inventory or the
+  symlink-target size walk are now reported on stderr via `os.walk(onerror=…)` instead of
+  silently skipped: `os.walk()` would otherwise prune an unreadable subdirectory, making its
+  weights look unreferenced and understating its size report.
+- `--registry DIR` now scans `*.json` catalogs in the directory as well as YAML/Markdown, matching
+  the direct-file invocation; a JSON catalog passed as a directory was ignored and its weights
+  reported as unreferenced.
+- A dangling weight symlink supplied directly as `--models-root` is reported in the symlink
+  bucket with size 0 instead of disappearing (both `is_file()` and `is_dir()` are false for it).
+- One inventory snapshot now serves both the reference searches and the final classification:
+  a weight added between the candidate walk and the classification walk was classified
+  unreferenced although a workflow already named it.
+- A weight symlink that is part of a loop warns and is omitted instead of aborting the report:
+  `Path.resolve()` raises `RuntimeError` on Python 3.12 and earlier (and ELOOP later); the
+  resolution failure is reported on stderr like other walk errors.
+- Hard-linked weight paths are tracked by filesystem identity (`st_dev`, `st_ino`, `st_nlink`):
+  every basename keeps its own reference check and remains in the listing, while physical sizes
+  are counted once per inode. An unreferenced entry carries `reclaimable`, which is zero when a
+  referenced hard link or a link outside the scanned roots survives; `bytes["none"]` sums only
+  what deleting the unreferenced set would actually free.
+- A workflow or code reference to a file-symlink alias now propagates to the regular target it
+  resolves to before classification: previously the alias sat in the symlink bucket while its
+  target was reported unreferenced and reclaimable, and deleting the target broke the referenced
+  alias.
+- Linked directory trees are traversed for alias-to-target metadata only (with cycle
+  protection and zero storage contribution); alias basenames join the reference search and a
+  workflow/code reference to a linked alias now protects its resolved target.
+- Python string constants are decoded with `ast.parse` before reference matching, like JSON
+  escapes; `"model\u0020v1.safetensors"` finds `model v1.safetensors` while raw text stays the
+  fallback.
+- Model packs loaded by directory name (`FaceAnalysis(name="buffalo_l")`) expand to their
+  constituent weight files instead of leaving them reclaimable.
+- Reclaim totals use allocated disk bytes (`st_blocks * 512`, with a labelled logical-size
+  fallback): a sparse checkpoint reports its logical `size` but zero `reclaimable`/allocated
+  bytes; `bytes`/`total_bytes` are allocated, `logical_bytes`/`total_logical_bytes` are kept.
+- Generated `model_catalog.yaml`/`MODEL_CATALOG.md` are availability records, not usage
+  evidence, and are excluded from registry reference scans.
