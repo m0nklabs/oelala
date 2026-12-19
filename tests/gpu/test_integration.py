@@ -13,9 +13,9 @@ from pathlib import Path
 import io
 import yaml
 
-# Local services
-BACKEND_URL = "http://localhost:7998"
-COMFYUI_URL = "http://localhost:8188"
+# Service endpoints: the workflow exports BACKEND_URL/COMFYUI_URL; keep local defaults.
+BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:7998")
+COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://localhost:8188")
 
 
 @pytest.mark.gpu

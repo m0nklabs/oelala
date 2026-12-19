@@ -31,6 +31,14 @@ on:
         default: 'smoke'
         type: string
 
+env:
+  # Optional runner/repository configuration: path to a Python venv containing torch and pytest.
+  # When unset, "Resolve prerequisites" falls back to `python3` from PATH.
+  OELALA_GPU_VENV: ${{ vars.OELALA_GPU_VENV }}
+  # Overridable service endpoints for runners where the live services use other addresses.
+  COMFYUI_URL: ${{ vars.OELALA_COMFYUI_URL || 'http://localhost:8188' }}
+  BACKEND_URL: ${{ vars.OELALA_BACKEND_URL || 'http://localhost:7998' }}
+
 jobs:
   gpu-tests:
     name: GPU Integration Tests
@@ -41,85 +49,156 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Resolve prerequisites
+        id: prereqs
+        shell: bash
+        run: |
+          set -uo pipefail
+          missing=()
+
+          if ! command -v nvidia-smi >/dev/null 2>&1; then
+            missing+=("nvidia-smi (NVIDIA GPU tooling)")
+          elif ! nvidia-smi --query-gpu=name --format=csv,noheader >/dev/null 2>&1; then
+            missing+=("an accessible NVIDIA GPU")
+          fi
+
+          for tool in curl jq; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              missing+=("$tool")
+            fi
+          done
+
+          python=""
+          if [ -n "${OELALA_GPU_VENV:-}" ]; then
+            if [ -x "$OELALA_GPU_VENV/bin/python" ]; then
+              python="$OELALA_GPU_VENV/bin/python"
+            else
+              missing+=("OELALA_GPU_VENV is set to '$OELALA_GPU_VENV' but bin/python is not executable")
+            fi
+          elif command -v python3 >/dev/null 2>&1; then
+            python="$(command -v python3)"
+          else
+            missing+=("python3 on PATH (or set OELALA_GPU_VENV to a venv with torch and pytest)")
+          fi
+
+          if [ -n "$python" ]; then
+            if ! "$python" -c 'import torch' >/dev/null 2>&1; then
+              missing+=("torch importable by $python (set OELALA_GPU_VENV to the GPU venv)")
+            fi
+            if ! "$python" -c 'import requests, yaml' >/dev/null 2>&1; then
+              missing+=("requests and PyYAML importable by $python (tests/gpu imports both)")
+            fi
+            if ! "$python" -m pytest --version >/dev/null 2>&1; then
+              missing+=("pytest available to $python")
+            fi
+          fi
+
+          if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+            if ! curl -fsS --max-time 5 "$COMFYUI_URL/system_stats" 2>/dev/null | jq -e '.devices[0].vram_total > 0' >/dev/null 2>&1; then
+              missing+=("ComfyUI with GPU at $COMFYUI_URL (GET /system_stats)")
+            fi
+            health="$(curl -fsS --max-time 5 "$BACKEND_URL/health" 2>/dev/null || true)"
+            if [ -z "$health" ]; then
+              missing+=("Oelala backend at $BACKEND_URL (GET /health)")
+            elif ! printf '%s' "$health" | jq -e '.status == "healthy"' >/dev/null 2>&1; then
+              status="$(printf '%s' "$health" | jq -r '.status // "unknown"' 2>/dev/null || echo unknown)"
+              missing+=("healthy Oelala backend at $BACKEND_URL (status: $status)")
+            fi
+          fi
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::notice::GPU Integration Tests skipped — missing prerequisites: ${missing[*]}"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "::notice::GPU Integration Tests prerequisites OK (python: $python, ComfyUI: $COMFYUI_URL, backend: $BACKEND_URL)"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "python=$python" >> "$GITHUB_OUTPUT"
+
       - name: Check GPU availability
+        if: steps.prereqs.outputs.ready == 'true'
         run: |
           echo "🎮 Checking GPU..."
           nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv
 
       - name: Check ComfyUI status
+        if: steps.prereqs.outputs.ready == 'true'
         run: |
           echo "🖥️ Checking ComfyUI..."
-          curl -s http://localhost:8188/system_stats | jq '{
+          curl -fsS "$COMFYUI_URL/system_stats" | jq '{
             status: "online",
             vram_total_gb: (.devices[0].vram_total / 1073741824 | floor),
             vram_free_gb: (.devices[0].vram_free / 1073741824 | floor)
           }'
 
       - name: Check Backend API
+        if: steps.prereqs.outputs.ready == 'true'
         run: |
           echo "🔧 Checking Backend API..."
-          curl -s http://localhost:7998/health | jq .
+          curl -fsS "$BACKEND_URL/health" | jq .
 
       - name: Setup Python
+        if: steps.prereqs.outputs.ready == 'true'
+        env:
+          PYTHON: ${{ steps.prereqs.outputs.python }}
         run: |
-          echo "🐍 Using system Python with GPU venv..."
-          source /home/flip/venvs/gpu/bin/activate
-          python --version
-          pip show torch | grep -E "^(Name|Version)"
+          echo "🐍 Using $PYTHON..."
+          "$PYTHON" --version
+          "$PYTHON" -c 'import torch; print("torch", torch.__version__)'
 
       - name: Run smoke tests
-        if: inputs.test_type == 'smoke' || inputs.test_type == ''
+        if: steps.prereqs.outputs.ready == 'true' && (github.event_name == 'pull_request' || inputs.test_type == 'smoke' || inputs.test_type == '')
         run: |
           echo "💨 Running smoke tests..."
-          source /home/flip/venvs/gpu/bin/activate
-          cd src/backend
+          cd "$GITHUB_WORKSPACE"
 
           # Test 1: Backend responds
-          curl -s http://localhost:7998/health | jq -e '.status == "healthy"'
+          curl -fsS "$BACKEND_URL/health" | jq -e '.status == "healthy"'
           echo "✅ Backend healthy"
 
           # Test 2: ComfyUI responds
-          curl -s http://localhost:8188/system_stats | jq -e '.devices[0].vram_total > 0'
+          curl -fsS "$COMFYUI_URL/system_stats" | jq -e '.devices[0].vram_total > 0'
           echo "✅ ComfyUI online with GPU"
 
           # Test 3: Models available
-          MODELS=$(curl -s http://localhost:7998/api/models/unet 2>/dev/null | jq -r '.models | length' || echo "0")
+          MODELS=$(curl -fsS "$BACKEND_URL/api/models/unet" 2>/dev/null | jq -r '.models | length' || echo "0")
           echo "📦 Found $MODELS unet models"
 
           echo "✅ All smoke tests passed!"
 
       - name: Run workflow validation tests
-        if: inputs.test_type == 'workflow-validation' || inputs.test_type == 'full'
+        if: steps.prereqs.outputs.ready == 'true' && (inputs.test_type == 'workflow-validation' || inputs.test_type == 'full')
+        env:
+          PYTHON: ${{ steps.prereqs.outputs.python }}
         run: |
           echo "🔍 Validating ComfyUI workflows..."
-          source /home/flip/venvs/gpu/bin/activate
+          cd "$GITHUB_WORKSPACE"
 
           # Validate workflow JSON files can be parsed
           for wf in workflows/*.json; do
             if [ -f "$wf" ]; then
               echo "Checking $wf..."
-              python -c "import json; json.load(open('$wf'))" && echo "  ✅ Valid JSON"
+              "$PYTHON" -c 'import json, sys; json.load(open(sys.argv[1]))' "$wf" && echo "  ✅ Valid JSON"
             fi
           done
 
           # Run pytest if gpu tests exist
           if [ -d "tests/gpu" ]; then
-            cd /home/flip/oelala
-            pytest tests/gpu/ -v --tb=short
+            "$PYTHON" -m pytest tests/gpu/ -v --tb=short
           else
             echo "⚠️ No tests/gpu directory found, skipping pytest"
           fi
 
       - name: Run full integration tests
-        if: inputs.test_type == 'full'
+        if: steps.prereqs.outputs.ready == 'true' && inputs.test_type == 'full'
         run: |
           echo "🧪 Running full GPU integration tests..."
-          source /home/flip/venvs/gpu/bin/activate
-          cd /home/flip/oelala
+          cd "$GITHUB_WORKSPACE"
 
           # Quick generation test (minimal frames/steps)
           echo "🎬 Testing minimal video generation..."
-          RESULT=$(curl -s -X POST http://localhost:7998/generate-text \
+          RESULT=$(curl -s -X POST "$BACKEND_URL/generate-text" \
             -F "prompt=test smoke animation" \
             -F "num_frames=5" \
             -F "resolution=480p" \
@@ -128,7 +207,7 @@ jobs:
           echo "Response: $RESULT"
 
           # Check if we got a valid response (not an error)
-          echo "$RESULT" | jq -e '.error == null or .error == ""' || {
+          printf '%s' "$RESULT" | jq -e '.error == null or .error == ""' || {
             echo "⚠️ Generation returned error (may be expected if models not loaded)"
           }
 
@@ -136,13 +215,24 @@ jobs:
 
       - name: Summary
         if: always()
+        env:
+          READY: ${{ steps.prereqs.outputs.ready }}
+          PYTHON: ${{ steps.prereqs.outputs.python }}
         run: |
-          echo "## GPU Test Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Check | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| GPU Available | ✅ |" >> $GITHUB_STEP_SUMMARY
-          echo "| ComfyUI Online | ✅ |" >> $GITHUB_STEP_SUMMARY
-          echo "| Backend API | ✅ |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv >> $GITHUB_STEP_SUMMARY
+          echo "## GPU Test Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Check | Status |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|-------|--------|" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$READY" = "true" ]; then
+            echo "| Prerequisites | ✅ |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| GPU Available | ✅ |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| ComfyUI Online | ✅ |" >> "$GITHUB_STEP_SUMMARY"
+            echo "| Backend API | ✅ |" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Python: \`$PYTHON\`" >> "$GITHUB_STEP_SUMMARY"
+            nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv >> "$GITHUB_STEP_SUMMARY" || true
+          else
+            echo "| Prerequisites | ⏭️ skipped |" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Required GPU/ComfyUI/backend prerequisites are missing; see the workflow notice for the exact list." >> "$GITHUB_STEP_SUMMARY"
+          fi
