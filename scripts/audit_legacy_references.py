@@ -34,7 +34,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.29"
+VERSION = "1.1.30"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -122,6 +122,21 @@ DEFAULT_CRON_ROOTS = (
     "/etc/cron.hourly",
     "/etc/cron.weekly",
     "/etc/cron.monthly",
+)
+
+#: Cron's shorthand schedules. A macro job replaces the five schedule fields with one token,
+#: so a parser that requires six whitespace fields discards its command entirely.
+CRON_MACROS = frozenset(
+    {
+        "@reboot",
+        "@yearly",
+        "@annually",
+        "@monthly",
+        "@weekly",
+        "@daily",
+        "@midnight",
+        "@hourly",
+    }
 )
 
 
@@ -1944,8 +1959,81 @@ def _unit_logical_lines(text: str) -> list[tuple[int, str]]:
     return logical
 
 
+def _cron_command_text(line: str) -> str:
+    """The command portion of a cron job line, in user or system crontab format.
+
+    A user crontab puts the command after the five schedule fields; a system crontab
+    (/etc/crontab, /etc/cron.d) inserts a username between the schedule and the command.
+    Both accept a one-token macro schedule such as ``@reboot`` in place of the five fields.
+    """
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return ""
+    if stripped[0] == "@":
+        fields = stripped.split(None, 1)
+        if len(fields) < 2 or fields[0].lower() not in CRON_MACROS:
+            return ""
+        # The remainder is the command, or `username command` in a system crontab.
+        return fields[1]
+    fields = stripped.split(None, 5)
+    if len(fields) < 6:
+        return ""
+    # For a system crontab this still begins with the username field; the absolute-path
+    # tokens that follow it are what the caller inspects.
+    return fields[5]
+
+
+def _cron_command_paths(line: str) -> list[str]:
+    """Absolute paths in a cron command, after its schedule or macro and optional username."""
+    command = _cron_command_text(line)
+    if not command:
+        return []
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.split()
+    paths: list[str] = []
+    for token in tokens:
+        candidates = [token]
+        if "=" in token:
+            candidates.append(token.split("=", 1)[1])
+        for candidate in candidates:
+            value = candidate.strip("'\"()<>;&|")
+            if value.startswith("/") and value not in paths:
+                paths.append(value)
+    return paths
+
+
+def _cron_line_hits(
+    line: str, number: int, source: str, needle: str, seen_exec: set[str]
+) -> list[dict]:
+    """Inspect execution paths of one cron job line that did not match the needle literally."""
+    hits: list[dict] = []
+    for value in _cron_command_paths(line):
+        path = Path(value)
+        for link_hit in _link_hits(path, needle):
+            hit = {
+                "file": source,
+                "line": number,
+                "text": f"{line.strip()[:120]} — {link_hit.get('text', '')}",
+            }
+            if link_hit.get("status"):
+                hit["status"] = True
+            hits.append(hit)
+        # A cron command naming an external script can invoke the audited tree without
+        # spelling it in the crontab line; scan the file's content like an ExecStart path.
+        hits.extend(_execution_content_hits(path, needle, seen_exec))
+    return hits
+
+
 def scan_file(
-    path: Path, needle: str, *, check_links: bool = True, unit_semantics: bool = True
+    path: Path,
+    needle: str,
+    *,
+    check_links: bool = True,
+    unit_semantics: bool = True,
+    cron_semantics: bool = False,
+    seen_cron: set[str] | None = None,
 ) -> list[dict]:
     """Return every line of ``path`` that mentions ``needle``.
 
@@ -2050,10 +2138,23 @@ def scan_file(
         exec_seen: set[str] = set()
         for number, line in _unit_logical_lines(text):
             hits.extend(_unit_path_hits(path, number, line, needle, env_seen, exec_seen))
+    if cron_semantics:
+        cron_seen = seen_cron if seen_cron is not None else set()
+        for number, line in enumerate(text.splitlines(), start=1):
+            if _matches(line, needle):
+                continue  # the literal line scan already reports this line
+            hits.extend(_cron_line_hits(line, number, str(path), needle, cron_seen))
     return hits
 
 
-def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict]:
+def scan_tree(
+    root: Path,
+    needle: str,
+    exclude: Path | None = None,
+    *,
+    cron_semantics: bool = False,
+    seen_cron: set[str] | None = None,
+) -> list[dict]:
     """Scan every text file under ``root``, skipping VCS/vendor directories."""
     hits: list[dict] = []
     # Inspect the external name before resolve/exclude erase a root link into the audited tree.
@@ -2063,7 +2164,9 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
     # links into the tree, and the resolve() below erases that before os.walk sees anything.
     # scan_file, not the link check alone: a root that is a link to a file still has content.
     if exclude is None or lexical_root != exclude:
-        hits.extend(scan_file(root, needle))
+        hits.extend(
+            scan_file(root, needle, cron_semantics=cron_semantics, seen_cron=seen_cron)
+        )
     if not root.is_dir():
         return hits
     root = root.resolve()
@@ -2098,7 +2201,14 @@ def scan_tree(root: Path, needle: str, exclude: Path | None = None) -> list[dict
             dirnames[:] = []
             continue
         for name in filenames:
-            hits.extend(scan_file(current / name, needle))
+            hits.extend(
+                scan_file(
+                    current / name,
+                    needle,
+                    cron_semantics=cron_semantics,
+                    seen_cron=seen_cron,
+                )
+            )
     if unreadable_dirs:
         hits.append(
             {
@@ -2208,6 +2318,11 @@ def scan_units(dirs, needle: str) -> list[dict]:
 def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[dict]:
     """Scan cron roots (directories *or* files such as /etc/crontab) and the user crontab.
 
+    Every file in a cron root is parsed for cron commands as well as matched literally: a job
+    naming an external script outside the other roots is still a scheduled dependency. System
+    crontabs carry a username between the schedule and the command, and both formats accept
+    macro schedules such as ``@reboot``.
+
     `crontab_note` is set when the user crontab could not be READ. That is not the same as an empty
     crontab: an unreadable one is an unscanned category, and a deletion gate that reports "safe to
     remove" from an unscanned category is the one mistake it must never make.
@@ -2217,53 +2332,23 @@ def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[
         hits.append(
             {"file": "<user crontab>", "status": True, "line": 0, "text": crontab_note}
         )
+    seen_exec: set[str] = set()
     for entry in dirs:
         path = Path(entry).expanduser()
         if path.is_file():
-            hits.extend(scan_file(path, needle))
+            hits.extend(
+                scan_file(path, needle, cron_semantics=True, seen_cron=seen_exec)
+            )
         else:
-            hits.extend(scan_tree(path, needle))
-    seen_exec: set[str] = set()
+            hits.extend(
+                scan_tree(path, needle, cron_semantics=True, seen_cron=seen_exec)
+            )
     for number, line in enumerate(crontab_lines, start=1):
         if _matches(line, needle):
             hits.append({"file": "crontab", "line": number, "text": line.strip()[:200]})
             continue
-        for value in _cron_command_paths(line):
-            path = Path(value)
-            for link_hit in _link_hits(path, needle):
-                hit = {
-                    "file": "crontab",
-                    "line": number,
-                    "text": f"{line.strip()[:120]} — {link_hit.get('text', '')}",
-                }
-                if link_hit.get("status"):
-                    hit["status"] = True
-                hits.append(hit)
-            # A cron command naming an external script can invoke the audited tree without
-            # spelling it in the crontab line; scan the file's content like an ExecStart path.
-            hits.extend(_execution_content_hits(path, needle, seen_exec))
+        hits.extend(_cron_line_hits(line, number, "crontab", needle, seen_exec))
     return hits
-
-
-def _cron_command_paths(line: str) -> list[str]:
-    """Absolute paths in a user crontab command (5 schedule fields, then the command)."""
-    fields = line.split(None, 5)
-    if len(fields) < 6:
-        return []
-    try:
-        tokens = shlex.split(fields[5], posix=True)
-    except ValueError:
-        tokens = fields[5].split()
-    paths: list[str] = []
-    for token in tokens:
-        candidates = [token]
-        if "=" in token:
-            candidates.append(token.split("=", 1)[1])
-        for candidate in candidates:
-            value = candidate.strip("'\"()<>;&|")
-            if value.startswith("/") and value not in paths:
-                paths.append(value)
-    return paths
 
 
 def scan_processes(proc_root: Path, needle: str) -> list[dict]:

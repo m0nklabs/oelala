@@ -3254,6 +3254,72 @@ def test_a_crontab_command_external_script_is_content_scanned(tmp_path):
     ), hits
 
 
+@pytest.mark.parametrize("layout", ["file", "directory"])
+def test_a_system_crontab_job_external_script_is_reported(tmp_path, layout):
+    """`/etc/crontab` and `/etc/cron.d/*` put a username between schedule and command."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    script = _write(tmp_path / "opt" / "start.sh", f"#!/bin/sh\nexec {old}/run.sh\n")
+    cron_root = tmp_path / "cron"
+    _write(
+        cron_root if layout == "file" else cron_root / "job",
+        f"0 4 * * * root {script}\n",
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(cron_root),
+        "--proc-root",
+        str(empty),
+        "--home",
+        str(empty),
+        "--repos-root",
+        str(empty),
+        "--no-crontab",
+        "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        not hit.get("status") and hit["file"] == str(script)
+        for hit in report["cron"]
+    ), report
+
+
+def test_a_reboot_macro_job_external_script_is_reported(tmp_path):
+    """`@reboot /opt/start.sh` has no five schedule fields, but its command still runs at boot."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    script = _write(tmp_path / "opt" / "boot.sh", f"#!/bin/sh\nexec {old}/run.sh\n")
+    result = _run_with_crontab(
+        tmp_path,
+        f"#!/bin/sh\necho '@reboot {script}'\nexit 0\n",
+    )
+
+    assert result.returncode == 1, (result.returncode, result.stdout[-400:])
+    assert str(script) in result.stdout
+
+
+def test_a_reboot_macro_command_path_through_a_symlink_is_reported(tmp_path):
+    """`@reboot /opt/active/run.sh` traverses the symlink into the tree like a five-field job."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    _write(old / "run.sh", "#!/bin/sh\n")
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+
+    hits = audit.scan_cron([], [f"@reboot {active}/run.sh"], str(old))
+
+    assert any(hit["file"] == "crontab" for hit in hits), hits
+
+
 def test_a_non_utf8_symlink_name_is_still_inspected(tmp_path):
     """A symlink name with a non-UTF-8 byte must not be mangled into a different, missing path."""
     repo = tmp_path / "repo"
