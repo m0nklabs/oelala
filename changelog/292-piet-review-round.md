@@ -68,3 +68,18 @@
 - **Linked hooks directories are not traversed.** `_scan_directory()` and `_scan_tree()` report a
   symlinked directory as `linked directory not traversed; NOT audited` instead of walking the
   linked tree in full.
+- **Unreadable paths are not certified clean.** `_link_hits()` now `lstat()`s the path up front
+  and the link chain reports permission/inspectability errors as `NOT audited` status entries
+  instead of treating a non-strict `resolve()` fallback as an ordinary path.
+- **Embedded specifiers are reported.** Quoted shell arguments whose specifier-bearing token
+  contains a path separator, and specifier-bearing `Environment=` values with a path separator, are
+  reported as unaudited instead of being dropped; multiple specifiers on one line produce one note.
+- **PID 1 is part of the ancestor walk.** `_ancestor_pids()` now includes PID 1 (stopping at its
+  ppid 0), so a container-init shell that invoked the audit is not reported as a live reference.
+- **A shared configured hooks tree is scanned once.** `scan_repos()` passes a seen-hooks set to
+  `scan_git_config_semantics()`, so an effective `core.hooksPath` shared by several repositories is
+  inspected once while the first scan's hits remain counted.
+- **Reverse symlink aliases are documented.** The module docstring, `--path` help and
+  `normalize_needle()` docstring state that literal text must use the supplied spelling (or its
+  resolved form), while structured directives and link checks resolve both; no incomplete reverse
+  alias heuristic is attempted.

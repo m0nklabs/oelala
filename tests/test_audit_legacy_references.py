@@ -4809,3 +4809,198 @@ def test_a_symlinked_configured_hooks_directory_is_reported_not_traversed(tmp_pa
         "linked directory not traversed" in str(note)
         for note in report.get("notes", [])
     ), report
+
+
+def test_an_unreadable_unit_path_is_reported_unaudited(tmp_path, monkeypatch, capsys):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    protected = Path("/home/other/oelala")
+    real_lstat = Path.lstat
+
+    def deny(self):
+        if self == protected:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service", f"[Service]\nWorkingDirectory={protected}\n"
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(unit)
+        and "NOT audited" in str(hit.get("text", ""))
+        for hit in report["notes"]
+    ), report
+
+
+def test_an_unreadable_link_chain_is_reported_unaudited(tmp_path, monkeypatch):
+    link = tmp_path / "service-link"
+    link.symlink_to("/home/other/oelala")
+    protected = Path("/home/other/oelala")
+    real_lstat = Path.lstat
+
+    def deny(self):
+        if self == protected:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny)
+
+    hits = audit._link_hits(link, NEEDLE)
+
+    assert any(
+        hit.get("status") and "NOT audited" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+
+
+def test_an_unreadable_configured_hooks_path_is_reported_unaudited(tmp_path, monkeypatch):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    _git(repo, "config", "core.hooksPath", "/root/hooks")
+    protected = Path("/root/hooks")
+    real_lstat = Path.lstat
+
+    def deny(self):
+        if self == protected:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny)
+
+    hits = audit.scan_git_config_semantics(repo, str(old))
+
+    assert any(
+        hit.get("status") and "NOT audited" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+
+
+def test_a_quoted_shell_exec_specifier_is_reported_unaudited(tmp_path, capsys):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        "[Service]\nExecStart=/bin/sh -c 'cd %h/oelala && exec ./run'\n",
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(unit)
+        and "specifier" in str(hit.get("text", ""))
+        for hit in report["notes"]
+    ), report
+
+
+def test_a_specifier_environment_value_is_reported_unaudited(tmp_path, capsys):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service", "[Service]\nEnvironment=MEDIA_ROOT=%h/oelala\n"
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(unit)
+        and "specifier" in str(hit.get("text", ""))
+        for hit in report["notes"]
+    ), report
+
+
+def test_pid_1_is_part_of_the_ancestor_walk(monkeypatch):
+    monkeypatch.setattr(audit.os, "getppid", lambda: 1)
+    reads: list[str] = []
+
+    def fake_read_text(self, *args, **kwargs):
+        reads.append(str(self))
+        if str(self) == "/proc/1/stat":
+            return "1 (container-init) S 0 1 1 0 0 0"
+        raise AssertionError(f"unexpected read: {self}")
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+
+    assert audit._ancestor_pids() == {1}
+    assert reads == ["/proc/1/stat"]
+
+
+def test_structured_directives_handle_the_inverse_symlink_spelling(tmp_path):
+    real = tmp_path / "var" / "home"
+    old = real / "old-checkout"
+    (old / "bin").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        f"[Service]\nWorkingDirectory={home}/old-checkout/bin\n",
+    )
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) for hit in hits
+    ), hits
+
+
+def test_a_shared_configured_hooks_path_is_scanned_once_across_repositories(
+    tmp_path, monkeypatch
+):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    hooks = tmp_path / "shared-hooks"
+    hooks.mkdir()
+    marker = _write(hooks / "pre-commit", f"#!/bin/sh\necho {old}/bin/notify\n")
+    root = tmp_path / "repos"
+    for name in ("one", "two"):
+        repo = _repo_with_commit(root / name)
+        _git(repo, "config", "core.hooksPath", str(hooks))
+    real_scan = audit._scan_directory
+    scanned: list[str] = []
+
+    def spy(path, needle):
+        scanned.append(str(path))
+        return real_scan(path, needle)
+
+    monkeypatch.setattr(audit, "_scan_directory", spy)
+
+    hits = audit.scan_repos(root, str(old))
+    marker_hits = [hit for hit in hits if hit.get("file") == str(marker)]
+
+    assert len(marker_hits) == 1, hits
+    assert scanned.count(str(hooks)) == 1, scanned

@@ -14,6 +14,13 @@ the deletion in a script:
 Every root is injectable (``--units-dir``, ``--cron-dir``, ``--proc-root``) so the tool is testable
 without touching the host it runs on.
 
+Symlinked paths:
+    ``--path`` searches both the supplied spelling and the path it resolves to, so a literal
+    reference written either as the symlink spelling or as its target is found. Literal text that
+    reaches the tree through a *different* symlink alias must be scanned with that alias as
+    ``--path`` (the audit cannot enumerate reverse aliases); structured unit directives and link
+    checks resolve paths themselves and handle both spellings.
+
 Exit codes:
     0  complete audit, nothing references the path
     1  references found
@@ -35,7 +42,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.34"
+VERSION = "1.1.35"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -170,7 +177,7 @@ def _ancestor_pids(depth: int = 6) -> set[int]:
     chain: set[int] = set()
     pid = os.getppid()
     for _ in range(depth):
-        if pid <= 1 or pid in chain:
+        if pid <= 0 or pid in chain:
             break
         chain.add(pid)
         try:
@@ -409,14 +416,22 @@ def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, 
         current = Path(base.anchor)
     while pending:
         candidate = current / pending.pop(0)
-        if candidate.is_symlink():
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            info = None
+        except OSError:
+            raise
+        if info is not None and stat.S_ISLNK(info.st_mode):
             if steps >= limit:
                 return found, True
             steps += 1
             try:
                 raw = os.readlink(candidate)
-            except OSError:
+            except FileNotFoundError:
                 break
+            except OSError:
+                raise
             found.append((candidate, raw))
             # Keep the target's components — `..` included — instead of collapsing them with
             # normpath. `/opt/alias/../external.service` traverses the symlink `alias` first, so a
@@ -449,7 +464,20 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
     """
     lexical = os.path.abspath(path)
     target = ""
-    if path.is_symlink():
+    try:
+        lstat_info = path.lstat()
+    except FileNotFoundError:
+        lstat_info = None
+    except OSError as exc:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"could not be examined ({exc.__class__.__name__}); NOT audited",
+            }
+        ]
+    if lstat_info is not None and stat.S_ISLNK(lstat_info.st_mode):
         try:
             target = os.readlink(path)
         except OSError as exc:
@@ -493,7 +521,20 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
         # Last resort: a chain that passes *through* the tree and ends outside it. Neither the first
         # hop nor the final target contains the path, so only the intermediate stop shows it. This
         # runs after the direct checks so their more specific explanation keeps winning.
-        chain, truncated = _link_chain(path)
+        try:
+            chain, truncated = _link_chain(path)
+        except OSError as exc:
+            return [
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"the link chain could not be inspected ({exc.__class__.__name__}); "
+                        "NOT audited"
+                    ),
+                }
+            ]
         for link, raw in chain:
             hop = os.path.abspath(
                 os.path.normpath(raw if Path(raw).is_absolute() else str(link.parent / raw))
@@ -811,13 +852,19 @@ def _resolve_config_path(repository: Path, key: str, value: str) -> str:
     return os.path.abspath(os.path.normpath(base / candidate))
 
 
-def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
+def scan_git_config_semantics(
+    repository: Path,
+    needle: str,
+    seen_hook_dirs: set[str] | None = None,
+) -> list[dict]:
     """Ask Git itself for the effective configuration, origins included.
 
     The textual walk cannot know every include rule (comments, quoting, ``includeIf`` conditions,
     more than one level). ``git config --list --show-origin`` reports what Git actually resolved, so a
     dependency is found even when it lives in a file the audit never opened — and the origin path
-    tells us when the configuration file itself sits in the tree.
+    tells us when the configuration file itself sits in the tree. ``seen_hook_dirs`` lets
+    ``scan_repos`` avoid scanning one shared ``core.hooksPath`` tree once per repository: a path
+    already scanned is skipped, while the first scan's hits remain in the result.
     """
     found: list[dict] = []
     gitdir = _git_dir(repository)
@@ -930,7 +977,13 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
             # A configured hooks directory outside the roots is still a dependency: a hook in it can
             # invoke a script inside the tree, and only its path was ever judged.
             if key.strip().lower() == "core.hookspath" and Path(resolved).is_dir():
-                found.extend(_scan_directory(Path(resolved), needle))
+                hook_dir = Path(resolved)
+                hook_key = os.path.abspath(os.path.normpath(resolved))
+                if seen_hook_dirs is not None:
+                    if hook_key in seen_hook_dirs:
+                        continue
+                    seen_hook_dirs.add(hook_key)
+                found.extend(_scan_directory(hook_dir, needle))
     return found
 
 
@@ -1577,6 +1630,10 @@ UNIT_PATH_DIRECTIVES = {
     "AssertFileIsExecutable",
 } | UNIT_EXEC_DIRECTIVES
 
+#: `Environment=` values are arbitrary environment strings, not paths. Only a specifier-bearing
+#: value that contains a path separator is retained: it may name a path the audit cannot resolve.
+UNIT_ENVIRONMENT_DIRECTIVES = {"Environment"}
+
 #: `Standard*` directives may name a file through a stream scheme instead of taking the raw path.
 UNIT_STREAM_DIRECTIVES = {"StandardInput", "StandardOutput", "StandardError"}
 UNIT_STREAM_PATH_SCHEMES = {"file", "append", "truncate"}
@@ -1760,12 +1817,14 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
     if not separator:
         return []
     key = key.strip()
-    if key not in UNIT_PATH_DIRECTIVES:
+    if key not in UNIT_PATH_DIRECTIVES and key not in UNIT_ENVIRONMENT_DIRECTIVES:
         return []
     value = raw.strip()
     if not value:
         return []
-    if key in UNIT_EXEC_DIRECTIVES:
+    if key in UNIT_ENVIRONMENT_DIRECTIVES:
+        candidates = _systemd_split(value)
+    elif key in UNIT_EXEC_DIRECTIVES:
         tokens = _systemd_split(value)
         if not tokens:
             return []
@@ -1790,7 +1849,11 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
         candidates = _systemd_split(value)
     paths: list[tuple[str, str]] = []
     for token in candidates:
-        while key not in UNIT_EXEC_DIRECTIVES and token[:1] in ("-", "+"):
+        while (
+            key not in UNIT_EXEC_DIRECTIVES
+            and key not in UNIT_ENVIRONMENT_DIRECTIVES
+            and token[:1] in ("-", "+")
+        ):
             # `-` ignores a missing path; `+` keeps the path in the namespace (ReadWritePaths=+…).
             token = token[1:]
         if key in UNIT_BIND_DIRECTIVES:
@@ -1801,6 +1864,11 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
         else:
             values = [token]
         for value in values:
+            if key in UNIT_ENVIRONMENT_DIRECTIVES:
+                if value and _unresolved_specifier(value) and "/" in value:
+                    if (key, value) not in paths:
+                        paths.append((key, value))
+                continue
             if value and (value.startswith(("/", "~")) or _unresolved_specifier(value)):
                 if (key, value) not in paths:
                     paths.append((key, value))
@@ -2055,6 +2123,7 @@ def _unit_path_hits(
     remaining = [MAX_GLOB_ENTRIES]
     seen_env = env_seen if env_seen is not None else set()
     seen_exec = exec_seen if exec_seen is not None else set()
+    specifier_reported = False
     decoded_line = _decode_systemd_escapes(line) if "\\" in line else line
     decoded_line_hit = (
         decoded_line != line
@@ -2065,7 +2134,10 @@ def _unit_path_hits(
         if _unresolved_specifier(value):
             # `%h/old-checkout` depends on the manager/user context we do not have here. Dropping
             # the value silently would call it clean; report the directive as unaudited instead.
-            if value.startswith(("/", "%", "~")):
+            if (
+                not specifier_reported
+                and (value.startswith(("/", "%", "~")) or "/" in value)
+            ):
                 found.append(
                     {
                         "file": str(unit),
@@ -2074,6 +2146,7 @@ def _unit_path_hits(
                         "text": f"{line.strip()[:120]} — uses a systemd specifier; NOT audited",
                     }
                 )
+                specifier_reported = True
             continue
         if value.startswith("~"):
             # `WorkingDirectory=~` resolves to the User='s home directory, which this audit does
@@ -2905,6 +2978,7 @@ def scan_repos(
                 ),
             }
         )
+    seen_hook_dirs: set[str] = set()
     for candidate in found:
         # A linked worktree or a submodule is a checkout whose Git metadata lives elsewhere. The
         # pointer is the only trace of that dependency, and git grep never reads it.
@@ -2913,7 +2987,9 @@ def scan_repos(
         hits.extend(scan_alternates(candidate, needle))
         # Configuration is a dependency too, and git never reports it as one.
         hits.extend(scan_git_config(candidate, needle))
-        hits.extend(scan_git_config_semantics(candidate, needle))
+        hits.extend(
+            scan_git_config_semantics(candidate, needle, seen_hook_dirs=seen_hook_dirs)
+        )
         hits.extend(scan_git_hooks(candidate, needle))
         hits.extend(scan_git_refs(candidate, needle))
         hits.extend(scan_git_common_dir(candidate, needle))
@@ -3220,7 +3296,9 @@ def normalize_needle(raw: str) -> str:
     ``--path "/srv/old "`` with a stray space from a copy-paste matched nothing anywhere and let
     the gate reach exit 0 "safe to remove" for a tree that live units still reference — the one
     way this tool must never be wrong. Whitespace is stripped, ``~`` expanded, ``.``/``..``
-    resolved and a trailing slash dropped.
+    resolved and a trailing slash dropped. The supplied spelling is kept; scanners additionally
+    search its resolved spelling, but an unrelated reverse symlink alias cannot be inferred from
+    the supplied path alone.
     """
     cleaned = (raw or "").strip()
     if not cleaned:
@@ -3291,7 +3369,12 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     parser.add_argument(
-        "--path", required=True, help="the absolute path that must disappear"
+        "--path",
+        required=True,
+        help=(
+            "the absolute path that must disappear; both its supplied and resolved spellings are "
+            "searched, but literal text using another symlink alias must use the supplied spelling"
+        ),
     )
     # No list defaults here: with action="append", argparse appends to the default, so a
     # caller scoping the scan would silently ALSO scan the host's real unit directories.
