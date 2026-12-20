@@ -155,7 +155,10 @@ gh api --paginate "repos/m0nklabs/oelala/pulls?state=open&per_page=100" \
   --jq '.[] | "\(.number)\t\(.draft)\t\(.head.ref)\t\(.title)"' | sort -n
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&per_page=100" \
   --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.title)"' | sort -n
-systemctl is-active oelala-backend oelala-frontend comfyui minio
+# The oelala units live in the operator's user manager on aikvm3; a bare system
+# `systemctl is-active` reports them inactive while they are running.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+systemctl --user is-active oelala-backend oelala-frontend oelala-storage comfyui minio
 ```
 
 - Dirty loop worktree → report and stop; never clean someone else's work.
@@ -184,7 +187,8 @@ gh api --paginate "repos/m0nklabs/oelala/pulls?state=open&sort=created&direction
   --jq '.[] | "\(.number)\t\(.created_at[0:10])\t\(.draft)\t\(.title)"' | sort -n
 gh api repos/m0nklabs/oelala/commits/main --jq '.sha[0:7]'   # did the base move since last run?
 gh run list  -R m0nklabs/oelala --limit 10 --json name,status,conclusion,createdAt
-systemctl is-active oelala-backend oelala-frontend comfyui minio
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+systemctl --user is-active oelala-backend oelala-frontend oelala-storage comfyui minio
 ```
 
 Write the result down as a table in the run report (§8). Two rules keep it honest:
