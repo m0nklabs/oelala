@@ -342,8 +342,12 @@ def _python_model_pack_names(code_root: Path) -> set[str]:
     return names
 
 
-def _model_pack_weight_names(inventory, pack_names: set[str]) -> set[str]:
+def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> set[str]:
     """Basenames of weights inside a directory named by a model-pack reference.
+
+    Only directory components *below* a model root count as pack names. Matching every ancestor
+    component would let an unrelated literal such as ``Section(name="models")`` (or ``name="home"``
+    for a root under ``/home``) protect every weight in the tree and hide prune candidates.
 
     A pack directory can be a symlink (``models/usedpack`` -> ``models/orphanpack``). Its target
     weights are inventoried under the target directory's lexical name, so a referenced alias must
@@ -356,11 +360,21 @@ def _model_pack_weight_names(inventory, pack_names: set[str]) -> set[str]:
     for path, _size, _allocated, is_link, target, _dev, _ino, _nlink in inventory:
         if is_link and target and path.name in pack_names:
             expanded.add(Path(target).name)
-    return {
-        path.name
-        for path, *_rest in inventory
-        if any(part in expanded for part in path.parent.parts)
-    }
+    roots = [Path(root) for root in model_roots]
+    matched: set[str] = set()
+    for path, *_rest in inventory:
+        parent = path.parent
+        root = None
+        for candidate in roots:
+            if parent.is_relative_to(candidate) and (
+                root is None or len(candidate.parts) > len(root.parts)
+            ):
+                root = candidate
+        if root is None:
+            continue
+        if any(part in expanded for part in parent.relative_to(root).parts):
+            matched.add(path.name)
+    return matched
 
 
 def _warn_missing(root: Path, label: str) -> None:
@@ -483,24 +497,35 @@ def _weight_inventory(
     return inventory
 
 
-def classify(model_roots, by_workflow: set[str], by_code: set[str], inventory=None) -> dict:
+def classify(
+    model_roots,
+    by_workflow: set[str],
+    by_code: set[str],
+    inventory=None,
+    aliases=None,
+) -> dict:
     """Split every weight into by-workflow / by-code / neither, plus a symlink bucket.
 
     ``bytes``/``total_bytes`` count **allocated disk bytes** once per filesystem inode (device +
     inode number): hard-linked paths are all listed and reference-checked by basename, but
     deleting one link frees no data while another remains. ``bytes["none"]`` is therefore the
     reclaimable part (an all-unreferenced inode whose every link is inside the scanned
-    inventory), and each unreferenced entry carries ``reclaimable`` accordingly. Logical sizes
-    are kept on entries (``size``) and in ``logical_bytes``/``total_logical_bytes`` for listings.
-    Symlinked weights are listed with their target and count as zero, because deleting a link
-    frees nothing. ``allocated_bytes_source`` labels the platform fallback when ``st_blocks`` is
-    unavailable.
+    inventory), and each unreferenced entry carries ``reclaimable`` accordingly; a filesystem
+    that reports ``st_ino == 0`` has no inode identity to group by, so each path is counted as
+    its own inode. Logical sizes are kept on entries (``size``) and in
+    ``logical_bytes``/``total_logical_bytes`` for listings. Symlinked weights are listed with
+    their target and count as zero, because deleting a link frees nothing.
+    ``allocated_bytes_source`` labels the platform fallback when ``st_blocks`` is unavailable.
 
     ``inventory``, when supplied, is the already-captured snapshot from ``_weight_inventory``
-    so classification cannot see a different tree than the searches did.
+    so classification cannot see a different tree than the searches did. ``aliases``, when
+    supplied, is the matching ``_linked_weight_aliases`` result so ``main`` reuses the single
+    linked-tree walk it already performed for the candidate names.
     """
     buckets = {"workflow": [], "code": [], "none": [], "symlink": []}
     entries = inventory if inventory is not None else _weight_inventory(model_roots)
+    if aliases is None:
+        aliases = _linked_weight_aliases(model_roots)
     # A referenced symlink alias names the weight its target provides. Propagate the reference
     # to the resolved target's basename before classifying regular weights, otherwise the target
     # is reported unreferenced and "reclaimable" while deleting it breaks the referenced alias.
@@ -514,7 +539,7 @@ def classify(model_roots, by_workflow: set[str], by_code: set[str], inventory=No
             workflow_refs.add(target_name)
         elif path.name in code_refs:
             code_refs.add(target_name)
-    for alias_name, target_name in _linked_weight_aliases(model_roots):
+    for alias_name, target_name in aliases:
         if alias_name in workflow_refs:
             workflow_refs.add(target_name)
         elif alias_name in code_refs:
@@ -544,7 +569,10 @@ def classify(model_roots, by_workflow: set[str], by_code: set[str], inventory=No
         buckets[bucket].append(entry)
         buckets_for.append(bucket)
         placed.append(entry)
-        key = (dev, ino)
+        # st_ino == 0 means the filesystem provides no inode identity (some network/FAT
+        # mounts): grouping on (dev, 0) would collapse every distinct weight into one inode
+        # and understate both the total and the reclaimable bytes, so key per entry instead.
+        key = (dev, ino) if ino else (-1, index)
         inode_groups.setdefault(key, []).append(index)
         inode_sizes[key] = size
         inode_allocated[key] = allocated
@@ -682,7 +710,9 @@ def main(argv=None) -> int:
     candidates = {path.name for path, *_rest in inventory} | {alias for alias, _ in aliases}
     by_workflow = collect_references(workflows_root, ("*.json",), candidates)
     by_code = collect_references(code_root, ("*.py",), candidates)
-    by_code |= _model_pack_weight_names(inventory, _python_model_pack_names(code_root))
+    by_code |= _model_pack_weight_names(
+        inventory, _python_model_pack_names(code_root), model_roots
+    )
     for registry in registry_roots:
         if registry.is_dir():
             by_code |= collect_references(
@@ -696,7 +726,9 @@ def main(argv=None) -> int:
                 continue
             text = _read_text(registry)
             by_code |= {name for name in candidates if name in text}
-    report = classify(model_roots, by_workflow, by_code, inventory=inventory)
+    report = classify(
+        model_roots, by_workflow, by_code, inventory=inventory, aliases=aliases
+    )
 
     if args.json:
         print(json.dumps(report, indent=2))

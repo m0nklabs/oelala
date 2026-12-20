@@ -38,6 +38,9 @@
   are counted once per inode. An unreferenced entry carries `reclaimable`, which is zero when a
   referenced hard link or a link outside the scanned roots survives; `bytes["none"]` sums only
   what deleting the unreferenced set would actually free.
+- A filesystem reporting `st_ino == 0` falls back to a per-entry identity instead of grouping
+  every weight under `(dev, 0)`, which understated `total_bytes`/`bytes["none"]` and marked
+  most entries reclaimable 0.
 - A workflow or code reference to a file-symlink alias now propagates to the regular target it
   resolves to before classification: previously the alias sat in the symlink bucket while its
   target was reported unreferenced and reclaimable, and deleting the target broke the referenced
@@ -45,11 +48,16 @@
 - Linked directory trees are traversed for alias-to-target metadata only (with cycle
   protection and zero storage contribution); alias basenames join the reference search and a
   workflow/code reference to a linked alias now protects its resolved target.
+- The linked-tree alias map is computed once in `main` and passed into `classify`, so
+  classification reuses the same aliases the reference search used instead of traversing
+  linked trees a second time.
 - Python string constants are decoded with `ast.parse` before reference matching, like JSON
   escapes; `"model\u0020v1.safetensors"` finds `model v1.safetensors` while raw text stays the
   fallback.
 - Model packs loaded by directory name (`FaceAnalysis(name="buffalo_l")`) expand to their
   constituent weight files instead of leaving them reclaimable.
+- Model-pack matching only considers directory components below a model root: unrelated
+  `name="models"` / `name="home"` literals no longer mark every weight code-referenced.
 - Reclaim totals use allocated disk bytes (`st_blocks * 512`, with a labelled logical-size
   fallback): a sparse checkpoint reports its logical `size` but zero `reclaimable`/allocated
   bytes; `bytes`/`total_bytes` are allocated, `logical_bytes`/`total_logical_bytes` are kept.

@@ -6,6 +6,7 @@ and (b) it must not count symlinked weights as reclaimable bytes, because deleti
 nothing. Both were real bugs during development; these tests pin them.
 """
 
+import errno
 import json
 import os
 import subprocess
@@ -221,31 +222,34 @@ def test_a_single_file_can_be_a_root(tmp_path):
 
 
 def test_a_vanishing_weight_file_does_not_abort_the_walk(tmp_path, monkeypatch):
-    """The race is between the walk and the stat; simulate it where it happens.
+    """The race is between is_file() and the guarded stat() in _describe_weight.
 
-    is_symlink() runs first and needs no stat, so patching stat for that one path makes the
-    guarded stat() fail — which is precisely the case the except clause exists for.
+    Path.is_file() swallows ENOENT and returns False, which used to exit before the guarded
+    stat() was reached. Force is_file() true for the vanishing path so the guarded stat() is
+    actually exercised.
     """
     models = tmp_path / "models"
     _write(models / "vanishing.safetensors", "x" * 4)
     _write(models / "stays.safetensors", "x" * 6)
 
-    import os as _os
-
     real_stat = Path.stat
+    real_is_file = Path.is_file
 
     def flaky_stat(self, *args, **kwargs):
         if self.name == "vanishing.safetensors":
-            raise FileNotFoundError(
-                _os.errno.ENOENT if hasattr(_os, "errno") else 2, "gone", str(self)
-            )
+            raise FileNotFoundError(errno.ENOENT, "gone", str(self))
         return real_stat(self, *args, **kwargs)
 
+    def optimistic_is_file(self, *args, **kwargs):
+        if self.name == "vanishing.safetensors":
+            return True
+        return real_is_file(self, *args, **kwargs)
+
     monkeypatch.setattr(Path, "stat", flaky_stat)
+    monkeypatch.setattr(Path, "is_file", optimistic_is_file)
 
     result = report.classify([models], set(), set())
 
-    monkeypatch.undo()
     assert [Path(e["path"]).name for e in result["unreferenced"]] == [
         "stays.safetensors"
     ]
@@ -395,32 +399,35 @@ def test_an_unreadable_reference_directory_warns_instead_of_vanishing(
 
 
 def test_walk_errors_in_model_trees_are_reported(tmp_path, monkeypatch, capsys):
-    """_iter_weight_files and _tree_size must not silently skip unreadable directories."""
+    """_iter_weight_files and _tree_size must each install os.walk(onerror=…).
+
+    Calling the two functions directly pins each guard; asserting len(warnings) >= 2 after
+    classify() could not tell one missing guard from the several walks classify performs.
+    """
     models = tmp_path / "models"
     _write(models / "kept.safetensors", "x" * 8)
-    target = tmp_path / "real-models"
-    _write(target / "linked.safetensors", "x" * 16)
-    (models / "linked").symlink_to(target, target_is_directory=True)
-    error = PermissionError(13, "Permission denied", str(models))
-    import os as _os
+    error = PermissionError(errno.EACCES, "Permission denied", str(models))
 
-    real_walk = _os.walk
+    real_walk = os.walk
 
     def failing_walk(top, *args, **kwargs):
         onerror = kwargs.pop("onerror", None)
-        for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
-            yield dirpath, dirnames, filenames
+        yield from real_walk(top, *args, **kwargs)
         if onerror is not None:
             onerror(error)
 
     monkeypatch.setattr(report.os, "walk", failing_walk)
 
-    result = report.classify([models], set(), set())
-    captured = capsys.readouterr()
-    warnings = [line for line in captured.err.splitlines() if "cannot traverse" in line]
+    entries = list(report._iter_weight_files(models))
+    iter_err = capsys.readouterr().err
+    assert [Path(entry[0]).name for entry in entries] == ["kept.safetensors"]
+    assert "cannot traverse" in iter_err
+    assert str(models) in iter_err
 
-    assert result["total_bytes"] == _allocated(models / "kept.safetensors"), result
-    assert len(warnings) >= 2, captured.err
+    assert report._tree_size(models) == 8
+    size_err = capsys.readouterr().err
+    assert "cannot traverse" in size_err
+    assert str(models) in size_err
 
 
 def test_a_dangling_weight_symlink_can_be_the_models_root(tmp_path):
@@ -753,6 +760,157 @@ def test_a_symlinked_model_pack_directory_protects_its_target_weights(tmp_path):
     assert payload["unreferenced"] == []
     assert payload["bytes"]["none"] == 0
     assert payload["total_bytes"] == _allocated(first) + _allocated(second)
+
+
+def test_a_pack_name_matching_the_root_or_an_ancestor_protects_nothing(tmp_path):
+    """Unrelated name= literals equal to the root or an ancestor must not match every weight.
+
+    ``Section(name="models")`` or ``name="home"`` matched any path under ``…/home/models/…``;
+    only directory components below a model root count as pack names.
+    """
+    models = tmp_path / "home" / "models"
+    first = _write(models / "orphan.safetensors", "x" * 12)
+    second = _write(models / "nested" / "nested.ckpt", "x" * 24)
+    code = tmp_path / "code"
+    _write(
+        code / "ui.py",
+        'Section(name="models")\nHeader(name="home")\nLoader(name="nested")\n',
+    )
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(empty),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert [Path(e["path"]).name for e in payload["unreferenced"]] == [
+        "orphan.safetensors"
+    ]
+    assert [Path(e["path"]).name for e in payload["by_code"]] == ["nested.ckpt"]
+    assert payload["bytes"]["none"] == _allocated(first)
+    assert payload["total_bytes"] == _allocated(first) + _allocated(second)
+
+
+def test_zero_inode_filesystems_do_not_collapse_every_weight_into_one_group(
+    tmp_path, monkeypatch
+):
+    """st_ino == 0 gives no inode identity; grouping on (dev, 0) merged distinct weights."""
+    models = tmp_path / "models"
+    first = _write(models / "first.safetensors", "x" * 100)
+    second = _write(models / "second.safetensors", "y" * 200)
+    real_stat = Path.stat
+
+    class ZeroInodeStat:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            if name == "st_ino":
+                return 0
+            return getattr(self._real, name)
+
+    def zero_inode_stat(self, *args, **kwargs):
+        return ZeroInodeStat(real_stat(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "stat", zero_inode_stat)
+
+    result = report.classify([models], set(), set())
+
+    expected = _allocated(first) + _allocated(second)
+    assert result["total_bytes"] == expected
+    assert result["bytes"]["none"] == expected
+    assert [entry["reclaimable"] for entry in result["unreferenced"]] == [
+        _allocated(first),
+        _allocated(second),
+    ]
+
+
+def test_classify_reuses_supplied_aliases_without_rewalking(tmp_path, monkeypatch):
+    """classify must not traverse linked trees again when main supplies the alias map."""
+    models = tmp_path / "models"
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "used.safetensors").symlink_to(target)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    aliases = {("used.safetensors", "orphan.safetensors")}
+
+    def fail_aliases(_model_roots):
+        raise AssertionError("classify rewalked linked trees despite supplied aliases")
+
+    monkeypatch.setattr(report, "_linked_weight_aliases", fail_aliases)
+
+    result = report.classify([models], {"used.safetensors"}, set(), aliases=aliases)
+
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == [
+        "orphan.safetensors"
+    ]
+    assert result["unreferenced"] == []
+    assert result["bytes"]["none"] == 0
+
+
+def test_main_computes_linked_aliases_once(tmp_path, monkeypatch, capsys):
+    """main walks linked trees once and reuses that alias map for classification."""
+    models = tmp_path / "models"
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "used.safetensors").symlink_to(target)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "linked/used.safetensors"}')
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    calls = []
+    real_aliases = report._linked_weight_aliases
+
+    def counting_aliases(model_roots):
+        calls.append(list(model_roots))
+        return real_aliases(model_roots)
+
+    monkeypatch.setattr(report, "_linked_weight_aliases", counting_aliases)
+
+    status = report.main(
+        [
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+            "--json",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert status == 0, payload
+    assert len(calls) == 1
+    assert [Path(e["path"]).name for e in payload["by_workflow"]] == [
+        "orphan.safetensors"
+    ]
 
 
 def test_sparse_weight_reclaims_allocated_bytes_not_logical_size(tmp_path):
