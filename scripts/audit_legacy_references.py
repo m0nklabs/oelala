@@ -34,7 +34,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.31"
+VERSION = "1.1.32"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -204,7 +204,25 @@ REPO_SEARCH_SKIP = {
 #: ``git grep --no-exclude-standard`` both enumerate gitignored trees such as ``node_modules`` and
 #: ``.venv``, which is slow and can overflow ``MAX_INVENTORY_OUTPUT``. Excluding them with pathspecs
 #: keeps root-level ignored files like ``.env`` searchable while skipping these names at any depth.
-REPO_VENDOR_DIR_NAMES = frozenset((SKIP_DIR_NAMES | REPO_SEARCH_SKIP) - {".git"})
+#: Deliberately narrower than SKIP_DIR_NAMES: source directories such as ``models``, ``build``,
+#: ``dist``, ``checkpoints`` and ``.local`` can hold tracked references and must stay searchable.
+REPO_VENDOR_DIR_NAMES = frozenset(
+    {
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "venvs",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".cache",
+        ".npm-global",
+        ".npm-global-dshtest",
+        "site-packages",
+        ".next",
+        "_work",
+    }
+)
 
 TEXT_SUFFIXES = {
     ".service",
@@ -1584,7 +1602,11 @@ def _decode_systemd_escapes(value: str) -> str:
             out.append(chr(int(value[index + 2 : index + 6], 16)))
             index += 6
         elif nxt == "U" and re.fullmatch(r"[0-9A-Fa-f]{8}", value[index + 2 : index + 10]):
-            out.append(chr(int(value[index + 2 : index + 10], 16)))
+            codepoint = int(value[index + 2 : index + 10], 16)
+            if codepoint <= 0x10FFFF:
+                out.append(chr(codepoint))
+            else:
+                out.append(value[index : index + 10])
             index += 10
         else:
             out.append(char)
@@ -2092,18 +2114,7 @@ def scan_file(
     if not stat.S_ISREG(mode):
         return hits
     try:
-        if path.stat().st_size > MAX_SCAN_BYTES:
-            # Skipping it silently would call an uninspected file clean; the recorded link hit is a
-            # known dependency and must not be discarded by the note (exit 1, not 6).
-            return [
-                *hits,
-                {
-                    "file": str(path),
-                    "line": 0,
-                    "status": True,
-                    "text": f"larger than {MAX_SCAN_BYTES} bytes; NOT audited",
-                },
-            ]
+        oversized = path.stat().st_size > MAX_SCAN_BYTES
     except FileNotFoundError:
         return hits
     except OSError as exc:
@@ -2114,6 +2125,37 @@ def scan_file(
                 "line": 0,
                 "status": True,
                 "text": f"size could not be read ({exc.__class__.__name__}); NOT audited",
+            },
+        ]
+    if oversized:
+        # An oversized binary (e.g. /usr/bin/python3) is data, not an unaudited text file: probe
+        # the first bytes for NUL before emitting the note that would force exit 6.
+        try:
+            with path.open("rb") as handle:
+                head = handle.read(min(2048, MAX_SCAN_BYTES + 1))
+        except FileNotFoundError:
+            return hits
+        except OSError as exc:
+            return [
+                *hits,
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": f"could not be probed for content ({exc.__class__.__name__}); NOT audited",
+                },
+            ]
+        if b"\x00" in head:
+            return hits
+        # Skipping it silently would call an uninspected text file clean; the recorded link hit is a
+        # known dependency and must not be discarded by the note (exit 1, not 6).
+        return [
+            *hits,
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"larger than {MAX_SCAN_BYTES} bytes; NOT audited",
             },
         ]
     probe = _is_probably_text(path)
@@ -2388,7 +2430,19 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     root = Path(proc_root)
     if not root.is_dir():
         return hits
-    for entry in root.iterdir():
+    try:
+        entries = list(root.iterdir())
+    except OSError as exc:
+        return [
+            *hits,
+            {
+                "file": str(root),
+                "line": 0,
+                "status": True,
+                "text": f"process root could not be listed ({exc.__class__.__name__}); NOT audited",
+            },
+        ]
+    for entry in entries:
         if not entry.name.isdigit() or entry.name in {str(p) for p in SELF_PIDS}:
             continue
         cwd = ""
@@ -2997,7 +3051,7 @@ def collect(args) -> dict:
         "cron": scan_cron(
             cron, args.crontab_lines, needle, getattr(args, "crontab_note", "")
         ),
-        "processes": scan_processes(Path(proc_root), needle) if proc_root else [],
+        "processes": scan_processes(Path(proc_root).expanduser(), needle) if proc_root else [],
         # None means "not scanned" — reporting it as an empty list would read as "checked,
         # clean", which is the one mistake a deletion gate must never make.
         "repos": scan_repos(Path(repos_root).expanduser(), needle, exclude=root)
@@ -3076,7 +3130,12 @@ def main(argv=None) -> int:
         args.crontab_note = ""
         try:
             completed = subprocess.run(
-                ["crontab", "-l"], capture_output=True, text=True, timeout=30
+                ["crontab", "-l"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
             )
         except (OSError, subprocess.SubprocessError) as error:
             args.crontab_note = f"the user crontab could not be read ({error.__class__.__name__})"

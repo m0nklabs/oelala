@@ -18,3 +18,19 @@
   so a lone surrogate from a non-UTF-8 filename no longer raises UnicodeEncodeError.
 - **Nested symlinks are reported once.** `_scan_tree` passes `check_links=False` after judging the
   link itself, and `scan_git_refs` no longer walks the same refs tree twice when common == gitdir.
+- **Repository pruning keeps source directories.** The vendor pathspec list is now restricted to
+  unambiguous vendor/cache names (`node_modules`, `__pycache__`, `.venv`, `venv`, `venvs`,
+  `.mypy_cache`, `.pytest_cache`, `.cache`, `.npm-global*`, `site-packages`, `.next`, `_work`);
+  tracked references under `models/`, `build/`, `dist/`, `checkpoints/` and `.local/` are found
+  again while ignored `node_modules` stays excluded.
+- **Tilde process roots are expanded.** `collect()` now calls `expanduser()` on `--proc-root` before
+  scanning, so `--proc-root '~/proc'` does not silently scan nothing.
+- **Oversized binaries are skipped.** `scan_file()` probes the first bytes for NUL before emitting
+  the oversized-file status note, so a >2 MB binary such as `/usr/bin/python3` no longer forces
+  exit 6; oversized text files are still reported as unaudited.
+- **Unreadable process roots are incomplete.** `scan_processes()` catches listing errors and emits
+  a status note instead of raising `PermissionError` and aborting with a traceback.
+- **Non-UTF-8 crontabs do not abort.** `crontab -l` output is decoded with `errors="replace"`, so a
+  stray non-UTF-8 byte cannot raise `UnicodeDecodeError` and kill the gate.
+- **Out-of-range `\U` escapes stay raw.** `_decode_systemd_escapes()` bounds 8-hex `\U` escapes to
+  `0x10FFFF` and keeps the original escape text for larger values instead of calling `chr()`.

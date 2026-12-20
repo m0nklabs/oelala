@@ -61,6 +61,20 @@ def test_scan_file_skips_binary(tmp_path):
     assert audit.scan_file(binary, NEEDLE) == []
 
 
+def test_oversized_binaries_are_skipped_before_the_size_note(tmp_path):
+    """An oversized extensionless binary is data, not an unaudited text file driving exit 6."""
+    binary = tmp_path / "python3"
+    with binary.open("wb") as handle:
+        handle.write(b"\x7fELF\x00" + b"x" * audit.MAX_SCAN_BYTES)
+    text = tmp_path / "big.txt"
+    with text.open("wb") as handle:
+        handle.write(b"x" * (audit.MAX_SCAN_BYTES + 1))
+
+    assert audit.scan_file(binary, NEEDLE) == []
+    hits = audit.scan_file(text, NEEDLE)
+    assert hits and hits[0].get("status") and "larger than" in hits[0]["text"], hits
+
+
 def test_scan_tree_skips_vendor_and_model_directories(tmp_path):
     _write(tmp_path / "keep" / "a.conf", NEEDLE)
     _write(tmp_path / "models" / "b.conf", NEEDLE)  # skipped by name
@@ -454,6 +468,57 @@ def test_unreadable_processes_are_summarised_not_listed(tmp_path, monkeypatch):
     assert "3 process(es)" in hits[0]["text"]
 
 
+def test_an_unreadable_proc_root_is_a_status_note(tmp_path, monkeypatch, capsys):
+    """A proc root that cannot be listed must be incomplete coverage, not a traceback."""
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    real_iterdir = Path.iterdir
+
+    def denied(self):
+        if self == proc:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+
+    hits = audit.scan_processes(proc, NEEDLE)
+    assert hits and hits[0].get("status") and "NOT audited" in hits[0]["text"], hits
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code = audit.main([
+        "--path", NEEDLE, "--proc-root", str(proc),
+        "--units-dir", str(empty), "--cron-dir", str(empty),
+        "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert report["notes"], report
+
+
+def test_a_tilde_proc_root_is_expanded_before_scanning(tmp_path, monkeypatch, capsys):
+    proc = tmp_path / "proc"
+    pid = proc / "424242"
+    pid.mkdir(parents=True)
+    (pid / "cwd").symlink_to(NEEDLE + "/src")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", NEEDLE, "--proc-root", "~/proc",
+        "--units-dir", str(empty), "--cron-dir", str(empty),
+        "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any("424242" in hit["file"] for hit in report["processes"]), report
+
+
 def test_a_partial_audit_does_not_exit_zero(tmp_path):
     """Exit 0 means "clean audit"; a root that was never scanned must not produce it."""
     empty = tmp_path / "empty"
@@ -798,6 +863,16 @@ def test_no_crontab_for_this_user_is_a_complete_answer(tmp_path):
 def test_a_readable_crontab_is_scanned(tmp_path):
     result = _run_with_crontab(tmp_path, "#!/bin/sh\nexit 0\n")
     assert result.returncode == 0, (result.returncode, result.stdout[-400:])
+
+
+def test_a_non_utf8_crontab_is_decoded_instead_of_aborting(tmp_path):
+    result = _run_with_crontab(
+        tmp_path,
+        "#!/bin/sh\nprintf '# \\377\\n'\nexit 0\n",
+    )
+    assert result.returncode == 0, (result.returncode, result.stdout[-400:], result.stderr[-400:])
+    assert "safe to remove" in result.stdout
+    assert "Traceback" not in result.stderr
 
 
 def test_admin_user_units_are_scanned_by_default():
@@ -1358,6 +1433,31 @@ def test_repo_vendor_trees_are_excluded_but_root_ignored_files_stay_searchable(t
         "node_modules" in hit["file"] or ".venv" in hit["file"] for hit in refs
     ), hits
     assert not any(hit.get("status") for hit in hits), hits
+
+
+def test_repo_vendor_pathspec_keeps_source_directories_searchable(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / ".gitignore", "node_modules/\n")
+    relative_paths = [
+        "app/models/config.py",
+        "build/deploy.sh",
+        "dist/bundle.js",
+        "checkpoints/state.json",
+        ".local/state.txt",
+    ]
+    for index, relative in enumerate(relative_paths):
+        _write(repo / relative, f"{NEEDLE} {index}\n")
+    _write(repo / "node_modules" / "dep" / "package.json", f"{NEEDLE}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "app", "build", "dist", "checkpoints", ".local"], check=True)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    files = [hit["file"] for hit in hits if not hit.get("status") and not hit.get("policy")]
+    for relative in relative_paths:
+        assert any(path.endswith("/" + relative) for path in files), (relative, hits)
+    assert not any("node_modules" in path for path in files), hits
 
 
 def test_a_symlink_read_failure_is_not_a_clean_file(tmp_path, monkeypatch):
@@ -3881,6 +3981,21 @@ def test_a_systemd_escaped_directive_path_is_decoded(tmp_path, capsys):
 
     assert code == 1, report
     assert any(hit["file"] == str(unit) and hit["line"] == 2 for hit in report["units"]), report
+
+
+def test_an_out_of_range_unicode_escape_is_kept_raw(tmp_path):
+    """`\\UFFFFFFFF` exceeds U+10FFFF; chr() raised ValueError and aborted the scan."""
+    assert audit._decode_systemd_escapes(r"/opt/\UFFFFFFFF/app") == r"/opt/\UFFFFFFFF/app"
+    assert audit._decode_systemd_escapes(r"\U0010FFFF") == "\U0010FFFF"
+    units = tmp_path / "units"
+    _write(
+        units / "app.service",
+        "[Service]\nWorkingDirectory=/opt/\\UFFFFFFFF/app\n",
+    )
+
+    hits = audit.scan_units([units], NEEDLE)
+
+    assert not any(not hit.get("status") for hit in hits), hits
 
 
 @pytest.mark.parametrize("relative", [False, True])
