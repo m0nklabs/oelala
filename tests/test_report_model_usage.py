@@ -810,6 +810,62 @@ def test_a_pack_name_matching_the_root_or_an_ancestor_protects_nothing(tmp_path)
     assert payload["total_bytes"] == _allocated(first) + _allocated(second)
 
 
+def test_a_models_root_that_is_itself_a_pack_directory_protects_its_weights(tmp_path):
+    """A pack used directly as --models-root must still expand to its direct child weights."""
+    pack = tmp_path / "models" / "insightface" / "models" / "buffalo_l"
+    first = _write(pack / "w600k_r50.onnx", "x" * 30)
+    second = _write(pack / "det_10g.onnx", "x" * 20)
+    code = tmp_path / "code"
+    _write(code / "face.py", 'FaceAnalysis(name="buffalo_l", root="/models")\n')
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--models-root",
+            str(pack),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(empty),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert sorted(Path(e["path"]).name for e in payload["by_code"]) == [
+        "det_10g.onnx",
+        "w600k_r50.onnx",
+    ]
+    assert payload["unreferenced"] == []
+    assert payload["bytes"]["none"] == 0
+    assert payload["total_bytes"] == _allocated(first) + _allocated(second)
+
+
+@pytest.mark.parametrize(
+    "root_name", ["models", "checkpoints", "loras", "ComfyUI", "home"]
+)
+def test_generic_container_root_names_do_not_protect_direct_children(
+    tmp_path, root_name
+):
+    """A name= literal equal to a generic container root must not hide its direct weights."""
+    root = tmp_path / root_name
+    _write(root / "orphan.safetensors", "x" * 10)
+    inventory = report._weight_inventory([root])
+
+    assert report._model_pack_weight_names(inventory, {root_name}, [root]) == set()
+
+
 def test_zero_inode_filesystems_do_not_collapse_every_weight_into_one_group(
     tmp_path, monkeypatch
 ):

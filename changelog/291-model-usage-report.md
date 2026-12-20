@@ -57,7 +57,10 @@
 - Model packs loaded by directory name (`FaceAnalysis(name="buffalo_l")`) expand to their
   constituent weight files instead of leaving them reclaimable.
 - Model-pack matching only considers directory components below a model root: unrelated
-  `name="models"` / `name="home"` literals no longer mark every weight code-referenced.
+  `name="models"` / `name="home"` literals no longer mark every weight code-referenced. A
+  `--models-root` that is itself a pack directory (`.../models/insightface/models/buffalo_l`)
+  still matches its own basename for direct child weights unless that basename is a generic
+  container name (`models`, `checkpoints`, `loras`, `ComfyUI`, `home`).
 - Reclaim totals use allocated disk bytes (`st_blocks * 512`, with a labelled logical-size
   fallback): a sparse checkpoint reports its logical `size` but zero `reclaimable`/allocated
   bytes; `bytes`/`total_bytes` are allocated, `logical_bytes`/`total_logical_bytes` are kept.
