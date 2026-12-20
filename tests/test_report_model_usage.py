@@ -771,10 +771,12 @@ def test_a_pack_name_matching_the_root_or_an_ancestor_protects_nothing(tmp_path)
     models = tmp_path / "home" / "models"
     first = _write(models / "orphan.safetensors", "x" * 12)
     second = _write(models / "nested" / "nested.ckpt", "x" * 24)
+    third = _write(models / "checkpoints" / "loose.ckpt", "x" * 36)
     code = tmp_path / "code"
     _write(
         code / "ui.py",
-        'Section(name="models")\nHeader(name="home")\nLoader(name="nested")\n',
+        'Section(name="models")\nHeader(name="home")\nLoader(name="nested")\n'
+        'Saver(name="checkpoints")\n',
     )
     workflows = tmp_path / "workflows"
     workflows.mkdir()
@@ -802,12 +804,13 @@ def test_a_pack_name_matching_the_root_or_an_ancestor_protects_nothing(tmp_path)
 
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(completed.stdout)
-    assert [Path(e["path"]).name for e in payload["unreferenced"]] == [
-        "orphan.safetensors"
+    assert sorted(Path(e["path"]).name for e in payload["unreferenced"]) == [
+        "loose.ckpt",
+        "orphan.safetensors",
     ]
     assert [Path(e["path"]).name for e in payload["by_code"]] == ["nested.ckpt"]
-    assert payload["bytes"]["none"] == _allocated(first)
-    assert payload["total_bytes"] == _allocated(first) + _allocated(second)
+    assert payload["bytes"]["none"] == _allocated(first) + _allocated(third)
+    assert payload["total_bytes"] == _allocated(first) + _allocated(second) + _allocated(third)
 
 
 def test_a_models_root_that_is_itself_a_pack_directory_protects_its_weights(tmp_path):

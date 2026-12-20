@@ -348,9 +348,10 @@ def _python_model_pack_names(code_root: Path) -> set[str]:
 def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> set[str]:
     """Basenames of weights inside a directory named by a model-pack reference.
 
-    Only directory components *below* a model root count as pack names. Matching every ancestor
-    component would let an unrelated literal such as ``Section(name="models")`` (or ``name="home"``
-    for a root under ``/home``) protect every weight in the tree and hide prune candidates.
+    Only directory components *below* a model root count as pack names, and generic container names
+    never count at any depth. Matching every ancestor component would let an unrelated literal such
+    as ``Section(name="models")`` (or ``name="home"`` for a root under ``/home``) protect every
+    weight in the tree and hide prune candidates.
     A model root that is itself a pack directory (for example
     ``--models-root .../models/insightface/models/buffalo_l``) must still match its direct child
     weights; its own basename counts unless it is a generic container name such as ``models``.
@@ -379,7 +380,10 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
         if root is None:
             continue
         relative_parts = parent.relative_to(root).parts
-        if any(part in expanded for part in relative_parts):
+        if any(
+            part in expanded and part.casefold() not in GENERIC_MODEL_CONTAINER_NAMES
+            for part in relative_parts
+        ):
             matched.add(path.name)
         elif (
             parent == root
