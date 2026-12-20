@@ -48,6 +48,18 @@ GENERIC_MODEL_CONTAINER_NAMES = {"models", "checkpoints", "loras", "comfyui", "h
 ST_BLOCKS_SUPPORTED = hasattr(os.stat_result, "st_blocks")
 
 
+def _warn_unresolved_symlink(path: Path, exc: Exception) -> None:
+    """Warn about a symlink whose ``resolve()`` failed instead of aborting the report.
+
+    Python <=3.12 raises RuntimeError for a symlink loop, newer versions ELOOP; one malformed
+    link must not abort the report, but silently dropping it would hide it.
+    """
+    print(
+        f"warning: cannot resolve symlink {path} ({exc.__class__.__name__}); entry omitted",
+        file=sys.stderr,
+    )
+
+
 def _describe_weight(path: Path):
     """``(path, size, allocated, is_symlink, target, dev, ino, nlink)`` for one weight, or ``None``.
 
@@ -64,13 +76,7 @@ def _describe_weight(path: Path):
         try:
             target = path.resolve()
         except (OSError, RuntimeError) as exc:
-            # Python <=3.12 raises RuntimeError for a symlink loop, newer versions ELOOP; one
-            # malformed link must not abort the report, but silently dropping it would hide it.
-            print(
-                f"warning: cannot resolve symlink {path} ({exc.__class__.__name__}); "
-                "entry omitted",
-                file=sys.stderr,
-            )
+            _warn_unresolved_symlink(path, exc)
             return None
         try:
             size = target.stat().st_size if target.exists() else 0
@@ -104,13 +110,22 @@ def _warn_walk_error(error: OSError) -> None:
 
 
 def _tree_size(root: Path) -> int:
-    """Total size of the files under ``root``, summing through symlinked directories once."""
+    """Total size of the regular files under ``root``, summing through linked directories once.
+
+    Symlinked files are skipped: counting their target's size would double a weight that is also
+    present in the tree, or include bytes already counted under the scanned model roots.
+    """
     total = 0
     seen: set[str] = set()
     for dirpath, _dirnames, filenames in os.walk(
         root, followlinks=True, onerror=_warn_walk_error
     ):
-        real = str(Path(dirpath).resolve())
+        try:
+            real = str(Path(dirpath).resolve())
+        except (OSError, RuntimeError) as exc:
+            _warn_unresolved_symlink(Path(dirpath), exc)
+            _dirnames[:] = []
+            continue
         if real in seen:
             # A symlink cycle comes back to a directory already summed: stop descending here
             # rather than relying on the `seen` check at the next level.
@@ -120,7 +135,7 @@ def _tree_size(root: Path) -> int:
         for name in filenames:
             try:
                 path = Path(dirpath) / name
-                if path.is_symlink() and not path.exists():
+                if path.is_symlink():
                     continue
                 total += path.stat().st_size
             except OSError:
@@ -142,7 +157,11 @@ def _iter_weight_files(root: Path):
     # root used to disappear because both is_file() and is_dir() return False for it.
     if root.is_symlink():
         if root.is_dir():
-            target = root.resolve()
+            try:
+                target = root.resolve()
+            except (OSError, RuntimeError) as exc:
+                _warn_unresolved_symlink(root, exc)
+                return
             yield root, _tree_size(target), 0, True, str(target), 0, 0, 0
             return
         described = _describe_weight(root)
@@ -169,12 +188,16 @@ def _iter_weight_files(root: Path):
         for name in list(dirnames):
             candidate = current / name
             if candidate.is_symlink():
-                target = candidate.resolve()
+                dirnames.remove(name)
+                try:
+                    target = candidate.resolve()
+                except (OSError, RuntimeError) as exc:
+                    _warn_unresolved_symlink(candidate, exc)
+                    continue
                 # Report what is behind the link so the disk math stays honest, without counting
                 # it in the total: deleting the link frees none of it.
                 size = _tree_size(target)
                 yield candidate, size, 0, True, str(target), 0, 0, 0
-                dirnames.remove(name)
         for name in sorted(filenames):
             path = current / name
             if path.suffix.lower() not in WEIGHT_SUFFIXES:

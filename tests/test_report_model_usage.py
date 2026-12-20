@@ -303,6 +303,31 @@ def test_a_symlinked_model_directory_is_reported_not_silently_skipped(tmp_path):
     assert result["total_bytes"] == 0
 
 
+def test_tree_size_does_not_count_a_file_symlink_beside_its_target(tmp_path):
+    """A file symlink must not add its target's size a second time to the linked-tree figure."""
+    tree = tmp_path / "tree"
+    target = _write(tree / "target.safetensors", "x" * 64)
+    (tree / "alias.safetensors").symlink_to(target)
+
+    assert report._tree_size(tree) == 64
+
+
+def test_a_linked_directory_does_not_count_links_to_scanned_weights(tmp_path):
+    """A link inside a linked directory pointing at a scanned weight is not part of its size."""
+    models = tmp_path / "models"
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    _write(elsewhere / "extra.safetensors", "y" * 30)
+    (elsewhere / "used.safetensors").symlink_to(target)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked"]
+    assert result["symlinked"][0]["size"] == 30
+    assert result["total_bytes"] == _allocated(target)
+
+
 def test_the_no_flag_invocation_resolves_the_defaults():
     """The documented primary usage must not crash: it resolves the checkout-relative seam."""
     completed = subprocess.run(
@@ -539,6 +564,37 @@ def test_a_looped_weight_symlink_is_warned_not_fatal(tmp_path, monkeypatch, caps
     ]
     assert "cannot resolve symlink" in captured.err
     assert str(first) in captured.err or str(second) in captured.err
+
+
+def test_an_unresolvable_linked_directory_warns_instead_of_aborting(
+    tmp_path, monkeypatch, capsys
+):
+    """A directory symlink whose resolve() fails mid-walk must warn and skip, not abort."""
+    models = tmp_path / "models"
+    _write(models / "kept.safetensors", "x" * 8)
+    elsewhere = tmp_path / "elsewhere"
+    _write(elsewhere / "behind.safetensors", "y" * 16)
+    linked = models / "linked"
+    linked.symlink_to(elsewhere, target_is_directory=True)
+    real_resolve = Path.resolve
+
+    def raising_resolve(self, *args, **kwargs):
+        if self == linked:
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", raising_resolve)
+
+    result = report.classify([models], set(), set())
+    captured = capsys.readouterr()
+
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "kept.safetensors"
+    ]
+    assert result["symlinked"] == []
+    assert result["total_bytes"] == _allocated(models / "kept.safetensors")
+    assert "cannot resolve symlink" in captured.err
+    assert str(linked) in captured.err
 
 
 def test_hardlinked_unreferenced_alias_is_listed_but_reclaims_nothing(tmp_path):

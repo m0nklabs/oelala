@@ -33,6 +33,13 @@
 - A weight symlink that is part of a loop warns and is omitted instead of aborting the report:
   `Path.resolve()` raises `RuntimeError` on Python 3.12 and earlier (and ELOOP later); the
   resolution failure is reported on stderr like other walk errors.
+- A linked directory whose `Path.resolve()` fails mid-walk (for example retargeted to a loop)
+  warns and is omitted like a looped weight symlink instead of aborting the report; the
+  linked-tree size walk guards its own `resolve()` call the same way.
+- The informational "behind the links" size of a linked directory counts only regular files:
+  a symlinked file inside the tree is no longer counted at its target's size, so a weight and a
+  symlink to it no longer double the figure and links pointing at scanned weights are not
+  counted twice.
 - Hard-linked weight paths are tracked by filesystem identity (`st_dev`, `st_ino`, `st_nlink`):
   every basename keeps its own reference check and remains in the listing, while physical sizes
   are counted once per inode. An unreferenced entry carries `reclaimable`, which is zero when a
