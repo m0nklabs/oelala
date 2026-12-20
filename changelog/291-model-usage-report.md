@@ -72,5 +72,8 @@
 - Reclaim totals use allocated disk bytes (`st_blocks * 512`, with a labelled logical-size
   fallback): a sparse checkpoint reports its logical `size` but zero `reclaimable`/allocated
   bytes; `bytes`/`total_bytes` are allocated, `logical_bytes`/`total_logical_bytes` are kept.
-- Generated `model_catalog.yaml`/`MODEL_CATALOG.md` are availability records, not usage
-  evidence, and are excluded from registry reference scans.
+  - Generated `model_catalog.yaml`/`MODEL_CATALOG.md` are availability records, not usage
+    evidence, and are excluded from registry reference scans.
+  - Unreadable Python sources now warn during model-pack collection instead of silently dropping
+    pack references; missing models roots warn about an empty weight report rather than
+    under-counted references.

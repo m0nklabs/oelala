@@ -349,7 +349,12 @@ def _python_model_pack_names(code_root: Path) -> set[str]:
     for path in iter_texts(code_root, ("*.py",)):
         try:
             text = path.read_text(errors="ignore")
-        except OSError:
+        except OSError as exc:
+            print(
+                f"warning: cannot read {path} ({exc.__class__.__name__}); references in it are "
+                "NOT counted, so more weights will look unreferenced than really are",
+                file=sys.stderr,
+            )
             continue
         try:
             tree = ast.parse(text)
@@ -418,13 +423,18 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
     return matched
 
 
-def _warn_missing(root: Path, label: str) -> None:
-    """A root that does not exist silently under-counts, which pushes weights onto the
-    prune list. That is true for a default root as much as for an explicitly passed one."""
+def _warn_missing(root: Path, label: str, *, reference_root: bool = True) -> None:
+    """A missing reference root under-counts and pushes weights onto the prune list; a missing
+    models root instead yields an empty weight report. Say which consequence applies."""
     if not Path(root).exists():
+        consequence = (
+            "references from it are not counted, so more weights will look unreferenced than "
+            "really are"
+            if reference_root
+            else "no regular weights under it are counted"
+        )
         print(
-            f"warning: {label} {root} does not exist — references from it are not counted, "
-            "so more weights will look unreferenced than really are",
+            f"warning: {label} {root} does not exist — {consequence}",
             file=sys.stderr,
         )
 
@@ -741,7 +751,9 @@ def main(argv=None) -> int:
         )
     for root in model_roots:
         _warn_missing(
-            root, "--models-root" if args.models_root else "default models root"
+            root,
+            "--models-root" if args.models_root else "default models root",
+            reference_root=False,
         )
 
     # One inventory snapshot serves both the candidate names and the final classification, so a

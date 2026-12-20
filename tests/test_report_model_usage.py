@@ -202,6 +202,41 @@ def test_missing_explicit_root_warns_on_stderr(tmp_path):
     assert "more weights will look unreferenced" in completed.stderr
 
 
+def test_missing_models_root_warns_without_the_reference_tail(tmp_path):
+    """A missing models root yields an empty weight report, not more unreferenced references."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "report_model_usage.py"),
+            "--models-root",
+            str(tmp_path / "missing-models"),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "missing-models" in completed.stderr
+    assert "does not exist" in completed.stderr
+    assert "more weights will look unreferenced" not in completed.stderr
+    assert "no regular weights under it are counted" in completed.stderr
+
+
 @pytest.mark.parametrize("flag", ["--help"])
 def test_help_runs(flag):
     completed = subprocess.run(
@@ -421,6 +456,28 @@ def test_an_unreadable_reference_directory_warns_instead_of_vanishing(
 
     assert "cannot traverse" in captured.err
     assert str(blocked) in captured.err
+
+
+def test_unreadable_python_source_warns_when_collecting_pack_names(
+    tmp_path, monkeypatch, capsys
+):
+    """An unreadable backend file must not silently drop a model-pack expansion."""
+    code = tmp_path / "code"
+    target = _write(code / "face.py", 'FaceAnalysis(name="buffalo_l")\n')
+    real_read_text = Path.read_text
+
+    def failing_read_text(path, *args, **kwargs):
+        if path == target:
+            raise PermissionError(13, "Permission denied", str(target))
+        return real_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", failing_read_text)
+
+    assert report._python_model_pack_names(code) == set()
+    captured = capsys.readouterr()
+    assert "cannot read" in captured.err
+    assert str(target) in captured.err
+    assert "more weights will look unreferenced" in captured.err
 
 
 def test_walk_errors_in_model_trees_are_reported(tmp_path, monkeypatch, capsys):
