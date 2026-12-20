@@ -128,6 +128,53 @@ def test_scan_processes_reads_cwd_and_cmdline(tmp_path):
     assert {h["file"] for h in hits} == {f"{proc}/111/cwd", f"{proc}/222/cmdline"}
 
 
+def test_a_fifo_cmdline_does_not_block_the_audit(tmp_path):
+    """An injected proc root with a FIFO cmdline must not hang the audit."""
+    proc = tmp_path / "proc"
+    pid = proc / "123"
+    pid.mkdir(parents=True)
+    os.mkfifo(pid / "cmdline")
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+        "import audit_legacy_references as audit\n"
+        "proc = Path(sys.argv[1])\n"
+        "hits = audit.scan_processes(proc, '/srv/old-checkout')\n"
+        "assert any(hit.get('status') for hit in hits), hits\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code, str(proc)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_an_oversized_cmdline_is_reported_not_slurped(tmp_path, monkeypatch):
+    """A cmdline over the metadata bound must be bounded and reported, not read whole."""
+    proc = tmp_path / "proc"
+    pid = proc / "555"
+    pid.mkdir(parents=True)
+    cmdline = pid / "cmdline"
+    cmdline.write_bytes(b"x" * 100)
+    monkeypatch.setattr(audit, "MAX_METADATA_BYTES", 16)
+    real_read_bytes = Path.read_bytes
+
+    def refuse(self):
+        if self == cmdline:
+            raise AssertionError("cmdline was read whole")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+
+    hits = audit.scan_processes(proc, NEEDLE)
+
+    assert any(hit.get("status") for hit in hits), hits
+
+
 def test_the_audit_does_not_report_its_own_process(tmp_path):
     """The audit names the path on its own command line; that is not a reference.
 
@@ -1052,6 +1099,36 @@ def test_the_excluded_checkout_does_not_report_itself(tmp_path):
     assert nested == [], nested
 
 
+def test_a_symlinked_path_prefix_still_excludes_the_audited_tree(tmp_path):
+    """`/home` -> `/var/home`: the walk root is resolved, the exclude must match it too."""
+    real = tmp_path / "real"
+    old = real / "old-checkout"
+    old.mkdir(parents=True)
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    needle = str(home / "old-checkout")
+    _write(old / "inside.conf", f"WorkingDirectory={needle}\n")
+
+    hits = audit.scan_tree(home, needle, exclude=Path(needle))
+
+    assert hits == [], hits
+
+
+def test_a_symlinked_repos_root_does_not_scan_the_excluded_checkout(tmp_path):
+    real = tmp_path / "real"
+    old_repo = real / "old-checkout"
+    old_repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(old_repo)], check=True)
+    _write(old_repo / "notes.md", f"{NEEDLE}\n")
+    subprocess.run(["git", "-C", str(old_repo), "add", "."], check=True)
+    repos = tmp_path / "repos"
+    repos.symlink_to(real, target_is_directory=True)
+    needle = str(repos / "old-checkout")
+
+    assert audit.find_repos(repos, exclude=Path(needle)) == []
+    assert audit.scan_repos(repos, needle, exclude=Path(needle)) == []
+
+
 def test_a_crontab_line_that_references_the_tree_is_reported(tmp_path):
     """The empty-crontab test above would still pass if successful output were thrown away."""
     needle = str(tmp_path / "old-checkout")
@@ -1458,6 +1535,24 @@ def test_repo_vendor_pathspec_keeps_source_directories_searchable(tmp_path):
     for relative in relative_paths:
         assert any(path.endswith("/" + relative) for path in files), (relative, hits)
     assert not any("node_modules" in path for path in files), hits
+
+
+def test_all_repo_vendor_names_are_policy_pruned_and_reported(tmp_path):
+    assert audit.REPO_VENDOR_DIR_NAMES == frozenset(audit.REPO_SEARCH_SKIP - {".git"})
+    for source_dir in ("models", "build", "dist", "checkpoints", ".local"):
+        assert source_dir not in audit.REPO_SEARCH_SKIP
+    repo = tmp_path / "repo"
+    (repo / ".next").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / "notes.md", "clean\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    policy = [hit for hit in hits if hit.get("policy")]
+    assert policy, hits
+    assert any(".next" in hit.get("text", "") for hit in policy), policy
+    assert not any(hit.get("status") for hit in hits), hits
 
 
 def test_a_symlink_read_failure_is_not_a_clean_file(tmp_path, monkeypatch):
@@ -3015,6 +3110,24 @@ def test_an_oversized_ignored_file_is_reported_not_scanned(tmp_path):
     assert any("larger than" in str(note) for note in report.get("notes", [])), report
 
 
+def test_oversized_binary_inventory_entries_are_not_reported(tmp_path):
+    """A tracked PNG or ignored binary over the cap is data, not an unaudited text file."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    blob = b"\x89PNG\r\n\x1a\n\x00" + b"x" * audit.MAX_SCAN_BYTES
+    (repo / "image.png").write_bytes(blob)
+    _write(repo / ".gitignore", "*.bin\n")
+    (repo / "artifact.bin").write_bytes(blob)
+    _git(repo, "add", ".")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 0, (completed.returncode, report)
+    assert report["notes"] == [], report
+
+
 def test_grep_output_over_the_bound_is_an_incomplete_audit(tmp_path):
     """Two files under the file bound can still produce more output than the capture limit."""
     oldtree = tmp_path / "oldtree"
@@ -3101,6 +3214,26 @@ def test_a_global_config_file_inside_the_tree_is_reported_even_with_clean_hooks(
     report = json.loads(completed.stdout)
 
     assert completed.returncode == 1, (completed.returncode, report)
+
+
+def test_a_relative_config_origin_is_resolved_against_the_repository(tmp_path):
+    """`git -C` reports the local config as `file:.git/config`; resolve it against the repo."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    target = _write(oldtree / "config", "[core]\n\tquiet = true\n")
+    repo = _repo_with_commit(tmp_path / "survivor")
+    config = repo / ".git" / "config"
+    config.unlink()
+    config.symlink_to(target)
+
+    hits = audit.scan_git_config_semantics(repo, str(oldtree))
+
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(config)
+        and "symlink" in hit.get("text", "")
+        for hit in hits
+    ), hits
 
 
 def test_a_loose_object_directory_symlinked_into_the_tree_is_reported(tmp_path):
@@ -4172,6 +4305,58 @@ def test_an_external_environment_file_is_content_scanned(tmp_path, capsys):
     assert code == 1, report
     assert any(
         not hit.get("status") and hit["file"] == str(env_file) and hit["line"] == 1
+        for hit in report["units"]
+    ), report
+
+
+def test_environment_file_directory_contents_are_scanned(tmp_path, capsys):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    env_dir = tmp_path / "etc" / "app" / "env.d"
+    _write(env_dir / "media.conf", f"MEDIA_ROOT={old}/media\n")
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nEnvironmentFile={env_dir}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(env_dir / "media.conf")
+        and hit["line"] == 1
+        for hit in report["units"]
+    ), report
+
+
+def test_an_environment_file_glob_matching_a_directory_is_scanned(tmp_path, capsys):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    env_dir = tmp_path / "env-one"
+    _write(env_dir / "media.env", f"MEDIA_ROOT={old}/media\n")
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nEnvironmentFile={tmp_path}/env-*\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(env_dir / "media.env")
+        and hit["line"] == 1
         for hit in report["units"]
     ), report
 

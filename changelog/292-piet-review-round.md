@@ -34,3 +34,22 @@
   stray non-UTF-8 byte cannot raise `UnicodeDecodeError` and kill the gate.
 - **Out-of-range `\U` escapes stay raw.** `_decode_systemd_escapes()` bounds 8-hex `\U` escapes to
   `0x10FFFF` and keeps the original escape text for larger values instead of calling `chr()`.
+- **Directory EnvironmentFiles are inspected.** `EnvironmentFile=` naming a directory (or a glob
+  matching one) now scans every contained file through the bounded regular-file rules, reporting
+  unlistable directories, the depth bound and the entry budget instead of silently missing them.
+- **Oversized binaries are not unaudited repository files.** The `git ls-files` inventory probes
+  the first bytes for NUL like `scan_file`, so a tracked 3 MB PNG or ignored binary artifact no
+  longer forces exit 6 while oversized text files stay reported.
+- **Symlinked path prefixes still exclude the audited tree.** `scan_tree` and `find_repos` compare
+  both the lexical and resolved exclude path, so `/home -> /var/home` or a symlinked `--path` cannot
+  scan the tree being deleted as an external consumer.
+- **Process cmdlines are regular-file reads.** `scan_processes` refuses FIFOs/devices and reads
+  cmdline through the bounded metadata reader instead of `read_bytes()`, so an injected proc root
+  cannot hang or slurp unbounded input.
+- **Relative configuration origins resolve against the repository.** `file:.git/config` emitted by
+  `git config --show-origin` is joined to the repository before `_matches` and `_link_hits`, instead
+  of resolving against the audit process's cwd.
+- **Vendor pathspec names are also reported.** `REPO_SEARCH_SKIP` now contains every vendor/cache
+  name and `REPO_VENDOR_DIR_NAMES` is derived from it, so pathspec-excluded trees are reported as
+  policy-pruned while source directories (`models`, `build`, `dist`, `checkpoints`, `.local`) stay
+  searchable.

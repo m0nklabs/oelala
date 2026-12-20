@@ -34,7 +34,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.32"
+VERSION = "1.1.33"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -186,7 +186,8 @@ def _ancestor_pids(depth: int = 6) -> set[int]:
 
 CMDLINE_EXEMPT_PIDS = _ancestor_pids()
 
-#: Only what is expensive and can never contain a checkout of its own.
+#: Only what is expensive and can never contain a checkout of its own. Shared by repository
+#: discovery and the content-inventory pathspecs so excluded names are also reported as policy.
 #: `_work` is where GitHub Actions keeps its ephemeral checkouts of this very repository. A
 #: reference inside a build copy is not a reference from another project — and without this the
 #: audit reported 1040 hits against copies of the tree it was about to delete.
@@ -197,7 +198,14 @@ REPO_SEARCH_SKIP = {
     "_work",
     ".venv",
     "venv",
+    "venvs",
     "site-packages",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".cache",
+    ".npm-global",
+    ".npm-global-dshtest",
+    ".next",
 }
 
 #: Repository content inventories still need the vendor/cache prune. ``git ls-files --others`` and
@@ -206,23 +214,7 @@ REPO_SEARCH_SKIP = {
 #: keeps root-level ignored files like ``.env`` searchable while skipping these names at any depth.
 #: Deliberately narrower than SKIP_DIR_NAMES: source directories such as ``models``, ``build``,
 #: ``dist``, ``checkpoints`` and ``.local`` can hold tracked references and must stay searchable.
-REPO_VENDOR_DIR_NAMES = frozenset(
-    {
-        "node_modules",
-        "__pycache__",
-        ".venv",
-        "venv",
-        "venvs",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".cache",
-        ".npm-global",
-        ".npm-global-dshtest",
-        "site-packages",
-        ".next",
-        "_work",
-    }
-)
+REPO_VENDOR_DIR_NAMES = frozenset(REPO_SEARCH_SKIP - {".git"})
 
 TEXT_SUFFIXES = {
     ".service",
@@ -845,15 +837,23 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
         key, _, value = payload.partition("\n")
         # Git names the file a value came from. A global configuration whose own file is a link into
         # the tree carries no checkout path, so only the link chain reveals the dependency.
+        origin_path: Path | None = None
+        if origin.startswith("file:"):
+            origin_path = Path(origin[len("file:") :])
+            # `git -C` reports the local config as `file:.git/config`; that is relative to the
+            # repository, not to the audit process's cwd.
+            if not origin_path.is_absolute():
+                origin_path = repository / origin_path
         if origin not in seen_origins:
             seen_origins.add(origin)
-            if origin.startswith("file:"):
-                found.extend(_link_hits(Path(origin[len("file:"):]), needle))
+            if origin_path is not None:
+                found.extend(_link_hits(origin_path, needle))
         # The configuration file itself can be the dependency: an origin inside the audited tree (a
         # global config reached through GIT_CONFIG_GLOBAL, for example) is removed with it, whatever
         # its values resolve to. Judged here so no later branch can skip it.
-        if _matches(origin, needle):
-            found.append({"file": origin, "line": 0, "text": f"configuration file ({key})"})
+        origin_name = str(origin_path) if origin_path is not None else origin
+        if _matches(origin, needle) or _matches(origin_name, needle):
+            found.append({"file": origin_name, "line": 0, "text": f"configuration file ({key})"})
             continue
         if _matches(value, needle):
             found.append({"file": origin, "line": 0, "text": f"{key} = {value}"})
@@ -1783,6 +1783,80 @@ def _expand_unit_glob(
     return roots, intermediates, incomplete
 
 
+def _environment_directory_hits(
+    directory: Path, needle: str, seen: set[str]
+) -> list[dict]:
+    """Content hits for a directory named by EnvironmentFile=.
+
+    systemd reads every file when the directive names a directory. Each file goes through the
+    bounded regular-file rules in ``scan_file``; links are inspected, and unlistable directories,
+    the depth bound and the entry budget are reported as incomplete coverage.
+    """
+    found: list[dict] = []
+    budget = [MAX_GLOB_ENTRIES]
+    visited: set[str] = set()
+
+    def walk(current: Path, depth: int) -> None:
+        try:
+            key = str(current.resolve())
+        except (OSError, RuntimeError):
+            found.append(
+                {
+                    "file": str(current),
+                    "line": 0,
+                    "status": True,
+                    "text": "environment directory could not be resolved; NOT audited",
+                }
+            )
+            return
+        if key in visited:
+            return
+        visited.add(key)
+        if depth > 32:
+            found.append(
+                {
+                    "file": str(current),
+                    "line": 0,
+                    "status": True,
+                    "text": "environment directory depth exceeded the traversal bound; NOT audited",
+                }
+            )
+            return
+        try:
+            entries = sorted(current.iterdir())
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(current),
+                    "line": 0,
+                    "status": True,
+                    "text": f"environment directory could not be listed ({exc.__class__.__name__}); NOT audited",
+                }
+            )
+            return
+        for entry in entries:
+            if budget[0] <= 0:
+                found.append(
+                    {
+                        "file": str(current),
+                        "line": 0,
+                        "status": True,
+                        "text": f"environment directory exceeded {MAX_GLOB_ENTRIES} entries; NOT fully audited",
+                    }
+                )
+                return
+            budget[0] -= 1
+            if entry.is_symlink():
+                found.extend(_link_hits(entry, needle))
+            if entry.is_dir():
+                walk(entry, depth + 1)
+                continue
+            found.extend(_environment_content_hits(entry, needle, seen))
+
+    walk(directory, 0)
+    return found
+
+
 def _environment_content_hits(
     path: Path, needle: str, seen: set[str]
 ) -> list[dict]:
@@ -1807,6 +1881,8 @@ def _environment_content_hits(
     if identity in seen:
         return []
     seen.add(identity)
+    if path.is_dir():
+        return _environment_directory_hits(path, needle, seen)
     return scan_file(path, needle, check_links=False, unit_semantics=False)
 
 
@@ -2225,13 +2301,26 @@ def scan_tree(
 ) -> list[dict]:
     """Scan every text file under ``root``, skipping VCS/vendor directories."""
     hits: list[dict] = []
+    exclude_paths: list[Path] = []
+    if exclude is not None:
+        exclude_paths.append(exclude)
+        try:
+            resolved_exclude = exclude.resolve()
+        except (OSError, RuntimeError):
+            resolved_exclude = None
+        if resolved_exclude is not None and resolved_exclude != exclude:
+            exclude_paths.append(resolved_exclude)
+
+    def excluded(path: Path) -> bool:
+        return any(path == candidate or candidate in path.parents for candidate in exclude_paths)
+
     # Inspect the external name before resolve/exclude erase a root link into the audited tree.
     # The excluded tree's own path is not an external dependency, even if it is itself a link.
     lexical_root = Path(os.path.abspath(root))
     # Not only when the root is a link: `/opt/active/home` is a plain directory whose *parent*
     # links into the tree, and the resolve() below erases that before os.walk sees anything.
     # scan_file, not the link check alone: a root that is a link to a file still has content.
-    if exclude is None or lexical_root != exclude:
+    if exclude is None or not any(lexical_root == candidate for candidate in exclude_paths):
         hits.extend(
             scan_file(root, needle, cron_semantics=cron_semantics, seen_cron=seen_cron)
         )
@@ -2251,7 +2340,7 @@ def scan_tree(
         # Exclusion FIRST. Counting prunes or inspecting symlinks before this check made the excluded
         # checkout's own `models/` directory produce an "incomplete audit" note about itself, and a
         # directory symlink inside it a self-reference — exit 6 or 1 caused by the tree we skip.
-        if exclude and (current == exclude or exclude in current.parents):
+        if excluded(current):
             dirnames[:] = []
             continue
         # os.walk does not descend into directory symlinks, and they are absent from `filenames`,
@@ -2265,7 +2354,7 @@ def scan_tree(
         skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
         current = Path(dirpath)
-        if exclude and (current == exclude or exclude in current.parents):
+        if excluded(current):
             dirnames[:] = []
             continue
         for name in filenames:
@@ -2458,19 +2547,20 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
             hits.append({"file": f"{root}/{entry.name}/cwd", "line": 0, "text": cwd})
             continue
         try:
-            cmdline = (
-                (entry / "cmdline")
-                .read_bytes()
-                .replace(b"\x00", b" ")
-                .decode(errors="ignore")
-            )
+            raw, truncated = _read_metadata(entry / "cmdline", MAX_METADATA_BYTES)
         except (FileNotFoundError, ProcessLookupError):
             continue  # the process ended between listing and reading: nothing to inspect
         except OSError:
             # Readable cwd but an unreadable command line: counting it as "no match" would call
-            # a possibly-live reference clean.
+            # a possibly-live reference clean. A non-regular file (FIFO, device) is refused before
+            # open() so an injected proc root cannot hang the audit.
             unreadable += 1
             continue
+        if truncated:
+            # The bounded read cannot see the whole command line; report it rather than certify it.
+            unreadable += 1
+            continue
+        cmdline = raw.replace(b"\x00", b" ").decode(errors="ignore")
         # PID exclusion above says "this is us"; a substring test on the script name does not.
         # `tail -f …/audit_legacy_references.py.log /srv/old/data` is a real dependency and was
         # skipped merely for mentioning the script.
@@ -2524,12 +2614,21 @@ def find_repos(
     ``git clone --mirror``) are checkouts too and their metadata lives in that directory.
     """
     found: list[Path] = []
+    exclude_paths: list[Path] = []
+    if exclude is not None:
+        exclude_paths.append(exclude)
+        try:
+            resolved_exclude = exclude.resolve()
+        except (OSError, RuntimeError):
+            resolved_exclude = None
+        if resolved_exclude is not None and resolved_exclude != exclude:
+            exclude_paths.append(resolved_exclude)
     # Resolve BEFORE walking: a relative `--repos-root .` yields relative candidates while `exclude`
     # is absolute, so the old checkout never matched and was reported as its own external dependency.
     root = Path(repos_root).expanduser().resolve()
     if not root.is_dir():
         return found
-    if exclude is not None and root == exclude:
+    if exclude is not None and root in exclude_paths:
         # The caller pointed the search at the tree that is about to be deleted, and the walk below
         # excludes exactly that tree. Returning an empty list would certify a search that inspected
         # nothing outside the tree — the fail-open this gate exists to prevent.
@@ -2537,8 +2636,8 @@ def find_repos(
             unreadable.append(f"{root} (the repository root IS the audited tree)")
         return found
 
-    # Deliberately narrower than SKIP_DIR_NAMES: pruning ".local"/".cache" here hid real
-    # checkouts, and a repository is cheap to find compared to missing one entirely.
+    # Deliberately narrower than SKIP_DIR_NAMES: source directories such as ".local" or "models" can
+    # hold real checkouts; only the shared vendor/cache/CI names are pruned.
     def on_error(error: OSError) -> None:
         # The caller's collector, not a local list: a local one would be filled and dropped.
         if unreadable is not None:
@@ -2551,7 +2650,9 @@ def find_repos(
         # was neither searched nor recorded — the same blind spot scan_tree had. Exclusion comes
         # first so the tree we deliberately skip cannot report itself.
         current = Path(dirpath)
-        if exclude and (current == exclude or exclude in current.parents):
+        if exclude_paths and any(
+            current == candidate or candidate in current.parents for candidate in exclude_paths
+        ):
             dirnames[:] = []
             continue
         for name in dirnames:
@@ -2785,7 +2886,18 @@ def scan_repos(
                     except OSError:
                         continue
                     if stat.S_ISREG(info.st_mode) and info.st_size > MAX_SCAN_BYTES:
-                        oversized.append(path)
+                        # Probe the head like scan_file: an oversized binary is data, not an
+                        # unaudited text file that would force exit 6.
+                        try:
+                            with entry.open("rb") as handle:
+                                head = handle.read(min(2048, MAX_SCAN_BYTES + 1))
+                        except FileNotFoundError:
+                            continue
+                        except OSError:
+                            oversized.append(path)
+                            continue
+                        if b"\x00" not in head:
+                            oversized.append(path)
                 if oversized:
                     hits.append(
                         {
