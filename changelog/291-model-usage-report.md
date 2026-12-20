@@ -77,3 +77,6 @@
   - Unreadable Python sources now warn during model-pack collection instead of silently dropping
     pack references; missing models roots warn about an empty weight report rather than
     under-counted references.
+  - Alias targets of a referenced pack are trusted even when the target directory has a generic
+    container name, and the generic container set now also covers standard ComfyUI subdirectories
+    including `clip` and `insightface`.

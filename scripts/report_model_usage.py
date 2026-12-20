@@ -44,7 +44,25 @@ WEIGHT_SUFFIXES = {
 GENERATED_CATALOG_NAMES = {"model_catalog.yaml", "MODEL_CATALOG.md"}
 #: Container directory names, not model packs: when ``--models-root`` itself has one of these
 #: basenames, a ``name=`` literal equal to it must not protect all direct child weights.
-GENERIC_MODEL_CONTAINER_NAMES = {"models", "checkpoints", "loras", "comfyui", "home"}
+GENERIC_MODEL_CONTAINER_NAMES = {
+    "models",
+    "checkpoints",
+    "loras",
+    "comfyui",
+    "home",
+    "clip",
+    "insightface",
+    "unet",
+    "diffusion_models",
+    "vae",
+    "text_encoders",
+    "clip_vision",
+    "controlnet",
+    "embeddings",
+    "upscale_models",
+    "style_models",
+    "hypernetworks",
+}
 ST_BLOCKS_SUPPORTED = hasattr(os.stat_result, "st_blocks")
 
 
@@ -391,10 +409,10 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
     """
     if not pack_names:
         return set()
-    expanded = set(pack_names)
+    alias_targets: set[str] = set()
     for path, _size, _allocated, is_link, target, _dev, _ino, _nlink in inventory:
         if is_link and target and path.name in pack_names:
-            expanded.add(Path(target).name)
+            alias_targets.add(Path(target).name)
     roots = [Path(root) for root in model_roots]
     matched: set[str] = set()
     for path, *_rest in inventory:
@@ -408,16 +426,20 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
         if root is None:
             continue
         relative_parts = parent.relative_to(root).parts
-        if any(
-            part in expanded and part.casefold() not in GENERIC_MODEL_CONTAINER_NAMES
+        literal_match = any(
+            part in pack_names and part.casefold() not in GENERIC_MODEL_CONTAINER_NAMES
             for part in relative_parts
-        ):
+        )
+        alias_match = any(part in alias_targets for part in relative_parts)
+        if literal_match or alias_match:
             matched.add(path.name)
         elif (
             parent == root
             and root.name
-            and root.name in expanded
-            and root.name.casefold() not in GENERIC_MODEL_CONTAINER_NAMES
+            and (
+                (root.name in pack_names and root.name.casefold() not in GENERIC_MODEL_CONTAINER_NAMES)
+                or root.name in alias_targets
+            )
         ):
             matched.add(path.name)
     return matched

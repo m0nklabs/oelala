@@ -875,6 +875,19 @@ def test_a_symlinked_model_pack_directory_protects_its_target_weights(tmp_path):
     assert payload["total_bytes"] == _allocated(first) + _allocated(second)
 
 
+def test_a_symlinked_pack_to_a_generic_target_still_protects_its_weights(tmp_path):
+    """Alias targets derived from a referenced pack bypass the generic-container filter."""
+    models = tmp_path / "models"
+    target = models / "checkpoints"
+    _write(target / "weight.safetensors", "x" * 20)
+    (models / "usedpack").symlink_to(target, target_is_directory=True)
+    inventory = report._weight_inventory([models])
+
+    matched = report._model_pack_weight_names(inventory, {"usedpack"}, [models])
+
+    assert matched == {"weight.safetensors"}
+
+
 def test_a_pack_name_matching_the_root_or_an_ancestor_protects_nothing(tmp_path):
     """Unrelated name= literals equal to the root or an ancestor must not match every weight.
 
@@ -969,7 +982,8 @@ def test_a_models_root_that_is_itself_a_pack_directory_protects_its_weights(tmp_
 
 
 @pytest.mark.parametrize(
-    "root_name", ["models", "checkpoints", "loras", "ComfyUI", "home"]
+    "root_name",
+    ["models", "checkpoints", "loras", "ComfyUI", "home", "clip", "insightface"],
 )
 def test_generic_container_root_names_do_not_protect_direct_children(
     tmp_path, root_name
