@@ -543,30 +543,33 @@ def test_an_unreadable_directory_does_not_read_as_no_repositories(tmp_path):
 def test_a_summary_note_is_not_a_reference(tmp_path):
     """A status note must not drive exit 1 — the documented exit 6 has to stay reachable."""
     home = tmp_path / "home"
-    (home / ".cache" / "x").mkdir(parents=True)
-    (home / "docs").mkdir()
-    (home / "docs" / "readme.md").write_text("nothing relevant here\n")
+    home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (home / "linked").symlink_to(outside, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
 
-    completed = subprocess.run(
-        [
-            sys.executable,
-            str(Path(audit.__file__).resolve()),
-            "--path",
-            "/nonexistent-needle",
-            "--home",
-            str(home),
-            "--units-dir",
-            str(home / "docs"),
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=180,
+    completed = _run_cli(
+        "--path",
+        "/nonexistent-needle",
+        "--home",
+        str(home),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--repos-root",
+        str(empty),
+        "--no-crontab",
+        "--json",
     )
     payload = json.loads(completed.stdout)
 
     assert payload["total"] == 0, payload
-    assert payload["notes"], "the pruned directory must be reported as a note"
+    assert payload["notes"], "the symlinked directory must be reported as a note"
     assert completed.returncode == 6, completed.returncode
 
 
@@ -712,14 +715,12 @@ def test_path_and_mount_units_are_scanned(tmp_path):
     assert {"watch.path", "data.mount"} <= found, found
 
 
-def test_a_pruned_directory_is_an_incomplete_audit_not_a_reference(tmp_path, capsys):
-    """A skipped directory means "not scanned", so the gate must say exit 6 — never "references found".
+def test_a_pruned_directory_is_policy_reporting_not_an_incomplete_audit(tmp_path, capsys):
+    """Policy pruning is reported, but it is not an unscanned root and must not force exit 6.
 
-    Measured on 2026-12-08 while answering a review finding that claimed the opposite: a home
-    containing a SKIP_DIR_NAMES directory and zero real references returned exit 6 with `total: 0`.
-    The reviewer's suggested fix would re-derive that from `line == 0 and "<" in file`, a weaker
-    duplicate of the explicit `status` flag every live status entry already carries — so this test
-    pins the behaviour instead of the heuristic.
+    `SKIP_DIR_NAMES` skips vendor/cache directories by name. A normal home containing `.cache`
+    must still be able to produce a clean exit 0; the omission is visible in the separate
+    `pruned` list, while genuinely unscanned roots stay in `notes`.
     """
     needle = str(tmp_path / "old-checkout")
     home = tmp_path / "home"
@@ -736,9 +737,9 @@ def test_a_pruned_directory_is_an_incomplete_audit_not_a_reference(tmp_path, cap
     ])
     payload = json.loads(capsys.readouterr().out)
     assert payload["total"] == 0, payload
-    assert len(payload["notes"]) == 1, payload
-    assert "pruned directories" in payload["notes"][0]["file"], payload
-    assert code == 6, payload
+    assert payload["notes"] == [], payload
+    assert "pruned directories" in payload["pruned"][0]["file"], payload
+    assert code == 0, payload
 
 
 def _run_with_crontab(tmp_path, crontab_script: str) -> subprocess.CompletedProcess:
@@ -1266,7 +1267,7 @@ def test_dangling_unit_symlinks_still_reference_the_tree(tmp_path, dropin):
     assert any(not hit.get("status") for hit in hits), hits
 
 
-def test_pruned_repository_search_directories_make_the_audit_incomplete(tmp_path):
+def test_pruned_repository_search_directories_are_policy_not_incomplete(tmp_path, capsys):
     repo = tmp_path / "_work" / "consumer"
     repo.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -1274,10 +1275,26 @@ def test_pruned_repository_search_directories_make_the_audit_incomplete(tmp_path
 
     hits = audit.scan_repos(tmp_path, NEEDLE)
 
-    assert any(hit.get("status") for hit in hits), hits
+    assert not any(hit.get("status") for hit in hits), hits
+    assert any(hit.get("policy") for hit in hits), hits
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code = audit.main([
+        "--path", str(tmp_path / "old-checkout"), "--repos-root", str(tmp_path),
+        "--units-dir", str(empty), "--cron-dir", str(empty), "--proc-root", str(empty),
+        "--home", str(empty), "--no-crontab", "--json",
+    ])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == 0, payload
+    assert payload["notes"] == [], payload
+    assert any("pruned directories" in entry["file"] for entry in payload["pruned"]), payload
 
 
-@pytest.mark.parametrize("option", ["--home", "--repos-root"])
+@pytest.mark.parametrize(
+    "option", ["--units-dir", "--cron-dir", "--proc-root", "--home", "--repos-root"]
+)
 def test_empty_explicit_optional_roots_are_not_clean(tmp_path, option):
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -1287,7 +1304,60 @@ def test_empty_explicit_optional_roots_are_not_clean(tmp_path, option):
 
     result = _run_cli(*arguments)
 
+    payload = json.loads(result.stdout)
     assert result.returncode == 6, result.stdout + result.stderr
+    assert any(
+        "blank entries are missing roots" in note["text"] for note in payload["notes"]
+    ), payload
+
+
+def test_bare_repositories_are_discovered_and_inspected(tmp_path):
+    """A `git clone --mirror` copy has no worktree, but its alternates and config still depend."""
+    old = tmp_path / "old-checkout"
+    (old / "objects" / "info").mkdir(parents=True)
+    (old / "hooks").mkdir()
+    mirror = tmp_path / "mirror.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(mirror)], check=True)
+    _write(mirror / "objects" / "info" / "alternates", str(old / "objects") + "\n")
+    subprocess.run(
+        ["git", "-C", str(mirror), "config", "core.hooksPath", str(old / "hooks")],
+        check=True,
+    )
+
+    assert mirror in audit.find_repos(tmp_path)
+    assert audit._git_dir(mirror) == mirror
+    hits = audit.scan_repos(tmp_path, str(old))
+
+    assert any(
+        not hit.get("status") and "alternates" in hit["file"] and "alternate" in hit["text"]
+        for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and "config" in hit["file"] and str(old) in hit["text"]
+        for hit in hits
+    ), hits
+    # Worktree-only git ls-files/git grep passes must not fail and report the bare repo incomplete.
+    assert not any(hit.get("status") for hit in hits), hits
+
+
+def test_repo_vendor_trees_are_excluded_but_root_ignored_files_stay_searchable(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / ".gitignore", "node_modules/\n.venv/\n.env\n")
+    _write(repo / "node_modules" / "dep" / "package.json", f"{NEEDLE}\n")
+    (repo / "node_modules" / "dep" / "linked.sh").symlink_to(NEEDLE + "/deploy.sh")
+    _write(repo / ".venv" / "lib" / "pkg" / "mod.py", f"{NEEDLE}\n")
+    _write(repo / ".env", f"{NEEDLE}\n")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    refs = [hit for hit in hits if not hit.get("status") and not hit.get("policy")]
+    assert any(hit["file"].endswith("/.env") for hit in refs), hits
+    assert not any(
+        "node_modules" in hit["file"] or ".venv" in hit["file"] for hit in refs
+    ), hits
+    assert not any(hit.get("status") for hit in hits), hits
 
 
 def test_a_symlink_read_failure_is_not_a_clean_file(tmp_path, monkeypatch):
@@ -2672,6 +2742,26 @@ def test_a_link_nested_under_refs_heads_is_a_reference(tmp_path):
     assert report["total"] >= 1, report
 
 
+def test_a_nested_symlinked_ref_is_reported_once(tmp_path):
+    """`_scan_tree` judged the link itself and then asked `scan_file` to judge it again."""
+    oldtree = tmp_path / "oldtree"
+    refs = oldtree / "refs"
+    refs.mkdir(parents=True)
+    _write(refs / "main", "ref: refs/heads/main\n")
+    clone = _repo_with_commit(tmp_path / "survivor")
+    heads = clone / ".git" / "refs" / "heads"
+    heads.mkdir(parents=True, exist_ok=True)
+    for entry in list(heads.iterdir()):
+        entry.unlink()
+    link = heads / "main"
+    link.symlink_to(refs / "main")
+
+    hits = audit.scan_git_refs(clone, str(oldtree))
+
+    link_hits = [hit for hit in hits if hit["file"] == str(link)]
+    assert len(link_hits) == 1, hits
+
+
 def test_a_linked_refs_heads_directory_is_not_silently_clean(tmp_path):
     """`.git/refs/heads` -> external dir whose `main` links into the tree: never certified clean."""
     oldtree = tmp_path / "oldtree"
@@ -3332,6 +3422,79 @@ def test_a_non_utf8_symlink_name_is_still_inspected(tmp_path):
     hits = audit.scan_repos(tmp_path, NEEDLE)
 
     assert any(not hit.get("status") and "bad-" in hit.get("file", "") for hit in hits), hits
+
+
+def test_cli_reports_a_non_utf8_symlink_without_crashing(tmp_path):
+    """A lone surrogate in a hit must not raise UnicodeEncodeError on text stdout."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    (old / "deploy.sh").write_text("#!/bin/sh\n")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    name = os.fsencode(str(repo)) + b"/bad-\xff-link.conf"
+    os.symlink(str(old / "deploy.sh"), name)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--home",
+        str(empty),
+        "--no-crontab",
+    )
+
+    assert completed.returncode == 1, (completed.returncode, completed.stdout, completed.stderr)
+    assert "Traceback" not in completed.stderr
+    assert "reference(s) found" in completed.stdout
+    assert "bad-" in completed.stdout
+
+
+def test_cli_prints_a_non_utf8_note_without_crashing(tmp_path):
+    """A lone surrogate in a status note must not raise UnicodeEncodeError on text stdout."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.symlink(
+        str(outside),
+        os.fsencode(str(home)) + b"/bad-\xff-dir",
+        target_is_directory=True,
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--home",
+        str(home),
+        "--repos-root",
+        str(empty),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+    )
+
+    assert completed.returncode == 6, (completed.returncode, completed.stdout, completed.stderr)
+    assert "Traceback" not in completed.stderr
+    assert "NOT SCANNED" in completed.stdout
 
 
 def test_the_object_store_inventory_streams_lazily(tmp_path, monkeypatch):

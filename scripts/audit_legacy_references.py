@@ -34,7 +34,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.30"
+VERSION = "1.1.31"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -199,6 +199,12 @@ REPO_SEARCH_SKIP = {
     "venv",
     "site-packages",
 }
+
+#: Repository content inventories still need the vendor/cache prune. ``git ls-files --others`` and
+#: ``git grep --no-exclude-standard`` both enumerate gitignored trees such as ``node_modules`` and
+#: ``.venv``, which is slow and can overflow ``MAX_INVENTORY_OUTPUT``. Excluding them with pathspecs
+#: keeps root-level ignored files like ``.env`` searchable while skipping these names at any depth.
+REPO_VENDOR_DIR_NAMES = frozenset((SKIP_DIR_NAMES | REPO_SEARCH_SKIP) - {".git"})
 
 TEXT_SUFFIXES = {
     ".service",
@@ -607,6 +613,17 @@ def _common_git_dir(gitdir: Path) -> Path:
     return Path(value) if Path(value).is_absolute() else gitdir / value
 
 
+def _is_bare_repository(path: Path) -> bool:
+    """True when ``path`` has a bare repository's layout: HEAD, objects and refs at its root."""
+    if (path / ".git").exists() or (path / ".git").is_symlink():
+        return False
+    try:
+        entries = set(os.listdir(path))
+    except OSError:
+        return False
+    return {"HEAD", "objects", "refs"} <= entries
+
+
 def _git_dir(repository: Path) -> Path | None:
     """The directory holding this checkout's Git metadata, or ``None`` when it has none."""
     pointer = repository / ".git"
@@ -617,6 +634,9 @@ def _git_dir(repository: Path) -> Path | None:
             return None
     try:
         info = pointer.stat()
+    except FileNotFoundError:
+        # A bare repository has no `.git`; its metadata is the directory itself.
+        return repository if _is_bare_repository(repository) else None
     except OSError:
         return None
     if stat.S_ISDIR(info.st_mode):
@@ -746,6 +766,8 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
     tells us when the configuration file itself sits in the tree.
     """
     found: list[dict] = []
+    gitdir = _git_dir(repository)
+    config_file = (gitdir if gitdir is not None else repository / ".git") / "config"
     try:
         returncode, stdout_text, stderr_text, truncated = _run_capture_bounded(
             [
@@ -764,7 +786,7 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return [
             {
-                "file": str(repository / ".git" / "config"),
+                "file": str(config_file),
                 "line": 0,
                 "status": True,
                 "text": f"configuration could not be read ({exc.__class__.__name__}); NOT audited",
@@ -773,7 +795,7 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
     if truncated:
         found.append(
             {
-                "file": str(repository / ".git" / "config"),
+                "file": str(config_file),
                 "line": 0,
                 "status": True,
                 "text": f"git config output exceeded {MAX_GIT_CONFIG_OUTPUT} bytes; NOT fully audited",
@@ -783,7 +805,7 @@ def scan_git_config_semantics(repository: Path, needle: str) -> list[dict]:
         detail = (stderr_text or "").strip().splitlines()
         return [
             {
-                "file": str(repository / ".git" / "config"),
+                "file": str(config_file),
                 "line": 0,
                 "status": True,
                 "text": (
@@ -1022,7 +1044,9 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
                     }
                 )
             else:
-                found.extend(scan_file(entry, needle))
+                # The link itself was judged above; asking scan_file to check it again reported a
+                # symlinked file under `.git/refs` or hooks twice.
+                found.extend(scan_file(entry, needle, check_links=False))
             continue
         if entry.is_dir():
             found.extend(_scan_tree(entry, needle, depth + 1))
@@ -1124,7 +1148,9 @@ def scan_git_refs(repository: Path, needle: str) -> list[dict]:
     if gitdir is None:
         return found
     common = _common_git_dir(gitdir)
-    for candidate in (common / "refs", gitdir / "refs"):
+    # A normal checkout has common == gitdir; walking the same refs tree twice reported every
+    # nested symlink twice.
+    for candidate in dict.fromkeys((common / "refs", gitdir / "refs")):
         if candidate.exists() or candidate.is_symlink():
             found.extend(_scan_tree(candidate, needle))
     for name in ("packed-refs", "HEAD", "FETCH_HEAD", "ORIG_HEAD"):
@@ -2237,11 +2263,11 @@ def scan_tree(
         hits.append(
             {
                 "file": f"{root}/<{skipped_dirs} pruned directories>",
-                "status": True,
                 "line": 0,
+                "policy": True,
                 "text": (
-                    "vendor/cache directories were pruned by name (SKIP_DIR_NAMES) and were not "
-                    "scanned; pass an explicit root if one of them matters"
+                    "vendor/cache directories were pruned by name (SKIP_DIR_NAMES) as policy, not "
+                    "an unscanned root; pass an explicit root if one of them matters"
                 ),
             }
         )
@@ -2431,12 +2457,17 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
 
 
 def find_repos(
-    repos_root: Path, exclude: Path | None = None, unreadable: list[str] | None = None
+    repos_root: Path,
+    exclude: Path | None = None,
+    unreadable: list[str] | None = None,
+    pruned: list[str] | None = None,
 ) -> list[Path]:
     """Every git checkout at or below ``repos_root`` (nested ones included).
 
     A checkout one level deeper than ``repos_root`` used to be skipped silently, which let
     the gate report "safe to remove" while a live reference sat in a nested repository.
+    Bare repositories (``HEAD`` + ``objects`` + ``refs`` at the root, as left by
+    ``git clone --mirror``) are checkouts too and their metadata lives in that directory.
     """
     found: list[Path] = []
     # Resolve BEFORE walking: a relative `--repos-root .` yields relative candidates while `exclude`
@@ -2460,7 +2491,7 @@ def find_repos(
             unreadable.append(str(getattr(error, "filename", "?")))
 
     linked: list[str] = []
-    pruned: list[str] = []
+    pruned_dirs: list[str] = []
     for dirpath, dirnames, _ in os.walk(root, onerror=on_error):
         # A directory symlink is not descended by os.walk, so a checkout reachable only through it
         # was neither searched nor recorded — the same blind spot scan_tree had. Exclusion comes
@@ -2472,17 +2503,25 @@ def find_repos(
         for name in dirnames:
             if (current / name).is_symlink():
                 linked.append(str(current / name))
-        # .git is repository metadata, not another checkout. Other pruned names can hide real
-        # consumers: retain the performance bound, but never certify their omission as clean.
-        pruned.extend(str(current / d) for d in dirnames if d in REPO_SEARCH_SKIP - {".git"})
+        # .git is repository metadata, not another checkout. Other pruned names are policy pruning:
+        # retain the performance bound, and report the omission separately from a scan gap.
+        pruned_dirs.extend(
+            str(current / d) for d in dirnames if d in REPO_SEARCH_SKIP - {".git"}
+        )
         dirnames[:] = [d for d in dirnames if d not in REPO_SEARCH_SKIP]
         try:
             entries = os.listdir(current)
         except OSError as exc:
             on_error(exc)
             continue
-        if ".git" in entries:
+        bare = ".git" not in entries and {"HEAD", "objects", "refs"} <= set(entries)
+        if ".git" in entries or bare:
             found.append(current)
+            if bare:
+                # A bare repository holds only metadata below its root; descending into objects
+                # and refs would walk every loose object looking for checkouts that cannot exist.
+                dirnames[:] = []
+                continue
             # Keep descending: an independent clone can live *inside* another checkout
             # (tools/dep), and the parent's `git grep` cannot see it because those files are
             # untracked there.
@@ -2490,10 +2529,8 @@ def find_repos(
         unreadable.append(
             f"<{len(linked)} symlinked directories not searched>: " + ", ".join(linked[:5])
         )
-    if pruned and unreadable is not None:
-        unreadable.append(
-            f"<{len(pruned)} pruned directories not searched>: " + ", ".join(pruned[:5])
-        )
+    if pruned_dirs and pruned is not None:
+        pruned.extend(pruned_dirs)
     return found
 
 
@@ -2581,7 +2618,8 @@ def scan_repos(
     # every entry: a clean "no repositories" for a root that points straight into the tree.
     hits.extend(_link_hits(Path(os.path.abspath(Path(repos_root).expanduser())), needle))
     unreadable: list[str] = []
-    found = find_repos(repos_root, exclude=exclude, unreadable=unreadable)
+    pruned: list[str] = []
+    found = find_repos(repos_root, exclude=exclude, unreadable=unreadable, pruned=pruned)
     if unreadable:
         # A directory the walk could not list is not "no repositories here".
         hits.append(
@@ -2591,6 +2629,20 @@ def scan_repos(
                 "line": 0,
                 "text": "directories that were NOT searched for repositories: "
                 + ", ".join(unreadable[:5]),
+            }
+        )
+    if pruned:
+        # Policy pruning is reported for transparency but is not an unscanned root: otherwise a
+        # normal checkout with node_modules/.venv could never produce a clean audit.
+        hits.append(
+            {
+                "file": f"{repos_root}/<{len(pruned)} pruned directories>",
+                "line": 0,
+                "policy": True,
+                "text": (
+                    "vendor/CI directories were pruned by name (REPO_SEARCH_SKIP) and not "
+                    "searched for repositories: " + ", ".join(pruned[:5])
+                ),
             }
         )
     for candidate in found:
@@ -2605,10 +2657,19 @@ def scan_repos(
         hits.extend(scan_git_hooks(candidate, needle))
         hits.extend(scan_git_refs(candidate, needle))
         hits.extend(scan_git_common_dir(candidate, needle))
+        # A bare repository has no worktree: `git ls-files`/`git grep` reject it outright, while
+        # its config, hooks, refs and object store were just inspected above.
+        if _is_bare_repository(candidate):
+            continue
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.
-        pathspec: list[str] = []
+        # Vendor/cache directories are excluded from both inventories and grep while root-level
+        # ignored files such as `.env` remain searchable.
+        pathspec: list[str] = [
+            "--",
+            *(f":(exclude,glob)**/{name}/**" for name in sorted(REPO_VENDOR_DIR_NAMES)),
+        ]
         if exclude is not None:
             try:
                 relative = exclude.resolve().relative_to(candidate.resolve())
@@ -2617,7 +2678,7 @@ def scan_repos(
             if relative is not None and relative.parts:
                 # Literal: a directory named `old[1]` must exclude itself, not its sibling `old1` as a
                 # glob would — and with `old1` excluded, a reference in it was never reported.
-                pathspec = ["--", f":(exclude,literal){relative.as_posix()}"]
+                pathspec.append(f":(exclude,literal){relative.as_posix()}")
         # Bound what git grep walks and may return: an ignored multi-gigabyte log with the needle on
         # every line was scanned in full, and unbounded capture buffered it — an OOM, not a note.
         oversized: list[str] = []
@@ -2903,23 +2964,47 @@ def normalize_needle(raw: str) -> str:
     return needle
 
 
+def _output_safe(value):
+    """Make strings printable on a UTF-8 stdout.
+
+    Git file inventories decode non-UTF-8 names with ``surrogateescape`` so the bytes survive the
+    round trip to the filesystem; a lone surrogate then raised UnicodeEncodeError in ``print`` and
+    killed the CLI with a traceback instead of listing the hit or note.
+    """
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {key: _output_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_output_safe(item) for item in value]
+    return value
+
+
 def collect(args) -> dict:
     needle = normalize_needle(str(args.path))
     root = Path(needle) if needle else Path("/")
+    # A blank root is an unscanned root, never the current directory: `Path("")` is `.`, so an
+    # explicit `--units-dir ""` / `--cron-dir ""` / `--proc-root ""` used to scan the caller's cwd
+    # and still report a clean audit.
+    units = [entry for entry in args.units_dir if str(entry).strip()]
+    cron = [entry for entry in args.cron_dir if str(entry).strip()]
+    proc_root = args.proc_root if str(args.proc_root).strip() else ""
+    home = args.home if args.home and str(args.home).strip() else None
+    repos_root = args.repos_root if args.repos_root and str(args.repos_root).strip() else None
     return {
         "needle": needle,
-        "units": scan_units(args.units_dir, needle),
+        "units": scan_units(units, needle),
         "cron": scan_cron(
-            args.cron_dir, args.crontab_lines, needle, getattr(args, "crontab_note", "")
+            cron, args.crontab_lines, needle, getattr(args, "crontab_note", "")
         ),
-        "processes": scan_processes(Path(args.proc_root), needle),
+        "processes": scan_processes(Path(proc_root), needle) if proc_root else [],
         # None means "not scanned" — reporting it as an empty list would read as "checked,
         # clean", which is the one mistake a deletion gate must never make.
-        "repos": scan_repos(Path(args.repos_root).expanduser(), needle, exclude=root)
-        if args.repos_root
+        "repos": scan_repos(Path(repos_root).expanduser(), needle, exclude=root)
+        if repos_root
         else None,
-        "dotfiles": scan_tree(Path(args.home).expanduser(), needle, exclude=root)
-        if args.home
+        "dotfiles": scan_tree(Path(home).expanduser(), needle, exclude=root)
+        if home
         else None,
     }
 
@@ -3015,12 +3100,14 @@ def main(argv=None) -> int:
     # unscanned category. `--cron-dir` legitimately accepts files (/etc/crontab) and `--proc-root`
     # was never validated at all.
     def _bad_root(key: str, value, explicit: bool) -> bool:
-        if not explicit or not value:
+        if not explicit:
             return False
         entries = value if isinstance(value, list) else [value]
         wants_dir = key in {"units", "dotfiles", "repos", "processes"}
         for entry in entries:
-            path = Path(entry).expanduser()
+            if entry is None or not str(entry).strip():
+                return True
+            path = Path(str(entry)).expanduser()
             if not path.exists():
                 return True
             if wants_dir and not path.is_dir():
@@ -3045,8 +3132,8 @@ def main(argv=None) -> int:
             "status": True,
             "line": 0,
             "text": (
-                f"a root you named explicitly is missing or is not a directory: {shown} — nothing "
-                "was scanned there, so this is not a clean audit"
+                f"a root you named explicitly is missing or is not a directory (blank entries are "
+                f"missing roots): {shown} — nothing was scanned there, so this is not a clean audit"
             ),
         }
         report[key] = (report[key] or []) + [note]
@@ -3092,6 +3179,8 @@ def main(argv=None) -> int:
         if not explicit or not value:
             continue
         for entry in value if isinstance(value, list) else [value]:
+            if entry is None or not str(entry).strip():
+                continue  # the blank-root note above already covers it
             relation = _inside_tree(entry)
             if relation is None:
                 continue
@@ -3117,20 +3206,37 @@ def main(argv=None) -> int:
         for k, v in report.items()
         if k != "needle" and (isinstance(v, list) or v is None)
     }
-    # Status notes ("<N pruned directories>", "<unaudited>") describe what was NOT scanned. They
-    # must never count as references: otherwise a summary line alone drives exit 1 and the
-    # documented exit 6 ("incomplete audit") becomes unreachable.
+    # Status notes ("<unaudited>", unreadable roots) describe what was NOT scanned. They must never
+    # count as references: otherwise a summary line alone drives exit 1 and the documented exit 6
+    # ("incomplete audit") becomes unreachable.
     notes = [h for v in categories.values() if v for h in v if h.get("status")]
+    # Policy pruning (vendor/cache directories skipped by name) is reported but does not make the
+    # audit incomplete; genuinely unscanned roots still land in `notes` above.
+    pruned = [h for v in categories.values() if v for h in v if h.get("policy")]
     clean = {
-        key: ([h for h in value if not h.get("status")] if value else value)
+        key: (
+            [h for h in value if not h.get("status") and not h.get("policy")]
+            if value
+            else value
+        )
         for key, value in categories.items()
     }
     total = sum(len(v) for v in clean.values() if v)
+    report["needle"] = _output_safe(report["needle"])
+    clean = _output_safe(clean)
+    notes = _output_safe(notes)
+    pruned = _output_safe(pruned)
 
     if args.json:
         print(
             json.dumps(
-                {"needle": report["needle"], "total": total, **clean, "notes": notes},
+                {
+                    "needle": report["needle"],
+                    "total": total,
+                    **clean,
+                    "notes": notes,
+                    "pruned": pruned,
+                },
                 indent=2,
             )
         )
@@ -3156,6 +3262,10 @@ def main(argv=None) -> int:
         for hit in hits[:10]:
             print(f"    {hit['file']}:{hit['line']}  {hit['text']}")
     print()
+    if pruned:
+        for entry in pruned:
+            print(f"pruned by policy: {entry['file']} — {entry['text']}")
+        print()
     if total:
         print(f"{total} reference(s) found — do NOT delete the path yet.")
         return 1
