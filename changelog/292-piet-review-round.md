@@ -53,3 +53,18 @@
   name and `REPO_VENDOR_DIR_NAMES` is derived from it, so pathspec-excluded trees are reported as
   policy-pruned while source directories (`models`, `build`, `dist`, `checkpoints`, `.local`) stay
   searchable.
+- **Symlinked needles search both spellings.** A `--path` through a symlink (including a symlinked
+  root) now searches both the supplied and resolved path in literal/`_matches` comparisons, link and
+  normalised directive checks, and `git grep` (with both `-e` patterns), while keeping path-boundary
+  semantics so `/backup/var/home` is not reported for `/var/home`.
+- **Double-slash needles are collapsed.** `normalize_needle()` collapses repeated leading slashes
+  that POSIX `normpath` preserves (`//home/...`), so Linux paths written with `//` still match.
+- **Quoted shell arguments with escaped paths are reported.** `_unit_path_hits()` checks the decoded
+  line for embedded paths in quoted shell arguments, without duplicating existing `decodes to` or
+  `normalizes to` findings.
+- **Surrogate escapes stay raw.** `_decode_systemd_escapes()` rejects `\uD800`–`\uDFFF` and
+  `\U0000D800`–`\U0000DFFF`, keeping the original escape text instead of emitting a lone surrogate
+  that crashes later filesystem calls.
+- **Linked hooks directories are not traversed.** `_scan_directory()` and `_scan_tree()` report a
+  symlinked directory as `linked directory not traversed; NOT audited` instead of walking the
+  linked tree in full.

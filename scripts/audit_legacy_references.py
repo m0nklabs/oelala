@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import functools
 import json
 import re
 import shlex
@@ -34,7 +35,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.33"
+VERSION = "1.1.34"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -316,26 +317,69 @@ MAX_LINK_TRAVERSALS = 40
 MAX_ALTERNATE_CHAIN = 32
 
 
-def _matches(text: str, needle: str) -> bool:
+def _collapse_leading_slashes(value: str) -> str:
+    """Collapse repeated leading slashes; POSIX normpath keeps exactly `//`."""
+    if value.startswith("//"):
+        return "/" + value.lstrip("/")
+    return value
+
+
+@functools.lru_cache(maxsize=256)
+def _expand_single_needle(needle: str) -> tuple[str, ...]:
+    """The supplied spelling plus the resolved path when a symlink changes it."""
+    canonical = _collapse_leading_slashes(needle)
+    values = [canonical] if canonical else []
+    if canonical.startswith("/"):
+        try:
+            resolved = _collapse_leading_slashes(
+                os.path.normpath(str(Path(canonical).resolve()))
+            )
+        except (OSError, RuntimeError):
+            resolved = ""
+        if resolved and resolved not in values:
+            values.append(resolved)
+    return tuple(values)
+
+
+def _expand_needle(needle) -> tuple[str, ...]:
+    """All needle spellings to search: a symlinked path matches both its names."""
+    if isinstance(needle, str):
+        return _expand_single_needle(needle)
+    values: list[str] = []
+    for one in needle:
+        for item in _expand_single_needle(one):
+            if item not in values:
+                values.append(item)
+    return tuple(values)
+
+
+def _matches(text: str, needle) -> bool:
     """True when ``needle`` appears as a path, not as a prefix of a longer name.
 
     A plain substring test makes ``/srv/old`` match ``/srv/old-loop`` — which, on a real host,
     turned a sibling working directory into eight phantom "references". The needle must not be
-    followed by a path-continuation character.
+    followed by a path-continuation character. Both the supplied spelling and its resolved path
+    (when symlinks differ) are checked with the same boundaries.
     """
-    # Both boundaries. The trailing one stops `/srv/old` matching `/srv/old-loop`; the leading one
-    # stops it matching `/backup/srv/old`, a different absolute path that otherwise reads as a
-    # reference in all five scanning categories.
-    escaped = re.escape(needle)
-    if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + r"(?![A-Za-z0-9_.\-])", text):
-        return True
-    # systemd marks an ignored failure by prefixing the *value* with `-`:
-    # `ExecStart=-/srv/old/bin/app`, `EnvironmentFile=-/srv/old/.env`. Treating that dash as a
-    # path-continuation character hid a real dependency, so a dash that itself starts a token is
-    # allowed. `a-/srv/old` stays rejected: there the dash continues a path segment.
-    return (
-        re.search(r"(?<![A-Za-z0-9_.\-])-" + escaped + r"(?![A-Za-z0-9_.\-])", text) is not None
-    )
+    for one in _expand_needle(needle):
+        # Both boundaries. The trailing one stops `/srv/old` matching `/srv/old-loop`; the leading
+        # one stops it matching `/backup/srv/old`, a different absolute path that otherwise reads as
+        # a reference in all five scanning categories.
+        escaped = re.escape(one)
+        if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + r"(?![A-Za-z0-9_.\-])", text):
+            return True
+        # systemd marks an ignored failure by prefixing the *value* with `-`:
+        # `ExecStart=-/srv/old/bin/app`, `EnvironmentFile=-/srv/old/.env`. Treating that dash as a
+        # path-continuation character hid a real dependency, so a dash that itself starts a token
+        # is allowed. `a-/srv/old` stays rejected: there the dash continues a path segment.
+        if (
+            re.search(
+                r"(?<![A-Za-z0-9_.\-])-" + escaped + r"(?![A-Za-z0-9_.\-])", text
+            )
+            is not None
+        ):
+            return True
+    return False
 
 
 def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, str]], bool]:
@@ -1021,6 +1065,19 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
     looking inside — so a link one level down (``.git/refs/heads/main``) was never reached.
     """
     found = _link_hits(path, needle)
+    if path.is_symlink() and path.is_dir():
+        # A caller can hand us a linked directory directly (for example a linked `.git/refs`).
+        # Like linked subdirectories below, report the link and stop rather than walking the
+        # linked tree in full.
+        found.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "linked directory not traversed; NOT audited",
+            }
+        )
+        return found
     if depth > 32:
         # Stopping here without a word would certify everything below as clean: a ref link can sit
         # deeper than the bound in a valid branch namespace.
@@ -1080,6 +1137,16 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
     a configured hook outside the roots that calls a script inside them breaks when the tree goes.
     """
     found = _link_hits(path, needle)
+    if path.is_symlink() and path.is_dir():
+        found.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": "linked directory not traversed; NOT audited",
+            }
+        )
+        return found
     try:
         entries = sorted(path.iterdir())
     except FileNotFoundError:
@@ -1095,6 +1162,20 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
         )
         return found
     for entry in entries:
+        if entry.is_symlink():
+            found.extend(_link_hits(entry, needle))
+            if entry.is_dir():
+                found.append(
+                    {
+                        "file": str(entry),
+                        "line": 0,
+                        "status": True,
+                        "text": "linked directory not traversed; NOT audited",
+                    }
+                )
+            else:
+                found.extend(scan_file(entry, needle, check_links=False))
+            continue
         if entry.is_dir():
             # A hook can invoke a relative helper in a subdirectory; `scan_file` returns without
             # looking inside a directory, so that subtree was never inspected and read as clean.
@@ -1599,11 +1680,15 @@ def _decode_systemd_escapes(value: str) -> str:
             out.append(chr(int(value[index + 1 : end], 8)))
             index = end
         elif nxt == "u" and re.fullmatch(r"[0-9A-Fa-f]{4}", value[index + 2 : index + 6]):
-            out.append(chr(int(value[index + 2 : index + 6], 16)))
+            codepoint = int(value[index + 2 : index + 6], 16)
+            if 0xD800 <= codepoint <= 0xDFFF:
+                out.append(value[index : index + 6])
+            else:
+                out.append(chr(codepoint))
             index += 6
         elif nxt == "U" and re.fullmatch(r"[0-9A-Fa-f]{8}", value[index + 2 : index + 10]):
             codepoint = int(value[index + 2 : index + 10], 16)
-            if codepoint <= 0x10FFFF:
+            if codepoint <= 0x10FFFF and not 0xD800 <= codepoint <= 0xDFFF:
                 out.append(chr(codepoint))
             else:
                 out.append(value[index : index + 10])
@@ -1970,6 +2055,12 @@ def _unit_path_hits(
     remaining = [MAX_GLOB_ENTRIES]
     seen_env = env_seen if env_seen is not None else set()
     seen_exec = exec_seen if exec_seen is not None else set()
+    decoded_line = _decode_systemd_escapes(line) if "\\" in line else line
+    decoded_line_hit = (
+        decoded_line != line
+        and _matches(decoded_line, needle)
+        and not _matches(line, needle)
+    )
     for key, value in _unit_path_values(line):
         if _unresolved_specifier(value):
             # `%h/old-checkout` depends on the manager/user context we do not have here. Dropping
@@ -2056,6 +2147,20 @@ def _unit_path_hits(
             # The executable or an absolute script argument may itself be a script that names the
             # audited tree, outside the unit file and outside the scanned roots.
             found.extend(_execution_content_hits(Path(value), needle, seen_exec))
+    if decoded_line_hit and not any(
+        "decodes to" in str(hit.get("text", ""))
+        or "normalizes to" in str(hit.get("text", ""))
+        for hit in found
+    ):
+        # A quoted shell argument can embed an escaped path that is not itself a path-valued
+        # token, so `_unit_path_values` drops it. The decoded line still names the tree.
+        found.append(
+            {
+                "file": str(unit),
+                "line": number,
+                "text": f"{line.strip()[:120]} — decodes to {decoded_line.strip()[:200]}",
+            }
+        )
     return found
 
 
@@ -2945,7 +3050,11 @@ def scan_repos(
                     "--untracked",
                     "--no-exclude-standard",
                     "--fixed-strings",
-                    needle,
+                    *(
+                        argument
+                        for one in _expand_needle(needle)
+                        for argument in ("-e", one)
+                    ),
                     *grep_pathspec,
                 ],
                 limit=MAX_GREP_OUTPUT,
@@ -3127,7 +3236,7 @@ def normalize_needle(raw: str) -> str:
             "a unit's WorkingDirectory, so the run would report a live tree as safe"
         )
     needle = os.path.normpath(str(path)).rstrip("/") or "/"
-    return needle
+    return _collapse_leading_slashes(needle)
 
 
 def _output_safe(value):
@@ -3148,6 +3257,7 @@ def _output_safe(value):
 
 def collect(args) -> dict:
     needle = normalize_needle(str(args.path))
+    needles = _expand_needle(needle)
     root = Path(needle) if needle else Path("/")
     # A blank root is an unscanned root, never the current directory: `Path("")` is `.`, so an
     # explicit `--units-dir ""` / `--cron-dir ""` / `--proc-root ""` used to scan the caller's cwd
@@ -3159,17 +3269,17 @@ def collect(args) -> dict:
     repos_root = args.repos_root if args.repos_root and str(args.repos_root).strip() else None
     return {
         "needle": needle,
-        "units": scan_units(units, needle),
+        "units": scan_units(units, needles),
         "cron": scan_cron(
-            cron, args.crontab_lines, needle, getattr(args, "crontab_note", "")
+            cron, args.crontab_lines, needles, getattr(args, "crontab_note", "")
         ),
-        "processes": scan_processes(Path(proc_root).expanduser(), needle) if proc_root else [],
+        "processes": scan_processes(Path(proc_root).expanduser(), needles) if proc_root else [],
         # None means "not scanned" — reporting it as an empty list would read as "checked,
         # clean", which is the one mistake a deletion gate must never make.
-        "repos": scan_repos(Path(repos_root).expanduser(), needle, exclude=root)
+        "repos": scan_repos(Path(repos_root).expanduser(), needles, exclude=root)
         if repos_root
         else None,
-        "dotfiles": scan_tree(Path(home).expanduser(), needle, exclude=root)
+        "dotfiles": scan_tree(Path(home).expanduser(), needles, exclude=root)
         if home
         else None,
     }

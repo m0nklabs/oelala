@@ -4563,3 +4563,249 @@ def test_truncated_file_inventories_are_reported_with_a_nonzero_exit(tmp_path, m
 
     assert any("file list NOT fully inventoried" in text for text in texts), hits
     assert any("symlinks NOT fully audited" in text for text in texts), hits
+
+
+def test_both_needle_spellings_are_searched_for_a_symlinked_path_prefix(tmp_path):
+    real = tmp_path / "var" / "home"
+    old = real / "old-checkout"
+    (old / "bin").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    supplied = str(home / "old-checkout")
+    resolved = str(old)
+
+    for spelling in (supplied, resolved):
+        assert audit._matches(f"WorkingDirectory={spelling}/bin/app", supplied)
+    assert not audit._matches(f"/backup{resolved}/bin/app", supplied)
+    assert not audit._matches(f"{resolved}-loop/bin/app", supplied)
+
+
+def test_a_symlinked_needle_finds_resolved_unit_references(tmp_path, capsys):
+    real = tmp_path / "var" / "home"
+    old = real / "old-checkout"
+    old.mkdir(parents=True)
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    supplied = str(home / "old-checkout")
+    resolved = str(old)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nWorkingDirectory={resolved}/bin\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", supplied, "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in report["units"]
+    ), report
+
+
+def test_a_symlinked_needle_finds_resolved_repository_references(tmp_path):
+    real = tmp_path / "var" / "home"
+    old = real / "old-checkout"
+    old.mkdir(parents=True)
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    supplied = str(home / "old-checkout")
+    repo = _repo_with_commit(tmp_path / "repos" / "survivor")
+    _write(repo / "notes.md", f"path {old}/bin/run\n")
+
+    hits = audit.scan_repos(tmp_path / "repos", supplied)
+
+    assert any(
+        not hit.get("status") and hit.get("file", "").endswith("notes.md") for hit in hits
+    ), hits
+
+
+def test_a_symlinked_needle_matches_links_and_decoded_or_normalized_directives(tmp_path):
+    real = tmp_path / "var" / "home"
+    old = real / "old-checkout"
+    old.mkdir(parents=True)
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    supplied = str(home / "old-checkout")
+    link = tmp_path / "service.link"
+    link.symlink_to(old)
+
+    link_hits = audit._link_hits(link, supplied)
+    assert link_hits and not link_hits[0].get("status"), link_hits
+
+    escaped = str(old).replace("-", "\\x2d")
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        f"[Service]\nWorkingDirectory={escaped}\nWorkingDirectory={real}/./old-checkout\n",
+    )
+    hits = audit.scan_units([units], supplied)
+    decoded = [
+        hit for hit in hits
+        if hit["file"] == str(unit) and hit["line"] == 2 and not hit.get("status")
+    ]
+    normalized = [
+        hit for hit in hits
+        if hit["file"] == str(unit) and hit["line"] == 3 and not hit.get("status")
+    ]
+
+    assert decoded and "decodes to" in decoded[0]["text"], hits
+    assert normalized and "normalizes to" in normalized[0]["text"], hits
+
+
+def test_a_root_symlink_needle_matches_both_spellings(tmp_path):
+    target = tmp_path / "checkout"
+    (target / "bin").mkdir(parents=True)
+    link = tmp_path / "old-checkout"
+    link.symlink_to(target, target_is_directory=True)
+    units = tmp_path / "units"
+    target_unit = _write(
+        units / "target.service", f"[Service]\nWorkingDirectory={target}/bin\n"
+    )
+    link_unit = _write(
+        units / "link.service", f"[Service]\nWorkingDirectory={link}/bin\n"
+    )
+
+    hits = audit.scan_units([units], str(link))
+
+    assert any(
+        not hit.get("status") and hit.get("file") == str(target_unit) for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and hit.get("file") == str(link_unit) for hit in hits
+    ), hits
+
+
+def test_a_double_slash_needle_is_collapsed(tmp_path, capsys):
+    assert audit.normalize_needle("//home/flip/oelala") == "/home/flip/oelala"
+    assert audit.normalize_needle("////srv//old-checkout//") == "/srv/old-checkout"
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nWorkingDirectory={old}/bin\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    double_slash = "//" + str(old).lstrip("/")
+
+    code = audit.main([
+        "--path", double_slash, "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in report["units"]
+    ), report
+
+
+def test_a_quoted_shell_argument_with_an_escaped_path_is_reported(tmp_path, capsys):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    escaped = str(old).replace("old-checkout", "old\\x2dcheckout")
+    units = tmp_path / "units"
+    shell_unit = _write(
+        units / "shell.service",
+        f"[Service]\nExecStart=/bin/sh -c 'cd {escaped} && run'\n",
+    )
+    directive_unit = _write(
+        units / "directive.service", f"[Service]\nWorkingDirectory={escaped}\n"
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    shell_hits = [
+        hit for hit in report["units"]
+        if hit["file"] == str(shell_unit) and hit["line"] == 2 and not hit.get("status")
+    ]
+    directive_hits = [
+        hit for hit in report["units"]
+        if hit["file"] == str(directive_unit) and hit["line"] == 2 and not hit.get("status")
+    ]
+    assert len(shell_hits) == 1 and "decodes to" in shell_hits[0]["text"], report
+    assert len(directive_hits) == 1 and "decodes to" in directive_hits[0]["text"], report
+
+
+def test_surrogate_systemd_escapes_are_kept_raw_and_do_not_crash_unit_scans(tmp_path):
+    assert audit._decode_systemd_escapes(r"/opt/\uD800/app") == r"/opt/\uD800/app"
+    assert audit._decode_systemd_escapes(r"/opt/\U0000DFFF/app") == r"/opt/\U0000DFFF/app"
+    assert audit._decode_systemd_escapes(r"\U0010FFFF") == "\U0010FFFF"
+    units = tmp_path / "units"
+    _write(
+        units / "app.service",
+        "[Service]\nWorkingDirectory=/opt/\\uD800/app\nExecStart=/opt/\\U0000DFFF/app\n",
+    )
+
+    hits = audit.scan_units([units], NEEDLE)
+
+    assert not any(not hit.get("status") for hit in hits), hits
+
+
+def test_a_symlinked_hooks_subdirectory_is_reported_not_traversed(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    external = tmp_path / "external-hooks"
+    inner = external / "inner"
+    inner.mkdir(parents=True)
+    _write(inner / "marker.sh", f"#!/bin/sh\necho {old}/bin/notify\n")
+    repo = _repo_with_commit(tmp_path / "survivor")
+    hooks = repo / ".git" / "hooks"
+    (hooks / "linked").symlink_to(external, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path", str(old), "--repos-root", str(tmp_path), "--units-dir", str(empty),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--home", str(empty),
+        "--no-crontab", "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert report["total"] == 0, report
+    assert any(
+        "linked directory not traversed" in str(note)
+        for note in report.get("notes", [])
+    ), report
+
+
+def test_a_symlinked_configured_hooks_directory_is_reported_not_traversed(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    external = tmp_path / "external-hooks"
+    external.mkdir()
+    _write(external / "post-commit", f"#!/bin/sh\necho {old}/bin/notify\n")
+    link = tmp_path / "hooks-link"
+    link.symlink_to(external, target_is_directory=True)
+    repo = _repo_with_commit(tmp_path / "survivor")
+    _git(repo, "config", "core.hooksPath", str(link))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path", str(old), "--repos-root", str(tmp_path), "--units-dir", str(empty),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--home", str(empty),
+        "--no-crontab", "--json",
+    )
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert report["total"] == 0, report
+    assert any(
+        "linked directory not traversed" in str(note)
+        for note in report.get("notes", [])
+    ), report
