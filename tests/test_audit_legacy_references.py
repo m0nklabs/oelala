@@ -4309,6 +4309,63 @@ def test_an_external_environment_file_is_content_scanned(tmp_path, capsys):
     ), report
 
 
+def test_an_environment_value_through_a_symlink_is_reported(tmp_path, capsys):
+    """Environment=KEY=/opt/active must inspect /opt/active even when no literal needle appears."""
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service", f"[Service]\nEnvironment=MEDIA_ROOT={active}\n"
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in report["units"]
+    ), report
+
+
+def test_an_environment_file_assignment_through_a_symlink_is_reported(tmp_path, capsys):
+    """KEY=/opt/active in an EnvironmentFile must inspect the link like a unit directive."""
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    env_file = _write(tmp_path / "etc" / "app.env", f"MEDIA_ROOT={active}\n")
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nEnvironmentFile={env_file}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(env_file) and hit["line"] == 1
+        for hit in report["units"]
+    ), report
+
+
 def test_environment_file_directory_contents_are_scanned(tmp_path, capsys):
     old = tmp_path / "old-checkout"
     old.mkdir()
@@ -5026,6 +5083,35 @@ def test_a_tilde_dotfile_reference_is_reported(tmp_path, capsys):
         not hit.get("status") and hit["file"] == str(home / ".bashrc")
         for hit in report["dotfiles"]
     ), report
+
+
+def test_tilde_user_spellings_are_derived_for_home_roots():
+    """A shell `~user/...` spelling must be searched when the home root is /home/<user>."""
+    assert "~alice/oelala" in audit._expand_needle(
+        "/home/alice/oelala", home_root="/home/alice"
+    )
+    assert "~alice" in audit._expand_needle("/home/alice", home_root="/home/alice")
+    assert "~alice/oelala" in audit._expand_needle(
+        "/Users/alice/oelala", home_root="/Users/alice"
+    )
+    assert not any(
+        spelling.startswith("~alice")
+        for spelling in audit._expand_needle(
+            "/tmp/home/alice/oelala", home_root="/tmp/home/alice"
+        )
+    )
+
+
+def test_a_tilde_user_crontab_reference_is_reported():
+    home = "/home/alice"
+    old = home + "/oelala"
+    needles = audit._expand_needle(old, home_root=home)
+    line = "0 4 * * * ~alice/oelala/run.sh"
+
+    assert audit._matches(line, needles)
+    hits = audit.scan_cron([], [line], needles)
+
+    assert any(not hit.get("status") and hit.get("file") == "crontab" for hit in hits), hits
 
 
 def test_tilde_matches_both_supplied_and_resolved_needle_spellings(

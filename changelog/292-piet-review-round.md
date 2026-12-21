@@ -87,7 +87,12 @@
   now also search their `~/<rest>` spelling in `_matches`, `git grep -e`, dotfiles, unit literal
   checks, cron and git configuration values, including supplied and resolved spellings;
   `_cron_command_paths()` accepts `~` paths.
-- **Unreadable object-store entries are not dropped.** `_scan_object_subtrees()` classifies
-  entries with `lstat()` and emits a `NOT audited` status entry for any error other than
-  `FileNotFoundError`, so an unsearchable loose-object directory can no longer hide a linked
-  object file or directory.
+  - **Unreadable object-store entries are not dropped.** `_scan_object_subtrees()` classifies
+    entries with `lstat()` and emits a `NOT audited` status entry for any error other than
+    `FileNotFoundError`, so an unsearchable loose-object directory can no longer hide a linked
+    object file or directory.
+  - **Environment assignments are inspected.** `Environment=KEY=/path` values are link-checked,
+    and `KEY=/path` lines in `EnvironmentFile=` files are parsed with the same assignment rules;
+    specifier-bearing values and `~` shorthands are reported unaudited instead of dropped.
+  - **Tilde user spellings are searched.** Home roots under `/home/<user>` or `/Users/<user>`
+    also search the `~<user>/<rest>` spelling in `_matches`, `git grep -e`, cron and config checks.

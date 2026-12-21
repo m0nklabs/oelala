@@ -42,7 +42,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.36"
+VERSION = "1.1.37"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -378,13 +378,20 @@ def _add_tilde_spellings(values: list[str], homes: tuple[str, ...]) -> None:
             continue
         for home in homes:
             if value == home:
-                tilde = "~"
+                rest = ""
             elif value.startswith(home + "/"):
-                tilde = "~/" + value[len(home) + 1 :]
+                rest = value[len(home) + 1 :]
             else:
                 continue
-            if tilde not in values:
-                values.append(tilde)
+            spellings = ["~/" + rest if rest else "~"]
+            home_path = Path(home)
+            if home_path.parent in (Path("/home"), Path("/Users")) and home_path.name:
+                spellings.append(
+                    "~" + home_path.name + ("/" + rest if rest else "")
+                )
+            for tilde in spellings:
+                if tilde not in values:
+                    values.append(tilde)
 
 
 @functools.lru_cache(maxsize=512)
@@ -1979,11 +1986,18 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
             values = _split_binding(token, limit=2)[:2]
         elif key in UNIT_TEMPFS_DIRECTIVES:
             values = _split_binding(token, limit=1)[:1]
+        elif key in UNIT_ENVIRONMENT_DIRECTIVES:
+            # `Environment=KEY=/opt/active` names a path in the value after `=`, not in the whole
+            # assignment token; inspect that value like any other path-valued directive.
+            values = [token.split("=", 1)[1] if "=" in token else token]
         else:
             values = [token]
         for value in values:
             if key in UNIT_ENVIRONMENT_DIRECTIVES:
-                if value and _unresolved_specifier(value) and "/" in value:
+                if value and (
+                    value.startswith(("/", "~"))
+                    or (_unresolved_specifier(value) and "/" in value)
+                ):
                     if (key, value) not in paths:
                         paths.append((key, value))
                 continue
@@ -2154,7 +2168,13 @@ def _environment_content_hits(
     seen.add(identity)
     if path.is_dir():
         return _environment_directory_hits(path, needle, seen)
-    return scan_file(path, needle, check_links=False, unit_semantics=False)
+    return scan_file(
+        path,
+        needle,
+        check_links=False,
+        unit_semantics=False,
+        environment_semantics=True,
+    )
 
 
 def _execution_content_hits(path: Path, needle: str, seen: set[str]) -> list[dict]:
@@ -2230,6 +2250,7 @@ def _unit_path_hits(
     needle: str,
     env_seen: set[str] | None = None,
     exec_seen: set[str] | None = None,
+    display_line: str | None = None,
 ) -> list[dict]:
     """Hits for path-valued unit directives whose path links into the audited tree.
 
@@ -2238,6 +2259,7 @@ def _unit_path_hits(
     chain is what exposes that dependency.
     """
     found: list[dict] = []
+    shown_line = display_line if display_line is not None else line
     remaining = [MAX_GLOB_ENTRIES]
     seen_env = env_seen if env_seen is not None else set()
     seen_exec = exec_seen if exec_seen is not None else set()
@@ -2261,7 +2283,7 @@ def _unit_path_hits(
                         "file": str(unit),
                         "line": number,
                         "status": True,
-                        "text": f"{line.strip()[:120]} — uses a systemd specifier; NOT audited",
+                        "text": f"{shown_line.strip()[:120]} — uses a systemd specifier; NOT audited",
                     }
                 )
                 specifier_reported = True
@@ -2275,7 +2297,7 @@ def _unit_path_hits(
                         "file": str(unit),
                         "line": number,
                         "status": True,
-                        "text": f"{line.strip()[:120]} — uses a home-directory shorthand; NOT audited",
+                        "text": f"{shown_line.strip()[:120]} — uses a home-directory shorthand; NOT audited",
                     }
                 )
             continue
@@ -2291,7 +2313,7 @@ def _unit_path_hits(
                 {
                     "file": str(unit),
                     "line": number,
-                    "text": f"{line.strip()[:120]} — decodes to {value}",
+                    "text": f"{shown_line.strip()[:120]} — decodes to {value}",
                 }
             )
             continue
@@ -2306,7 +2328,7 @@ def _unit_path_hits(
                 {
                     "file": str(unit),
                     "line": number,
-                    "text": f"{line.strip()[:120]} — normalizes to {normalized}",
+                    "text": f"{shown_line.strip()[:120]} — normalizes to {normalized}",
                 }
             )
             continue
@@ -2316,7 +2338,7 @@ def _unit_path_hits(
                     _unit_glob_hits(
                         unit,
                         number,
-                        line,
+                        shown_line,
                         value,
                         needle,
                         remaining,
@@ -2327,14 +2349,14 @@ def _unit_path_hits(
                 continue
             path = Path(value)
             for hit in _link_hits(path, needle):
-                found.append(_directive_hit(unit, number, line, hit))
+                found.append(_directive_hit(unit, number, shown_line, hit))
             found.extend(_environment_content_hits(path, needle, seen_env))
             continue
         if key in UNIT_GLOB_DIRECTIVES and UNIT_GLOB_MAGIC.search(value):
             found.extend(_unit_glob_hits(unit, number, line, value, needle, remaining))
             continue
         for hit in _link_hits(Path(value), needle):
-            found.append(_directive_hit(unit, number, line, hit))
+            found.append(_directive_hit(unit, number, shown_line, hit))
         if key in UNIT_EXEC_DIRECTIVES:
             # The executable or an absolute script argument may itself be a script that names the
             # audited tree, outside the unit file and outside the scanned roots.
@@ -2350,7 +2372,7 @@ def _unit_path_hits(
             {
                 "file": str(unit),
                 "line": number,
-                "text": f"{line.strip()[:120]} — decodes to {decoded_line.strip()[:200]}",
+                "text": f"{shown_line.strip()[:120]} — decodes to {decoded_line.strip()[:200]}",
             }
         )
     return found
@@ -2456,6 +2478,7 @@ def scan_file(
     *,
     check_links: bool = True,
     unit_semantics: bool = True,
+    environment_semantics: bool = False,
     cron_semantics: bool = False,
     seen_cron: set[str] | None = None,
 ) -> list[dict]:
@@ -2582,6 +2605,22 @@ def scan_file(
         exec_seen: set[str] = set()
         for number, line in _unit_logical_lines(text):
             hits.extend(_unit_path_hits(path, number, line, needle, env_seen, exec_seen))
+    if environment_semantics:
+        # EnvironmentFile entries are `KEY=VALUE` assignments without the `Environment=` prefix;
+        # inspect path-valued assignment values for links/specifiers/home shorthands too.
+        for number, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+                continue
+            hits.extend(
+                _unit_path_hits(
+                    path,
+                    number,
+                    "Environment=" + stripped,
+                    needle,
+                    display_line=stripped,
+                )
+            )
     if cron_semantics:
         cron_seen = seen_cron if seen_cron is not None else set()
         for number, line in enumerate(text.splitlines(), start=1):
