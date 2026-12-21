@@ -43,6 +43,12 @@
 - The "behind the links" total deduplicates real files across symlinked entries: two linked
   directories pointing at the same target, or a linked directory plus a file symlink into its
   target, count the shared bytes once; each entry's `size` is its not-yet-attributed share.
+- Behind-link sizes exclude bytes already counted as regular inventory weights: a file symlink
+  to a scanned weight or a directory symlink to a real directory inside a scanned root reports
+  size 0 instead of double-counting; external shared targets still count once.
+- Dangling directory symlink targets no longer trigger a false "cannot traverse" warning from
+  the linked-tree size walk or the alias scan; they are skipped silently while real permission
+  errors still warn.
 - Hard-linked weight paths are tracked by filesystem identity (`st_dev`, `st_ino`, `st_nlink`):
   every basename keeps its own reference check and remains in the listing, while physical sizes
   are counted once per inode. An unreferenced entry carries `reclaimable`, which is zero when a
@@ -72,6 +78,9 @@
     still matches its own basename for direct child weights unless that basename is a generic
     container name (`models`, `checkpoints`, `loras`, `ComfyUI`, `home`). Generic container names
     never count as model-pack names at any depth, including nested `checkpoints/` directories.
+  - A symlinked pack only protects weights under its resolved target when that target is inside
+    a scanned model root, matched by resolved path; off-root targets and same-basename
+    directories elsewhere are not protected.
 - Reclaim totals use allocated disk bytes (`st_blocks * 512`, with a labelled logical-size
   fallback): a sparse checkpoint reports its logical `size` but zero `reclaimable`/allocated
   bytes; `bytes`/`total_bytes` are allocated, `logical_bytes`/`total_logical_bytes` are kept.

@@ -401,6 +401,40 @@ def test_a_linked_directory_and_a_file_link_into_it_count_bytes_once(tmp_path):
     assert result["total_bytes"] == 0
 
 
+def test_a_file_symlink_to_a_scanned_weight_claims_no_behind_link_bytes(tmp_path):
+    """A symlink to a regular weight under the same root must not count those bytes twice."""
+    models = tmp_path / "models"
+    orphan = _write(models / "orphan.safetensors", "x" * 50)
+    (models / "used.safetensors").symlink_to(orphan)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["used.safetensors"]
+    assert result["symlinked"][0]["size"] == 0
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "orphan.safetensors"
+    ]
+    assert result["total_bytes"] == _allocated(orphan)
+
+
+def test_a_directory_symlink_to_a_scanned_directory_claims_no_behind_link_bytes(
+    tmp_path,
+):
+    """A symlink to a real directory inside the root must not recount its weight files."""
+    models = tmp_path / "models"
+    weight = _write(models / "real" / "weight.safetensors", "x" * 50)
+    (models / "linked").symlink_to(models / "real", target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked"]
+    assert result["symlinked"][0]["size"] == 0
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "weight.safetensors"
+    ]
+    assert result["total_bytes"] == _allocated(weight)
+
+
 def test_the_no_flag_invocation_resolves_the_defaults():
     """The documented primary usage must not crash: it resolves the checkout-relative seam."""
     completed = subprocess.run(
@@ -692,6 +726,38 @@ def test_an_unresolvable_linked_directory_warns_instead_of_aborting(
     assert str(linked) in captured.err
 
 
+def test_a_dangling_directory_symlink_does_not_emit_a_false_walk_warning(
+    tmp_path, monkeypatch, capsys
+):
+    """A dangling directory link has nothing behind it: never warn that files are uncounted."""
+    models = tmp_path / "models"
+    _write(models / "real.safetensors", "x" * 8)
+    dangling = models / "dangling"
+    dangling.symlink_to(tmp_path / "missing-dir", target_is_directory=True)
+    real_walk = os.walk
+
+    def walk_with_dangling_as_dir(top, *args, **kwargs):
+        for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+            if "dangling" in filenames:
+                filenames = [name for name in filenames if name != "dangling"]
+                dirnames = [*dirnames, "dangling"]
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(report.os, "walk", walk_with_dangling_as_dir)
+
+    assert report._tree_size(dangling) == 0
+    assert "cannot traverse" not in capsys.readouterr().err
+
+    result = report.classify([models], set(), set())
+    captured = capsys.readouterr()
+
+    assert "cannot traverse" not in captured.err
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["dangling"]
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "real.safetensors"
+    ]
+
+
 def test_hardlinked_unreferenced_alias_is_listed_but_reclaims_nothing(tmp_path):
     """A referenced weight with an unreferenced hard link: keep the basename, free no bytes."""
     models = tmp_path / "models"
@@ -924,6 +990,38 @@ def test_a_symlinked_pack_to_a_generic_target_still_protects_its_weights(tmp_pat
     matched = report._model_pack_weight_names(inventory, {"usedpack"}, [models])
 
     assert matched == {"weight.safetensors"}
+
+
+def test_an_off_root_pack_alias_does_not_protect_a_local_same_named_directory(tmp_path):
+    """A symlinked pack pointing outside the scanned roots cannot protect local weights."""
+    models = tmp_path / "models"
+    _write(tmp_path / "outside" / "orphanpack" / "outside.onnx", "x" * 20)
+    _write(models / "orphanpack" / "decoy.onnx", "x" * 12)
+    (models / "usedpack").symlink_to(
+        tmp_path / "outside" / "orphanpack", target_is_directory=True
+    )
+    inventory = report._weight_inventory([models])
+
+    matched = report._model_pack_weight_names(inventory, {"usedpack"}, [models])
+
+    assert matched == set()
+    result = report.classify([models], set(), matched)
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == ["decoy.onnx"]
+    assert result["by_code"] == []
+
+
+def test_a_symlinked_pack_alias_only_protects_its_resolved_target_path(tmp_path):
+    """Two directories sharing the target's basename must not both be protected."""
+    root_a = tmp_path / "root_a"
+    root_b = tmp_path / "root_b"
+    _write(root_b / "orphanpack" / "target.onnx", "x" * 20)
+    _write(root_a / "orphanpack" / "decoy.onnx", "x" * 12)
+    (root_a / "usedpack").symlink_to(root_b / "orphanpack", target_is_directory=True)
+    inventory = report._weight_inventory([root_a, root_b])
+
+    matched = report._model_pack_weight_names(inventory, {"usedpack"}, [root_a, root_b])
+
+    assert matched == {"target.onnx"}
 
 
 def test_a_pack_name_matching_the_root_or_an_ancestor_protects_nothing(tmp_path):

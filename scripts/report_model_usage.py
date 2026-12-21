@@ -127,6 +127,21 @@ def _warn_walk_error(error: OSError) -> None:
     )
 
 
+def _path_is_missing(path: Path) -> bool:
+    """True only when ``path`` is absent (for example a dangling symlink target).
+
+    Permission errors are returned as False so the subsequent walk still reports them through
+    ``onerror`` instead of silently treating an unreadable tree as empty.
+    """
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _tree_size(
     root: Path,
     seen_dirs: set[str] | None = None,
@@ -144,6 +159,8 @@ def _tree_size(
         seen_dirs = set()
     if seen_files is None:
         seen_files = set()
+    if _path_is_missing(root):
+        return 0
     total = 0
     for dirpath, _dirnames, filenames in os.walk(
         root, followlinks=True, onerror=_warn_walk_error
@@ -186,10 +203,35 @@ def _claim_symlink_size(described, seen_files: set[str]):
     return path, size, allocated, is_link, target, dev, ino, nlink
 
 
+def _linked_target_size(
+    target: str | None,
+    seen_dirs: set[str],
+    seen_files: set[str],
+) -> int:
+    """Regular-file bytes behind one symlink target that were not already counted."""
+    if not target:
+        return 0
+    path = Path(target)
+    try:
+        if path.is_dir():
+            return _tree_size(path, seen_dirs, seen_files)
+        if path.is_file():
+            real = str(path.resolve())
+            if real in seen_files:
+                return 0
+            seen_files.add(real)
+            return path.stat().st_size
+    except (OSError, RuntimeError):
+        return 0
+    return 0
+
+
 def _iter_weight_files(
     root: Path,
     seen_dirs: set[str] | None = None,
     seen_files: set[str] | None = None,
+    *,
+    defer_symlink_sizes: bool = False,
 ):
     """Yield ``(path, size, allocated, is_symlink, target, dev, ino, nlink)`` for every weight.
 
@@ -201,6 +243,9 @@ def _iter_weight_files(
     already claimed by an earlier symlink entry reports size 0, so the per-entry sizes sum to the
     unique "behind the links" total instead of counting shared targets twice. Without them this
     call keeps its own sets.
+
+    With ``defer_symlink_sizes`` the symlink entries carry size 0 and ``_weight_inventory``
+    computes their sizes once every regular inventory weight is known.
     """
     if seen_dirs is None:
         seen_dirs = set()
@@ -218,20 +263,18 @@ def _iter_weight_files(
             except (OSError, RuntimeError) as exc:
                 _warn_unresolved_symlink(root, exc)
                 return
-            yield (
-                root,
-                _tree_size(target, seen_dirs, seen_files),
-                0,
-                True,
-                str(target),
-                0,
-                0,
-                0,
+            size = (
+                0 if defer_symlink_sizes else _tree_size(target, seen_dirs, seen_files)
             )
+            yield root, size, 0, True, str(target), 0, 0, 0
             return
         described = _describe_weight(root)
         if described is not None:
-            yield _claim_symlink_size(described, seen_files)
+            yield (
+                described
+                if defer_symlink_sizes
+                else _claim_symlink_size(described, seen_files)
+            )
         return
     # A single weight file is a legitimate root: `--models-root some/model.safetensors` otherwise
     # produced "0 bytes total", which reads as "nothing to prune" rather than "I scanned nothing".
@@ -261,7 +304,11 @@ def _iter_weight_files(
                     continue
                 # Report what is behind the link so the disk math stays honest, without counting
                 # it in the total: deleting the link frees none of it.
-                size = _tree_size(target, seen_dirs, seen_files)
+                size = (
+                    0
+                    if defer_symlink_sizes
+                    else _tree_size(target, seen_dirs, seen_files)
+                )
                 yield candidate, size, 0, True, str(target), 0, 0, 0
         for name in sorted(filenames):
             path = current / name
@@ -269,7 +316,11 @@ def _iter_weight_files(
                 continue
             described = _describe_weight(path)
             if described is not None:
-                yield _claim_symlink_size(described, seen_files)
+                yield (
+                    described
+                    if defer_symlink_sizes
+                    else _claim_symlink_size(described, seen_files)
+                )
 
 
 def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
@@ -284,6 +335,8 @@ def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
     seen_dirs: set[str] = set()
 
     def scan_linked_tree(directory: Path) -> None:
+        if _path_is_missing(directory):
+            return
         try:
             identity = str(directory.resolve())
         except (OSError, RuntimeError):
@@ -451,16 +504,33 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
 
     A pack directory can be a symlink (``models/usedpack`` -> ``models/orphanpack``). Its target
     weights are inventoried under the target directory's lexical name, so a referenced alias must
-    expand to that name before matching; otherwise the constituent weights look unreferenced and
-    reclaimable while deleting them breaks the referenced pack.
+    protect them by resolved target path; otherwise the constituent weights look unreferenced and
+    reclaimable while deleting them breaks the referenced pack. Off-root targets protect nothing
+    (their weights are not in the inventory), and matching by path instead of basename avoids
+    protecting an unrelated directory that merely shares the target's name.
     """
     if not pack_names:
         return set()
-    alias_targets: set[str] = set()
-    for path, _size, _allocated, is_link, target, _dev, _ino, _nlink in inventory:
-        if is_link and target and path.name in pack_names:
-            alias_targets.add(Path(target).name)
     roots = [Path(root) for root in model_roots]
+    resolved_roots: list[Path] = []
+    for root in roots:
+        try:
+            resolved_roots.append(root.resolve())
+        except (OSError, RuntimeError):
+            continue
+    alias_targets: set[Path] = set()
+    for path, _size, _allocated, is_link, target, _dev, _ino, _nlink in inventory:
+        if not (is_link and target and path.name in pack_names):
+            continue
+        try:
+            target_path = Path(target)
+            if not target_path.is_dir():
+                continue
+            resolved_target = target_path.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if any(resolved_target.is_relative_to(root) for root in resolved_roots):
+            alias_targets.add(resolved_target)
     matched: set[str] = set()
     for path, *_rest in inventory:
         parent = path.parent
@@ -477,18 +547,21 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
             part in pack_names and part.casefold() not in GENERIC_MODEL_CONTAINER_NAMES
             for part in relative_parts
         )
-        alias_match = any(part in alias_targets for part in relative_parts)
-        if literal_match or alias_match:
-            matched.add(path.name)
-        elif (
+        if literal_match or (
             parent == root
             and root.name
-            and (
-                (root.name in pack_names and root.name.casefold() not in GENERIC_MODEL_CONTAINER_NAMES)
-                or root.name in alias_targets
-            )
+            and root.name in pack_names
+            and root.name.casefold() not in GENERIC_MODEL_CONTAINER_NAMES
         ):
             matched.add(path.name)
+            continue
+        if alias_targets:
+            try:
+                resolved_parent = parent.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if any(resolved_parent.is_relative_to(target) for target in alias_targets):
+                matched.add(path.name)
     return matched
 
 
@@ -601,22 +674,37 @@ def _weight_inventory(
     the same file would be counted twice and the total would be fiction. The snapshot is used for
     BOTH the reference searches and the classification: collecting candidates from one walk and
     classifying with a second walk left a weight added in between unreferenced although a workflow
-    already named it. Symlink entries share the linked-directory and real-file seen sets across
-    roots, so the same target reached through several links is attributed once.
+    already named it. Symlink entries are sized after all regular inventory weights are known, so
+    bytes already counted as regular inventory (a link to a weight under a root, or a linked
+    directory pointing at a real directory inside a root) are excluded; a shared seen-set across
+    symlink entries keeps external targets counted once.
     """
     seen: set[str] = set()
-    seen_linked_dirs: set[str] = set()
-    seen_linked_files: set[str] = set()
-    inventory: list[tuple[Path, int, int, bool, str | None, int, int, int]] = []
+    raw_entries: list[tuple[Path, int, int, bool, str | None, int, int, int]] = []
     for root in model_roots:
-        for path, size, allocated, is_link, target, dev, ino, nlink in _iter_weight_files(
-            Path(root), seen_linked_dirs, seen_linked_files
-        ):
+        for entry in _iter_weight_files(Path(root), defer_symlink_sizes=True):
+            path, _size, _allocated, is_link, _target, _dev, _ino, _nlink = entry
             key = str(path.resolve()) if not is_link else str(path)
             if key in seen:
                 continue
             seen.add(key)
-            inventory.append((path, size, allocated, is_link, target, dev, ino, nlink))
+            raw_entries.append(entry)
+
+    seen_linked_files: set[str] = set()
+    for path, _size, _allocated, is_link, _target, *_rest in raw_entries:
+        if is_link:
+            continue
+        try:
+            seen_linked_files.add(str(path.resolve()))
+        except (OSError, RuntimeError):
+            continue
+
+    seen_linked_dirs: set[str] = set()
+    inventory: list[tuple[Path, int, int, bool, str | None, int, int, int]] = []
+    for path, size, allocated, is_link, target, dev, ino, nlink in raw_entries:
+        if is_link:
+            size = _linked_target_size(target, seen_linked_dirs, seen_linked_files)
+        inventory.append((path, size, allocated, is_link, target, dev, ino, nlink))
     return inventory
 
 
@@ -639,9 +727,9 @@ def classify(
     ``logical_bytes``/``total_logical_bytes`` for listings. Symlinked weights are listed with
     their target and count as zero, because deleting a link frees nothing.
     ``allocated_bytes_source`` labels the platform fallback when ``st_blocks`` is unavailable.
-    Each symlinked entry's ``size`` is the unique regular-file bytes behind that link not already
-    attributed to an earlier symlink entry in the same inventory, so summing the entries gives
-    the deduplicated "behind the links" total.
+    Each symlinked entry's ``size`` is the unique regular-file bytes behind that link that are not
+    already counted as a regular inventory weight and not attributed to an earlier symlink entry,
+    so summing the entries gives the deduplicated "behind the links" total.
 
     ``inventory``, when supplied, is the already-captured snapshot from ``_weight_inventory``
     so classification cannot see a different tree than the searches did. ``aliases``, when
