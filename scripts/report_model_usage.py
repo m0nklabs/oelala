@@ -127,14 +127,24 @@ def _warn_walk_error(error: OSError) -> None:
     )
 
 
-def _tree_size(root: Path) -> int:
+def _tree_size(
+    root: Path,
+    seen_dirs: set[str] | None = None,
+    seen_files: set[str] | None = None,
+) -> int:
     """Total size of the regular files under ``root``, summing through linked directories once.
 
     Symlinked files are skipped: counting their target's size would double a weight that is also
     present in the tree, or include bytes already counted under the scanned model roots.
+    ``seen_dirs``/``seen_files`` may be shared across calls so overlapping link targets (the same
+    directory, or a file link into a linked directory) count each real file only once; without
+    them this call keeps its own sets.
     """
+    if seen_dirs is None:
+        seen_dirs = set()
+    if seen_files is None:
+        seen_files = set()
     total = 0
-    seen: set[str] = set()
     for dirpath, _dirnames, filenames in os.walk(
         root, followlinks=True, onerror=_warn_walk_error
     ):
@@ -144,30 +154,58 @@ def _tree_size(root: Path) -> int:
             _warn_unresolved_symlink(Path(dirpath), exc)
             _dirnames[:] = []
             continue
-        if real in seen:
+        if real in seen_dirs:
             # A symlink cycle comes back to a directory already summed: stop descending here
             # rather than relying on the `seen` check at the next level.
             _dirnames[:] = []
             continue
-        seen.add(real)
+        seen_dirs.add(real)
         for name in filenames:
             try:
                 path = Path(dirpath) / name
                 if path.is_symlink():
                     continue
+                real_file = str(path.resolve())
+                if real_file in seen_files:
+                    continue
+                seen_files.add(real_file)
                 total += path.stat().st_size
-            except OSError:
+            except (OSError, RuntimeError):
                 continue
     return total
 
 
-def _iter_weight_files(root: Path):
+def _claim_symlink_size(described, seen_files: set[str]):
+    """Zero the size of a symlink entry whose target was already counted by another entry."""
+    path, size, allocated, is_link, target, dev, ino, nlink = described
+    if is_link and target:
+        if target in seen_files:
+            size = 0
+        else:
+            seen_files.add(target)
+    return path, size, allocated, is_link, target, dev, ino, nlink
+
+
+def _iter_weight_files(
+    root: Path,
+    seen_dirs: set[str] | None = None,
+    seen_files: set[str] | None = None,
+):
     """Yield ``(path, size, allocated, is_symlink, target, dev, ino, nlink)`` for every weight.
 
     Symlinked weights are reported but **counted as zero bytes**: in this repo several model
     entries point at another mount, so following them would claim disk that deleting the link
     would never free. Getting that wrong turns a reclaim estimate into fiction.
+
+    ``seen_dirs``/``seen_files`` may be shared across roots; a symlink whose target bytes were
+    already claimed by an earlier symlink entry reports size 0, so the per-entry sizes sum to the
+    unique "behind the links" total instead of counting shared targets twice. Without them this
+    call keeps its own sets.
     """
+    if seen_dirs is None:
+        seen_dirs = set()
+    if seen_files is None:
+        seen_files = set()
     # A linked directory root is a symlink entry, not a tree of regular files: os.walk follows
     # the top link and would count its target as reclaimable, although deleting the link frees
     # nothing. Report it through the symlink bucket before walking.
@@ -180,11 +218,20 @@ def _iter_weight_files(root: Path):
             except (OSError, RuntimeError) as exc:
                 _warn_unresolved_symlink(root, exc)
                 return
-            yield root, _tree_size(target), 0, True, str(target), 0, 0, 0
+            yield (
+                root,
+                _tree_size(target, seen_dirs, seen_files),
+                0,
+                True,
+                str(target),
+                0,
+                0,
+                0,
+            )
             return
         described = _describe_weight(root)
         if described is not None:
-            yield described
+            yield _claim_symlink_size(described, seen_files)
         return
     # A single weight file is a legitimate root: `--models-root some/model.safetensors` otherwise
     # produced "0 bytes total", which reads as "nothing to prune" rather than "I scanned nothing".
@@ -214,7 +261,7 @@ def _iter_weight_files(root: Path):
                     continue
                 # Report what is behind the link so the disk math stays honest, without counting
                 # it in the total: deleting the link frees none of it.
-                size = _tree_size(target)
+                size = _tree_size(target, seen_dirs, seen_files)
                 yield candidate, size, 0, True, str(target), 0, 0, 0
         for name in sorted(filenames):
             path = current / name
@@ -222,7 +269,7 @@ def _iter_weight_files(root: Path):
                 continue
             described = _describe_weight(path)
             if described is not None:
-                yield described
+                yield _claim_symlink_size(described, seen_files)
 
 
 def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
@@ -554,13 +601,16 @@ def _weight_inventory(
     the same file would be counted twice and the total would be fiction. The snapshot is used for
     BOTH the reference searches and the classification: collecting candidates from one walk and
     classifying with a second walk left a weight added in between unreferenced although a workflow
-    already named it.
+    already named it. Symlink entries share the linked-directory and real-file seen sets across
+    roots, so the same target reached through several links is attributed once.
     """
     seen: set[str] = set()
+    seen_linked_dirs: set[str] = set()
+    seen_linked_files: set[str] = set()
     inventory: list[tuple[Path, int, int, bool, str | None, int, int, int]] = []
     for root in model_roots:
         for path, size, allocated, is_link, target, dev, ino, nlink in _iter_weight_files(
-            Path(root)
+            Path(root), seen_linked_dirs, seen_linked_files
         ):
             key = str(path.resolve()) if not is_link else str(path)
             if key in seen:
@@ -589,6 +639,9 @@ def classify(
     ``logical_bytes``/``total_logical_bytes`` for listings. Symlinked weights are listed with
     their target and count as zero, because deleting a link frees nothing.
     ``allocated_bytes_source`` labels the platform fallback when ``st_blocks`` is unavailable.
+    Each symlinked entry's ``size`` is the unique regular-file bytes behind that link not already
+    attributed to an earlier symlink entry in the same inventory, so summing the entries gives
+    the deduplicated "behind the links" total.
 
     ``inventory``, when supplied, is the already-captured snapshot from ``_weight_inventory``
     so classification cannot see a different tree than the searches did. ``aliases``, when

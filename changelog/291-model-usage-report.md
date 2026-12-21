@@ -40,6 +40,9 @@
   a symlinked file inside the tree is no longer counted at its target's size, so a weight and a
   symlink to it no longer double the figure and links pointing at scanned weights are not
   counted twice.
+- The "behind the links" total deduplicates real files across symlinked entries: two linked
+  directories pointing at the same target, or a linked directory plus a file symlink into its
+  target, count the shared bytes once; each entry's `size` is its not-yet-attributed share.
 - Hard-linked weight paths are tracked by filesystem identity (`st_dev`, `st_ino`, `st_nlink`):
   every basename keeps its own reference check and remains in the listing, while physical sizes
   are counted once per inode. An unreferenced entry carries `reclaimable`, which is zero when a

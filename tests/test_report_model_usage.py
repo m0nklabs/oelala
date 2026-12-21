@@ -363,6 +363,44 @@ def test_a_linked_directory_does_not_count_links_to_scanned_weights(tmp_path):
     assert result["total_bytes"] == _allocated(target)
 
 
+def test_two_linked_directories_to_the_same_target_count_bytes_once(tmp_path):
+    """Two symlinked entries sharing a target must not double the behind-the-links total."""
+    models = tmp_path / "models"
+    models.mkdir()
+    shared = tmp_path / "shared"
+    _write(shared / "weight.safetensors", "x" * 100)
+    (models / "clip").symlink_to(shared, target_is_directory=True)
+    (models / "text_encoders").symlink_to(shared, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert sorted(Path(e["path"]).name for e in result["symlinked"]) == [
+        "clip",
+        "text_encoders",
+    ]
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+
+
+def test_a_linked_directory_and_a_file_link_into_it_count_bytes_once(tmp_path):
+    """A directory symlink plus a file symlink to a file behind it must not double that file."""
+    models = tmp_path / "models"
+    models.mkdir()
+    shared = tmp_path / "shared"
+    weight = _write(shared / "weight.safetensors", "x" * 100)
+    (models / "linked").symlink_to(shared, target_is_directory=True)
+    (models / "alias.safetensors").symlink_to(weight)
+
+    result = report.classify([models], set(), set())
+
+    assert sorted(Path(e["path"]).name for e in result["symlinked"]) == [
+        "alias.safetensors",
+        "linked",
+    ]
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+
+
 def test_the_no_flag_invocation_resolves_the_defaults():
     """The documented primary usage must not crash: it resolves the checkout-relative seam."""
     completed = subprocess.run(
