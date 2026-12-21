@@ -13,6 +13,9 @@
 - JSON-escaped filenames are decoded before the substring search: a workflow saved with
   `json.dumps()` stores `模型.safetensors` as `\u6a21\u578b.safetensors`, which the raw text search
   missed and put the weight on the unreferenced list.
+- Workflow, Python-source and registry text is explicitly decoded as UTF-8 (`errors="ignore"`)
+  instead of the interpreter default encoding, so literal unicode weight or pack names still
+  resolve under a non-UTF-8 default locale.
 - Symlinked workflow/registry directories are traversed with cycle protection (`os.walk` +
   resolved-path `seen` set) instead of `Path.rglob()`, which skipped a linked directory and lost
   references inside it.
@@ -30,6 +33,8 @@
 - One inventory snapshot now serves both the reference searches and the final classification:
   a weight added between the candidate walk and the classification walk was classified
   unreferenced although a workflow already named it.
+- Inventory path deduplication guards `Path.resolve()` and falls back to the lexical path on
+  `OSError`/`RuntimeError`, so a live-tree symlink loop cannot abort the report.
 - A weight symlink that is part of a loop warns and is omitted instead of aborting the report:
   `Path.resolve()` raises `RuntimeError` on Python 3.12 and earlier (and ELOOP later); the
   resolution failure is reported on stderr like other walk errors.

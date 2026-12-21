@@ -473,6 +473,37 @@ def test_an_escaped_unicode_filename_is_recovered(tmp_path):
     assert "模型.safetensors" in referenced
 
 
+def test_text_reads_use_utf8_for_literal_unicode_references(tmp_path, monkeypatch):
+    """A non-UTF-8 default locale must not hide literal unicode weight or pack names."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    (workflows / "wf.json").write_text(
+        json.dumps({"ckpt_name": "模型.safetensors"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "loader.py").write_text(
+        'MODEL = "模型.safetensors"\nFaceAnalysis(name="模型")\n',
+        encoding="utf-8",
+    )
+    read_calls = []
+    real_read_text = Path.read_text
+
+    def utf8_only_read_text(self, *args, **kwargs):
+        read_calls.append(self)
+        assert kwargs.get("encoding") == "utf-8", kwargs
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", utf8_only_read_text)
+
+    assert report.collect_references(workflows, ("*.json",), {"模型.safetensors"}) == {
+        "模型.safetensors"
+    }
+    assert report._python_model_pack_names(code) == {"模型"}
+    assert {path.name for path in read_calls} == {"wf.json", "loader.py"}
+
+
 def test_a_symlinked_workflow_directory_is_traversed(tmp_path):
     """rglob() does not enter a linked directory; a reference inside it must still count."""
     real = tmp_path / "real-workflows"
@@ -665,6 +696,31 @@ def test_a_weight_added_after_the_inventory_is_not_misreported(tmp_path, monkeyp
     assert code_status == 0, payload
     assert "old.safetensors" in names
     assert "raced.safetensors" not in names, payload
+
+
+def test_an_unresolvable_weight_path_does_not_abort_the_inventory(
+    tmp_path, monkeypatch
+):
+    """A live-tree RuntimeError from path.resolve() falls back to the lexical path."""
+    models = tmp_path / "models"
+    looped = _write(models / "looped.safetensors", "x" * 8)
+    normal = _write(models / "normal.safetensors", "x" * 12)
+    real_resolve = Path.resolve
+
+    def raising_resolve(self, *args, **kwargs):
+        if self == looped:
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", raising_resolve)
+
+    result = report.classify([models], set(), set())
+
+    assert sorted(Path(e["path"]).name for e in result["unreferenced"]) == [
+        "looped.safetensors",
+        "normal.safetensors",
+    ]
+    assert result["total_bytes"] == _allocated(looped) + _allocated(normal)
 
 
 def test_a_looped_weight_symlink_is_warned_not_fatal(tmp_path, monkeypatch, capsys):

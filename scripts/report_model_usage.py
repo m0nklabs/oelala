@@ -441,7 +441,7 @@ def _read_text(path: Path) -> str:
     dangerous direction.
     """
     try:
-        text = path.read_text(errors="ignore")
+        text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError as exc:
         print(
             f"warning: cannot read {path} ({exc.__class__.__name__}); references in it are NOT "
@@ -466,7 +466,7 @@ def _python_model_pack_names(code_root: Path) -> set[str]:
     names: set[str] = set()
     for path in iter_texts(code_root, ("*.py",)):
         try:
-            text = path.read_text(errors="ignore")
+            text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError as exc:
             print(
                 f"warning: cannot read {path} ({exc.__class__.__name__}); references in it are "
@@ -684,7 +684,15 @@ def _weight_inventory(
     for root in model_roots:
         for entry in _iter_weight_files(Path(root), defer_symlink_sizes=True):
             path, _size, _allocated, is_link, _target, _dev, _ino, _nlink = entry
-            key = str(path.resolve()) if not is_link else str(path)
+            if is_link:
+                key = str(path)
+            else:
+                try:
+                    key = str(path.resolve())
+                except (OSError, RuntimeError):
+                    # A live-tree loop can raise RuntimeError on Python <=3.12; fall back to the
+                    # lexical path so one malformed entry cannot abort the inventory.
+                    key = str(path)
             if key in seen:
                 continue
             seen.add(key)
