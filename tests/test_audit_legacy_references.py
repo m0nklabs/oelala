@@ -5004,3 +5004,211 @@ def test_a_shared_configured_hooks_path_is_scanned_once_across_repositories(
 
     assert len(marker_hits) == 1, hits
     assert scanned.count(str(hooks)) == 1, scanned
+
+
+def test_a_tilde_dotfile_reference_is_reported(tmp_path, capsys):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    (old / ".venv" / "bin").mkdir(parents=True)
+    _write(home / ".bashrc", "source ~/oelala/.venv/bin/activate\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--units-dir", str(empty),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(home / ".bashrc")
+        for hit in report["dotfiles"]
+    ), report
+
+
+def test_tilde_matches_both_supplied_and_resolved_needle_spellings(
+    tmp_path, monkeypatch, capsys
+):
+    real_home = tmp_path / "var" / "home" / "flip"
+    old = real_home / "oelala"
+    (old / "bin").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.symlink_to(real_home, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(home))
+
+    assert "~/oelala" in audit._expand_needle(str(home / "oelala"))
+    assert "~/oelala" in audit._expand_needle(str(old))
+
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service", "[Service]\nWorkingDirectory=~/oelala/bin\n"
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--units-dir", str(units),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit)
+        for hit in report["units"]
+    ), report
+
+
+def test_a_tilde_crontab_reference_and_cron_command_paths(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    line = "0 4 * * * ~/oelala/run.sh"
+
+    assert audit._cron_command_paths(line) == ["~/oelala/run.sh"]
+    hits = audit.scan_cron([], [line], str(old))
+
+    assert any(
+        not hit.get("status") and hit.get("file") == "crontab" for hit in hits
+    ), hits
+
+
+def test_a_tilde_crontab_file_reference_uses_the_audited_home_root(tmp_path, capsys):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    cron = tmp_path / "cron"
+    job = _write(cron / "job", "0 4 * * * ~/oelala/run.sh\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--cron-dir", str(cron),
+        "--units-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(job) for hit in report["cron"]
+    ), report
+
+
+def test_a_tilde_git_config_value_is_reported(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    repo = _repo_with_commit(tmp_path / "survivor")
+    _git(repo, "config", "core.hooksPath", "~/oelala/hooks")
+    monkeypatch.setenv("HOME", str(home))
+
+    config_hits = audit.scan_git_config(repo, str(old))
+    semantic_hits = audit.scan_git_config_semantics(repo, str(old))
+
+    assert any(
+        not hit.get("status") and "hookspath" in str(hit.get("text", "")).lower()
+        for hit in config_hits
+    ), config_hits
+    assert any(
+        not hit.get("status") and "hookspath" in str(hit.get("text", "")).lower()
+        for hit in semantic_hits
+    ), semantic_hits
+
+
+def test_a_tilde_git_config_value_uses_the_audited_home_root(tmp_path, capsys):
+    real_home = tmp_path / "var" / "home" / "flip"
+    old = real_home / "oelala"
+    old.mkdir(parents=True)
+    home = tmp_path / "home"
+    home.symlink_to(real_home, target_is_directory=True)
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "survivor")
+    _git(repo, "config", "core.hooksPath", "~/oelala/hooks")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--repos-root", str(repos),
+        "--units-dir", str(empty), "--cron-dir", str(empty), "--proc-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and "hookspath" in str(hit.get("text", "")).lower()
+        for hit in report["repos"]
+    ), report
+
+
+def test_a_tilde_repository_file_reference_searches_git_grep_for_tilde(
+    tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "survivor")
+    _write(repo / "notes.md", "source ~/oelala/.venv/bin/activate\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    real_grep = audit._run_git_grep
+    seen: list[list[str]] = []
+
+    def spy(argv, limit, timeout=120.0):
+        if "grep" in argv:
+            seen.append(argv)
+        return real_grep(argv, limit, timeout=timeout)
+
+    monkeypatch.setattr(audit, "_run_git_grep", spy)
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--repos-root", str(repos),
+        "--units-dir", str(empty), "--cron-dir", str(empty), "--proc-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and "notes.md" in str(hit.get("file", ""))
+        for hit in report["repos"]
+    ), report
+    assert any("-e" in command and "~/oelala" in command for command in seen), seen
+
+
+def test_an_unreadable_loose_object_directory_is_reported_not_skipped(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("DAC override makes a 0400 directory searchable")
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    target = _write(old / "object", "x")
+    store = tmp_path / "objects"
+    loose = store / "ab"
+    loose.mkdir(parents=True)
+    hidden = loose / "entry"
+    hidden.symlink_to(target)
+    readable = store / "cd"
+    readable.mkdir()
+    readable_link = readable / "link"
+    readable_link.symlink_to(target)
+    loose.chmod(0o400)
+
+    try:
+        hits = audit._scan_object_subtrees(store, str(old))
+    finally:
+        loose.chmod(0o700)
+
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(hidden)
+        and "NOT audited" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and hit.get("file") == str(readable_link)
+        for hit in hits
+    ), hits

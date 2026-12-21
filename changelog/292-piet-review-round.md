@@ -83,3 +83,11 @@
   `normalize_needle()` docstring state that literal text must use the supplied spelling (or its
   resolved form), while structured directives and link checks resolve both; no incomplete reverse
   alias heuristic is attempted.
+- **Tilde references are searched.** Needles under a home directory (`--home` or `Path.home()`)
+  now also search their `~/<rest>` spelling in `_matches`, `git grep -e`, dotfiles, unit literal
+  checks, cron and git configuration values, including supplied and resolved spellings;
+  `_cron_command_paths()` accepts `~` paths.
+- **Unreadable object-store entries are not dropped.** `_scan_object_subtrees()` classifies
+  entries with `lstat()` and emits a `NOT audited` status entry for any error other than
+  `FileNotFoundError`, so an unsearchable loose-object directory can no longer hide a linked
+  object file or directory.

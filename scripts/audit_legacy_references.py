@@ -42,7 +42,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.35"
+VERSION = "1.1.36"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -331,9 +331,67 @@ def _collapse_leading_slashes(value: str) -> str:
     return value
 
 
-@functools.lru_cache(maxsize=256)
-def _expand_single_needle(needle: str) -> tuple[str, ...]:
-    """The supplied spelling plus the resolved path when a symlink changes it."""
+@functools.lru_cache(maxsize=64)
+def _home_root_variants(
+    env_home: str, path_home: str, explicit_home: str
+) -> tuple[str, ...]:
+    """Normalized and resolved home roots used to derive `~/...` needle spellings."""
+    roots: list[str] = []
+    for candidate in (env_home, path_home, explicit_home):
+        if not candidate:
+            continue
+        try:
+            expanded = os.path.expanduser(candidate)
+        except (OSError, RuntimeError):
+            continue
+        normalized = _collapse_leading_slashes(os.path.normpath(expanded))
+        if not normalized.startswith("/"):
+            continue
+        variants = [normalized]
+        try:
+            resolved = _collapse_leading_slashes(
+                os.path.normpath(str(Path(normalized).resolve()))
+            )
+        except (OSError, RuntimeError):
+            resolved = ""
+        if resolved.startswith("/") and resolved not in variants:
+            variants.append(resolved)
+        for root in variants:
+            if root != "/" and root not in roots:
+                roots.append(root)
+    return tuple(roots)
+
+
+def _home_roots(explicit_home=None) -> tuple[str, ...]:
+    env_home = os.environ.get("HOME", "")
+    try:
+        path_home = str(Path.home())
+    except (OSError, RuntimeError):
+        path_home = ""
+    explicit = str(explicit_home) if explicit_home else ""
+    return _home_root_variants(env_home, path_home, explicit)
+
+
+def _add_tilde_spellings(values: list[str], homes: tuple[str, ...]) -> None:
+    for value in list(values):
+        if not value.startswith("/"):
+            continue
+        for home in homes:
+            if value == home:
+                tilde = "~"
+            elif value.startswith(home + "/"):
+                tilde = "~/" + value[len(home) + 1 :]
+            else:
+                continue
+            if tilde not in values:
+                values.append(tilde)
+
+
+@functools.lru_cache(maxsize=512)
+def _expand_single_needle_with_homes(
+    needle: str, homes: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The supplied spelling, the resolved path, and `~`-relative home spellings."""
     canonical = _collapse_leading_slashes(needle)
     values = [canonical] if canonical else []
     if canonical.startswith("/"):
@@ -345,16 +403,22 @@ def _expand_single_needle(needle: str) -> tuple[str, ...]:
             resolved = ""
         if resolved and resolved not in values:
             values.append(resolved)
+    _add_tilde_spellings(values, homes)
     return tuple(values)
 
 
-def _expand_needle(needle) -> tuple[str, ...]:
-    """All needle spellings to search: a symlinked path matches both its names."""
+def _expand_single_needle(needle: str) -> tuple[str, ...]:
+    return _expand_single_needle_with_homes(needle, _home_roots())
+
+
+def _expand_needle(needle, home_root=None) -> tuple[str, ...]:
+    """All needle spellings: supplied, resolved and `~`-relative home forms."""
+    homes = _home_roots(home_root)
     if isinstance(needle, str):
-        return _expand_single_needle(needle)
+        return _expand_single_needle_with_homes(needle, homes)
     values: list[str] = []
     for one in needle:
-        for item in _expand_single_needle(one):
+        for item in _expand_single_needle_with_homes(one, homes):
             if item not in values:
                 values.append(item)
     return tuple(values)
@@ -1389,12 +1453,49 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
     pending = list_children(store, 1)
     while pending:
         path, depth = pending.pop()
-        linked = path.is_symlink()
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"object-store entry could not be examined "
+                        f"({exc.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        linked = stat.S_ISLNK(info.st_mode)
         if linked:
             found.extend(_link_hits(path, needle))
-        try:
-            is_dir = path.is_dir()
-        except OSError:
+        if stat.S_ISDIR(info.st_mode):
+            is_dir = True
+        elif linked:
+            try:
+                target_info = path.stat()
+            except FileNotFoundError:
+                is_dir = False
+            except OSError as exc:
+                found.append(
+                    {
+                        "file": str(path),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"object-store entry could not be examined "
+                            f"({exc.__class__.__name__}); NOT audited"
+                        ),
+                    }
+                )
+                continue
+            else:
+                is_dir = stat.S_ISDIR(target_info.st_mode)
+        else:
             is_dir = False
         if not is_dir:
             continue
@@ -1414,9 +1515,26 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
             # A linked directory's entries are inventoried for links; nested directories inside it are
             # reported rather than assumed clean, because following links through them can loop.
             for child, _ in children:
-                if child.is_symlink():
+                try:
+                    child_info = child.lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    found.append(
+                        {
+                            "file": str(child),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"object-store entry could not be examined "
+                                f"({exc.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+                    continue
+                if stat.S_ISLNK(child_info.st_mode):
                     found.extend(_link_hits(child, needle))
-                elif child.is_dir():
+                elif stat.S_ISDIR(child_info.st_mode):
                     found.append(
                         {
                             "file": str(child),
@@ -2151,14 +2269,15 @@ def _unit_path_hits(
         if value.startswith("~"):
             # `WorkingDirectory=~` resolves to the User='s home directory, which this audit does
             # not resolve; dropping the shorthand silently would call the unit clean.
-            found.append(
-                {
-                    "file": str(unit),
-                    "line": number,
-                    "status": True,
-                    "text": f"{line.strip()[:120]} — uses a home-directory shorthand; NOT audited",
-                }
-            )
+            if not _matches(line, needle):
+                found.append(
+                    {
+                        "file": str(unit),
+                        "line": number,
+                        "status": True,
+                        "text": f"{line.strip()[:120]} — uses a home-directory shorthand; NOT audited",
+                    }
+                )
             continue
         value = value.replace("%%", "%")
         if not value.startswith("/"):
@@ -2286,7 +2405,7 @@ def _cron_command_text(line: str) -> str:
 
 
 def _cron_command_paths(line: str) -> list[str]:
-    """Absolute paths in a cron command, after its schedule or macro and optional username."""
+    """Absolute and home-relative paths in a cron command, after its schedule/macro and username."""
     command = _cron_command_text(line)
     if not command:
         return []
@@ -2301,7 +2420,7 @@ def _cron_command_paths(line: str) -> list[str]:
             candidates.append(token.split("=", 1)[1])
         for candidate in candidates:
             value = candidate.strip("'\"()<>;&|")
-            if value.startswith("/") and value not in paths:
+            if value.startswith(("/", "~")) and value not in paths:
                 paths.append(value)
     return paths
 
@@ -2312,7 +2431,10 @@ def _cron_line_hits(
     """Inspect execution paths of one cron job line that did not match the needle literally."""
     hits: list[dict] = []
     for value in _cron_command_paths(line):
-        path = Path(value)
+        try:
+            path = Path(value).expanduser()
+        except (OSError, RuntimeError):
+            path = Path(value)
         for link_hit in _link_hits(path, needle):
             hit = {
                 "file": source,
@@ -3335,7 +3457,8 @@ def _output_safe(value):
 
 def collect(args) -> dict:
     needle = normalize_needle(str(args.path))
-    needles = _expand_needle(needle)
+    home = args.home if args.home and str(args.home).strip() else None
+    needles = _expand_needle(needle, home_root=home)
     root = Path(needle) if needle else Path("/")
     # A blank root is an unscanned root, never the current directory: `Path("")` is `.`, so an
     # explicit `--units-dir ""` / `--cron-dir ""` / `--proc-root ""` used to scan the caller's cwd
@@ -3343,7 +3466,6 @@ def collect(args) -> dict:
     units = [entry for entry in args.units_dir if str(entry).strip()]
     cron = [entry for entry in args.cron_dir if str(entry).strip()]
     proc_root = args.proc_root if str(args.proc_root).strip() else ""
-    home = args.home if args.home and str(args.home).strip() else None
     repos_root = args.repos_root if args.repos_root and str(args.repos_root).strip() else None
     return {
         "needle": needle,
