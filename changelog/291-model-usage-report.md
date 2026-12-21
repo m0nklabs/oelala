@@ -97,3 +97,5 @@
   - Alias targets of a referenced pack are trusted even when the target directory has a generic
     container name, and the generic container set now also covers standard ComfyUI subdirectories
     including `clip` and `insightface`.
+  - Symlink reference propagation only adds target basenames that are actual regular inventory
+    weights; an off-root target can no longer hide a local weight that happens to share its name.

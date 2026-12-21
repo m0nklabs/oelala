@@ -751,10 +751,22 @@ def classify(
     # A referenced symlink alias names the weight its target provides. Propagate the reference
     # to the resolved target's basename before classifying regular weights, otherwise the target
     # is reported unreferenced and "reclaimable" while deleting it breaks the referenced alias.
+    # Only propagate to targets that are actual regular inventory weights: an off-root target is
+    # not in the report, and its basename must not protect an unrelated local weight.
+    regular_resolved: set[str] = set()
+    regular_names: set[str] = set()
+    for path, _size, _allocated, is_link, _target, _dev, _ino, _nlink in entries:
+        if is_link:
+            continue
+        regular_names.add(path.name)
+        try:
+            regular_resolved.add(str(path.resolve()))
+        except (OSError, RuntimeError):
+            regular_resolved.add(str(path))
     workflow_refs = set(by_workflow)
     code_refs = set(by_code)
     for path, _size, _allocated, is_link, target, _dev, _ino, _nlink in entries:
-        if not is_link or not target:
+        if not is_link or not target or target not in regular_resolved:
             continue
         target_name = Path(target).name
         if path.name in workflow_refs:
@@ -762,6 +774,8 @@ def classify(
         elif path.name in code_refs:
             code_refs.add(target_name)
     for alias_name, target_name in aliases:
+        if target_name not in regular_names:
+            continue
         if alias_name in workflow_refs:
             workflow_refs.add(target_name)
         elif alias_name in code_refs:

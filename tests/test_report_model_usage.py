@@ -936,6 +936,30 @@ def test_a_symlinked_models_root_collects_alias_metadata(tmp_path):
     assert ("used.safetensors", "orphan.safetensors") in report._linked_weight_aliases([root])
 
 
+def test_an_off_root_symlink_target_does_not_protect_a_local_same_basename_weight(
+    tmp_path,
+):
+    """A reference to models/used -> /othermount/orphan must not protect a local orphan."""
+    models = tmp_path / "models"
+    local = _write(models / "orphan.safetensors", "x" * 20)
+    outside = _write(tmp_path / "othermount" / "orphan.safetensors", "y" * 10)
+    (models / "used.safetensors").symlink_to(outside)
+
+    result = report.classify(
+        [models],
+        {"used.safetensors"},
+        set(),
+    )
+
+    assert result["by_workflow"] == [], result
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == [
+        "orphan.safetensors"
+    ]
+    assert result["bytes"]["none"] == _allocated(local)
+    assert result["total_bytes"] == _allocated(local)
+    assert result["symlinked"][0]["size"] == 10
+
+
 def test_python_escaped_string_literals_are_decoded_as_references(tmp_path):
     """`MODEL = "model\\u0020v1.safetensors"` names `model v1.safetensors`; raw text misses it."""
     code = tmp_path / "code"
