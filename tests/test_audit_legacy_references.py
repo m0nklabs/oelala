@@ -5545,3 +5545,240 @@ def test_expand_unit_glob_literal_probe_permission_error_is_incomplete(
 
     assert matches == []
     assert incomplete is True
+
+
+def test_standalone_crontab_env_lines_are_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    forward = f"PATH={active}/bin:/usr/bin"
+    reverse = f"PATH=/usr/bin:{active}/bin"
+    cron_file = _write(
+        tmp_path / "cron" / "jobs",
+        f"{forward}\n{reverse}\n# just a comment\nshort line\n",
+    )
+
+    assert audit._cron_command_paths(forward) == [f"{active}/bin", "/usr/bin"]
+    assert audit._cron_command_paths("short line") == []
+    cron_hits = audit.scan_cron([cron_file], [], str(old))
+    crontab_hits = audit.scan_cron([], [forward], str(old))
+
+    for line in (1, 2):
+        assert any(
+            not hit.get("status")
+            and hit["file"] == str(cron_file)
+            and hit["line"] == line
+            for hit in cron_hits
+        ), cron_hits
+    assert not any(hit["line"] in (3, 4) for hit in cron_hits), cron_hits
+    assert any(
+        not hit.get("status") and hit["file"] == "crontab" and hit["line"] == 1
+        for hit in crontab_hits
+    ), crontab_hits
+
+
+def test_shell_embedded_exec_paths_are_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        "[Service]\n"
+        f"ExecStart=/bin/sh -c 'cd {active} && ./run'\n"
+        f"ExecStart=/bin/bash -c 'cd {tmp_path}/x/../old-checkout && ./run'\n"
+        "ExecStart=/bin/sh -c 'cd %h/oelala && ./run'\n",
+    )
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(unit)
+        and hit["line"] == 3
+        and "normalizes to" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(unit)
+        and hit["line"] == 4
+        and "specifier" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+
+
+def test_editable_install_pointer_files_in_pruned_dirs_are_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    home = tmp_path / "home"
+    site = home / "venvs" / "gpu" / "lib" / "python3.14" / "site-packages"
+    pth = _write(site / "oelala.pth", f"{active}/src\n")
+    dist = site / "pkg-1.0.dist-info"
+    direct_url = _write(
+        dist / "direct_url.json", json.dumps({"url": f"file://{active}"})
+    )
+    pyvenv = _write(
+        home / "venvs" / "gpu" / "pyvenv.cfg",
+        f"home = /usr/bin\ncommand = /usr/bin/python3 -m venv {active}\n",
+    )
+    local_pth = _write(
+        home / ".local" / "lib" / "python3.14" / "site-packages" / "local.pth",
+        f"{active}/src\n",
+    )
+
+    hits = audit.scan_tree(home, str(old))
+
+    for pointer in (pth, direct_url, pyvenv, local_pth):
+        assert any(
+            not hit.get("status") and hit["file"] == str(pointer)
+            for hit in hits
+        ), (pointer, hits)
+
+    linked_home = tmp_path / "linked-home"
+    (linked_home / "venvs").mkdir(parents=True)
+    linked = linked_home / "venvs" / "gpu"
+    linked.symlink_to(media, target_is_directory=True)
+    linked_hits = audit.scan_tree(linked_home, str(old))
+    assert any(
+        not hit.get("status") and hit["file"] == str(linked)
+        for hit in linked_hits
+    ), linked_hits
+
+
+def test_repo_venv_pointer_files_are_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "consumer")
+    pth = repo / ".venv" / "lib" / "site-packages" / "editable.pth"
+    _write(pth, f"{active}/src\n")
+    _git(repo, "add", "-f", str(pth.relative_to(repo)))
+
+    hits = audit.scan_repos(repos, str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(pth) for hit in hits
+    ), hits
+
+
+def test_unreadable_pruned_pointer_coverage_is_reported(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("DAC override makes a 0000 directory searchable")
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    home = tmp_path / "home"
+    venv = home / ".venv"
+    venv.mkdir(parents=True)
+    venv.chmod(0o000)
+    try:
+        hits = audit.scan_tree(home, str(old))
+    finally:
+        venv.chmod(0o700)
+
+    assert any(
+        hit.get("status") and "pointer" in str(hit.get("text", "")).lower()
+        for hit in hits
+    ), hits
+
+
+def test_default_cron_roots_include_other_users_spools():
+    assert "/var/spool/cron/crontabs" in audit.DEFAULT_CRON_ROOTS
+    assert "/var/spool/cron" in audit.DEFAULT_CRON_ROOTS
+
+
+def test_a_per_user_cron_spool_file_is_scanned(tmp_path):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    spool = tmp_path / "spool" / "cron" / "crontabs"
+    job = _write(spool / "bob", f"0 4 * * * cd {active} && run\n")
+
+    hits = audit.scan_cron([str(spool)], [], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(job) for hit in hits
+    ), hits
+
+
+def test_an_unreadable_cron_spool_root_is_incomplete(tmp_path, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("DAC override makes a 0000 directory searchable")
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    spool = tmp_path / "spool" / "cron" / "crontabs"
+    spool.mkdir(parents=True)
+    spool.chmod(0o000)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    try:
+        code = audit.main([
+            "--path", str(old), "--units-dir", str(empty), "--cron-dir", str(spool),
+            "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+            "--no-crontab", "--json",
+        ])
+        payload = json.loads(capsys.readouterr().out)
+    finally:
+        spool.chmod(0o700)
+
+    assert code == 6, payload
+    assert payload["notes"], payload
+
+
+def test_a_typo_tilde_path_is_a_usage_error(tmp_path):
+    result = _run_cli(
+        "--path", "~flpi/oelala", "--no-crontab", "--json"
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "Traceback" not in result.stderr
+    assert "could not be expanded" in result.stderr
+
+
+def test_a_typo_tilde_home_is_an_incomplete_audit_not_a_traceback(
+    tmp_path, capsys
+):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(empty), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", "~flpi", "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == 6, payload
+    assert any("flpi" in note.get("text", "") for note in payload["notes"]), payload
+
+
+def test_typo_tilde_roots_are_guarded_in_normalisation_and_scanners():
+    with pytest.raises(ValueError):
+        audit.normalize_needle("~flpi/oelala")
+    unit_hits = audit.scan_units(["~flpi"], NEEDLE)
+    cron_hits = audit.scan_cron(["~flpi"], [], NEEDLE)
+    assert any(hit.get("status") for hit in unit_hits), unit_hits
+    assert any(hit.get("status") for hit in cron_hits), cron_hits

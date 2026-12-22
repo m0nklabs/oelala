@@ -41,8 +41,9 @@ import stat
 import subprocess
 import threading
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.38"
+VERSION = "1.1.39"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -119,7 +120,11 @@ def default_unit_dirs() -> list[str]:
     ):
         for root in (os.environ.get(variable) or fallback).split(os.pathsep):
             if root:
-                directories.extend(str(Path(root).expanduser() / suffix) for suffix in suffixes)
+                expanded, _error = _safe_expanduser(root)
+                if expanded is not None:
+                    directories.extend(
+                        str(expanded / suffix) for suffix in suffixes
+                    )
     return list(dict.fromkeys(directories))
 
 
@@ -130,7 +135,12 @@ DEFAULT_CRON_ROOTS = (
     "/etc/cron.hourly",
     "/etc/cron.weekly",
     "/etc/cron.monthly",
+    "/var/spool/cron/crontabs",
+    "/var/spool/cron",
 )
+
+#: A standalone crontab environment assignment (`PATH=...`); it has no schedule fields.
+CRON_ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\s*=")
 
 #: Cron's shorthand schedules. A macro job replaces the five schedule fields with one token,
 #: so a parser that requires six whitespace fields discards its command entirely.
@@ -223,6 +233,12 @@ REPO_SEARCH_SKIP = {
 #: Deliberately narrower than SKIP_DIR_NAMES: source directories such as ``models``, ``build``,
 #: ``dist``, ``checkpoints`` and ``.local`` can hold tracked references and must stay searchable.
 REPO_VENDOR_DIR_NAMES = frozenset(REPO_SEARCH_SKIP - {".git"})
+
+#: Pruned directory names whose editable-install metadata still names a dependency.
+POINTER_DIR_NAMES = frozenset({".venv", "venv", "venvs", "site-packages", ".local"})
+#: Editable-install / venv pointer files inside those trees.
+POINTER_FILE_NAMES = frozenset({"pyvenv.cfg", "direct_url.json"})
+MAX_POINTER_ENTRIES = 20000
 
 TEXT_SUFFIXES = {
     ".service",
@@ -478,6 +494,15 @@ def _stat_or_none(path: Path) -> tuple[os.stat_result | None, OSError | None]:
         return None, None
     except OSError as exc:
         return None, exc
+
+
+def _safe_expanduser(value: str | Path) -> tuple[Path | None, str | None]:
+    """Expand a leading ``~`` without letting pathlib's unresolved-home RuntimeError escape."""
+    path = Path(value)
+    try:
+        return path.expanduser(), None
+    except (OSError, RuntimeError) as exc:
+        return None, exc.__class__.__name__
 
 
 def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, str]], bool]:
@@ -1815,6 +1840,455 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
     return found
 
 
+def _is_pointer_filename(name: str) -> bool:
+    """True for editable-install/venv pointer files skipped by vendor pruning."""
+    return name in POINTER_FILE_NAMES or name.endswith(".pth")
+
+
+def _direct_url_path_values(text: str) -> list[str]:
+    """Filesystem paths from a ``direct_url.json`` payload (file:// URLs decoded)."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return []
+    paths: list[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, str):
+            if node.startswith("file:"):
+                parsed = urlparse(node)
+                if parsed.scheme == "file" and parsed.path:
+                    value = unquote(parsed.path)
+                    if value and value not in paths:
+                        paths.append(value)
+            elif node.startswith(("/", "~")) and node not in paths:
+                paths.append(node)
+        elif isinstance(node, dict):
+            for item in node.values():
+                walk(item)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(data)
+    return paths
+
+
+def _pointer_path_values(pointer: Path, line: str) -> list[str]:
+    """Path-like values in one line of a .pth or pyvenv.cfg pointer file."""
+    if not line or line.startswith(("#", ";")):
+        return []
+    if pointer.name.endswith(".pth"):
+        if line.startswith("import ") or line.startswith("import\t"):
+            return []
+        return [line]
+    if pointer.name == "pyvenv.cfg":
+        value = line.split("=", 1)[1].strip() if "=" in line else line
+        if not value:
+            return []
+        try:
+            words = shlex.split(value, posix=True)
+        except ValueError:
+            words = value.split()
+        values: list[str] = []
+        for word in words:
+            candidate = word.strip("'\"")
+            if (
+                candidate.startswith(("/", "~"))
+                or _unresolved_specifier(candidate)
+            ) and candidate not in values:
+                values.append(candidate)
+        return values
+    return []
+
+
+def _line_containing(lines: list[str], value: str) -> int:
+    for number, line in enumerate(lines, start=1):
+        if value in line:
+            return number
+    return 1 if lines else 0
+
+
+def _pointer_value_hits(
+    pointer: Path,
+    number: int,
+    line: str,
+    value: str,
+    needle: str,
+    *,
+    base: Path | None = None,
+) -> list[dict]:
+    """Hits for one path value extracted from a pointer file."""
+    hits: list[dict] = []
+    if not value:
+        return hits
+    if _matches(value, needle):
+        if _matches(line, needle):
+            # The literal file scan already reports this raw spelling.
+            return hits
+        hits.append(
+            {
+                "file": str(pointer),
+                "line": number,
+                "text": f"{line[:120]} — {value}",
+            }
+        )
+        return hits
+    if value.startswith("~"):
+        expanded, error = _safe_expanduser(value)
+        if expanded is None:
+            hits.append(
+                {
+                    "file": str(pointer),
+                    "line": number,
+                    "status": True,
+                    "text": (
+                        f"{line[:120]} — uses a home-directory shorthand "
+                        f"({error}); NOT audited"
+                    ),
+                }
+            )
+            return hits
+        value = str(expanded)
+    if not value.startswith("/"):
+        if base is None:
+            return hits
+        value = os.path.abspath(os.path.normpath(os.path.join(str(base), value)))
+    if _matches(value, needle):
+        hits.append(
+            {
+                "file": str(pointer),
+                "line": number,
+                "text": f"{line[:120]} — {value}",
+            }
+        )
+        return hits
+    normalized = os.path.abspath(value)
+    if normalized != value and _matches(normalized, needle):
+        hits.append(
+            {
+                "file": str(pointer),
+                "line": number,
+                "text": f"{line[:120]} — normalizes to {normalized}",
+            }
+        )
+        return hits
+    for link_hit in _link_hits(Path(value), needle):
+        hit = {
+            "file": str(pointer),
+            "line": number,
+            "text": f"{line[:120]} — {link_hit.get('text', '')}",
+        }
+        if link_hit.get("status"):
+            hit["status"] = True
+        hits.append(hit)
+    return hits
+
+
+def _scan_pointer_file(
+    path: Path,
+    needle: str,
+    *,
+    check_links: bool = True,
+    include_literal: bool = True,
+) -> list[dict]:
+    """Read one .pth/direct_url.json/pyvenv.cfg file and inspect its path values."""
+    hits: list[dict] = []
+    if check_links:
+        hits.extend(_link_hits(path, needle))
+    info, error = _stat_or_none(path)
+    if error is not None:
+        hits.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"pointer file could not be examined "
+                    f"({error.__class__.__name__}); NOT audited"
+                ),
+            }
+        )
+        return hits
+    if info is None or not stat.S_ISREG(info.st_mode):
+        return hits
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_METADATA_BYTES + 1)
+    except FileNotFoundError:
+        return hits
+    except OSError as exc:
+        hits.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"pointer file could not be read "
+                    f"({exc.__class__.__name__}); NOT audited"
+                ),
+            }
+        )
+        return hits
+    if len(raw) > MAX_METADATA_BYTES:
+        hits.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"larger than {MAX_METADATA_BYTES} bytes; pointer NOT audited"
+                ),
+            }
+        )
+        return hits
+    text = raw.decode("utf-8", "ignore")
+    lines = text.splitlines()
+    for number, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _matches(line, needle):
+            if include_literal:
+                hits.append(
+                    {
+                        "file": str(path),
+                        "line": number,
+                        "text": stripped[:200],
+                    }
+                )
+            continue
+        for value in _pointer_path_values(path, stripped):
+            hits.extend(
+                _pointer_value_hits(
+                    path,
+                    number,
+                    stripped,
+                    value,
+                    needle,
+                    base=path.parent if path.name.endswith(".pth") else None,
+                )
+            )
+    if path.name == "direct_url.json":
+        for value in _direct_url_path_values(text):
+            line_number = _line_containing(lines, value)
+            line_text = lines[line_number - 1].strip() if line_number else text[:120]
+            hits.extend(
+                _pointer_value_hits(path, line_number, line_text, value, needle)
+            )
+    return hits
+
+
+def _scan_pointer_tree(
+    root: Path, needle: str, exclude_paths: list[Path] | None = None
+) -> list[dict]:
+    """Inspect pointer files and links inside a pruned venv/local directory tree."""
+    hits: list[dict] = []
+    excluded = exclude_paths or []
+
+    def _excluded(path: Path) -> bool:
+        return any(path == item or item in path.parents for item in excluded)
+
+    root_info, root_error = _lstat_or_none(root)
+    if root_error is not None:
+        return [
+            {
+                "file": str(root),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"pointer directory could not be examined "
+                    f"({root_error.__class__.__name__}); NOT audited"
+                ),
+            }
+        ]
+    if root_info is None:
+        return hits
+    if stat.S_ISLNK(root_info.st_mode):
+        hits.extend(_link_hits(root, needle))
+        return hits
+    if not stat.S_ISDIR(root_info.st_mode):
+        return hits
+    pending = [root]
+    budget = [MAX_POINTER_ENTRIES]
+    while pending:
+        current = pending.pop()
+        if _excluded(current):
+            continue
+        try:
+            entries = sorted(current.iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            hits.append(
+                {
+                    "file": str(current),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"pointer directory could not be listed "
+                        f"({exc.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        for entry in entries:
+            if _excluded(entry):
+                continue
+            if budget[0] <= 0:
+                hits.append(
+                    {
+                        "file": str(root),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"more than {MAX_POINTER_ENTRIES} pointer entries; "
+                            "NOT fully audited"
+                        ),
+                    }
+                )
+                return hits
+            budget[0] -= 1
+            info, error = _lstat_or_none(entry)
+            if error is not None:
+                hits.append(
+                    {
+                        "file": str(entry),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"pointer entry could not be examined "
+                            f"({error.__class__.__name__}); NOT audited"
+                        ),
+                    }
+                )
+                continue
+            if info is None:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                hits.extend(_link_hits(entry, needle))
+                if _is_pointer_filename(entry.name):
+                    target_info, target_error = _stat_or_none(entry)
+                    if target_error is not None:
+                        hits.append(
+                            {
+                                "file": str(entry),
+                                "line": 0,
+                                "status": True,
+                                "text": (
+                                    f"pointer file target could not be examined "
+                                    f"({target_error.__class__.__name__}); NOT audited"
+                                ),
+                            }
+                        )
+                        continue
+                    if target_info is not None and stat.S_ISREG(target_info.st_mode):
+                        hits.extend(
+                            _scan_pointer_file(entry, needle, check_links=False)
+                        )
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(entry)
+            elif _is_pointer_filename(entry.name):
+                hits.extend(_scan_pointer_file(entry, needle))
+    return hits
+
+
+def _scan_repo_pointers(
+    repo: Path, needle: str, exclude_paths: list[Path] | None = None
+) -> list[dict]:
+    """Inspect pointer files inside a checkout's pruned venv/local directories."""
+    hits: list[dict] = []
+    excluded = exclude_paths or []
+
+    def _excluded(path: Path) -> bool:
+        return any(path == item or item in path.parents for item in excluded)
+
+    pending = [repo]
+    budget = [MAX_POINTER_ENTRIES]
+    while pending:
+        current = pending.pop()
+        if _excluded(current):
+            continue
+        try:
+            entries = sorted(current.iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            hits.append(
+                {
+                    "file": str(current),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"pointer directory could not be listed "
+                        f"({exc.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        for entry in entries:
+            if _excluded(entry):
+                continue
+            if budget[0] <= 0:
+                hits.append(
+                    {
+                        "file": str(repo),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"more than {MAX_POINTER_ENTRIES} pointer entries; "
+                            "NOT fully audited"
+                        ),
+                    }
+                )
+                return hits
+            budget[0] -= 1
+            info, error = _lstat_or_none(entry)
+            if error is not None:
+                hits.append(
+                    {
+                        "file": str(entry),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"pointer entry could not be examined "
+                            f"({error.__class__.__name__}); NOT audited"
+                        ),
+                    }
+                )
+                continue
+            if info is None:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                if entry.name in POINTER_DIR_NAMES:
+                    hits.extend(_link_hits(entry, needle))
+                elif _is_pointer_filename(entry.name):
+                    hits.extend(
+                        _scan_pointer_file(
+                            entry, needle, check_links=True, include_literal=False
+                        )
+                    )
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                if entry.name in POINTER_DIR_NAMES:
+                    hits.extend(_scan_pointer_tree(entry, needle))
+                elif (
+                    entry.name in SKIP_DIR_NAMES
+                    or entry.name in REPO_SEARCH_SKIP
+                ):
+                    continue
+                else:
+                    pending.append(entry)
+            elif _is_pointer_filename(entry.name):
+                hits.extend(
+                    _scan_pointer_file(
+                        entry, needle, check_links=True, include_literal=False
+                    )
+                )
+    return hits
+
+
 def scan_alternates(repository: Path, needle: str) -> list[dict]:
     """Findings for a checkout whose object database borrows from another repository.
 
@@ -2089,6 +2563,36 @@ def _split_environment_paths(value: str) -> list[str]:
     return [piece.replace("\\:", ":") for piece in UNESCAPED_COLON.split(value) if piece]
 
 
+def _shell_embedded_paths(command: str) -> list[str]:
+    """Absolute, home-relative and specifier-bearing path words inside a shell command string."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>()")
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        words = command.split()
+    paths: list[str] = []
+    for word in words:
+        value = word.strip("'\"()<>;&|")
+        value = re.sub(r"^\d*[<>]+", "", value)
+        if not value:
+            continue
+        candidates = [value]
+        if "=" in value:
+            candidates.append(value.split("=", 1)[1])
+        for candidate in candidates:
+            for component in _split_environment_paths(candidate):
+                component = component.strip("'\"()<>;&|")
+                if not component:
+                    continue
+                if (
+                    component.startswith(("/", "~"))
+                    or _unresolved_specifier(component)
+                ) and component not in paths:
+                    paths.append(component)
+    return paths
+
+
 #: C-style escapes systemd accepts in unit values (systemd.syntax(7)).
 SYSTEMD_ESCAPES = {
     "a": "\a",
@@ -2227,14 +2731,24 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
         if not tokens:
             return []
         candidates = [tokens[0].lstrip("-@+!:")]
-        for token in tokens[1:]:
+        for index, token in enumerate(tokens[1:], start=1):
             candidates.append(token)
-            if "=" in token:
+            previous = tokens[index - 1]
+            is_shell_command = previous == "-c" or (
+                previous.startswith("-")
+                and not previous.startswith("--")
+                and "c" in previous[1:]
+            )
+            if "=" in token and not is_shell_command:
                 # `ExecStart=/usr/bin/env --chdir=/opt/active /usr/bin/true`: the option's value
                 # is a path even though the token itself starts with `--`, not `/`.
                 option_value = token.split("=", 1)[1]
                 if option_value.startswith(("/", "~")) or _unresolved_specifier(option_value):
                     candidates.append(option_value)
+            if is_shell_command:
+                # `ExecStart=/bin/sh -c 'cd /opt/active && ./run'`: the quoted shell command is one
+                # token, so its embedded paths need extracting and inspecting individually.
+                candidates.extend(_shell_embedded_paths(token))
     else:
         if key in UNIT_STREAM_DIRECTIVES and ":" in value:
             scheme, _, rest = value.partition(":")
@@ -2745,6 +3259,10 @@ def _cron_command_text(line: str) -> str:
     stripped = line.strip()
     if not stripped or stripped.startswith("#"):
         return ""
+    if CRON_ENV_ASSIGNMENT.match(stripped):
+        # Standalone crontab environment assignment (PATH=...): no schedule fields, but its
+        # colon-separated values still name paths and must be inspected.
+        return stripped
     if stripped[0] == "@":
         fields = stripped.split(None, 1)
         if len(fields) < 2 or fields[0].lower() not in CRON_MACROS:
@@ -3092,6 +3610,14 @@ def scan_tree(
             if candidate_info is not None and stat.S_ISLNK(candidate_info.st_mode):
                 linked_dirs.append(str(candidate))
                 hits.extend(_link_hits(candidate, needle))
+            elif (
+                candidate_info is not None
+                and stat.S_ISDIR(candidate_info.st_mode)
+                and name in POINTER_DIR_NAMES
+            ):
+                # Editable-install pointers inside a skipped venv/local tree still name live
+                # dependencies; inspect those before pruning the directory itself.
+                hits.extend(_scan_pointer_tree(candidate, needle, exclude_paths))
         skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
         current = Path(dirpath)
@@ -3099,14 +3625,18 @@ def scan_tree(
             dirnames[:] = []
             continue
         for name in filenames:
-            hits.extend(
-                scan_file(
-                    current / name,
-                    needle,
-                    cron_semantics=cron_semantics,
-                    seen_cron=seen_cron,
+            file_path = current / name
+            if not cron_semantics and _is_pointer_filename(name):
+                hits.extend(_scan_pointer_file(file_path, needle))
+            else:
+                hits.extend(
+                    scan_file(
+                        file_path,
+                        needle,
+                        cron_semantics=cron_semantics,
+                        seen_cron=seen_cron,
+                    )
                 )
-            )
     if unreadable_dirs:
         hits.append(
             {
@@ -3155,7 +3685,20 @@ def scan_units(dirs, needle: str) -> list[dict]:
     """
     hits: list[dict] = []
     for directory in dirs:
-        base = Path(directory).expanduser()
+        base, expansion_error = _safe_expanduser(directory)
+        if base is None:
+            hits.append(
+                {
+                    "file": str(directory),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"unit directory could not be expanded "
+                        f"({expansion_error}); NOT audited"
+                    ),
+                }
+            )
+            continue
         # The root can be the dependency itself: `--units-dir -> /srv/old/systemd`. iterdir()
         # follows that link, so the tree's units were listed and read while the link — the one
         # external dependency in this scan — was never judged, and the units themselves need not
@@ -3303,7 +3846,20 @@ def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[
         )
     seen_exec: set[str] = set()
     for entry in dirs:
-        path = Path(entry).expanduser()
+        path, expansion_error = _safe_expanduser(entry)
+        if path is None:
+            hits.append(
+                {
+                    "file": str(entry),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"cron root could not be expanded "
+                        f"({expansion_error}); NOT audited"
+                    ),
+                }
+            )
+            continue
         path_info, path_error = _stat_or_none(path)
         if path_error is not None:
             hits.append(
@@ -3465,8 +4021,15 @@ def find_repos(
             exclude_paths.append(resolved_exclude)
     # Resolve BEFORE walking: a relative `--repos-root .` yields relative candidates while `exclude`
     # is absolute, so the old checkout never matched and was reported as its own external dependency.
+    expanded_root, expansion_error = _safe_expanduser(repos_root)
+    if expanded_root is None:
+        if unreadable is not None:
+            unreadable.append(
+                f"{repos_root} (could not be expanded: {expansion_error})"
+            )
+        return found
     try:
-        root = Path(repos_root).expanduser().resolve()
+        root = expanded_root.resolve()
     except (OSError, RuntimeError) as exc:
         if unreadable is not None:
             unreadable.append(
@@ -3634,7 +4197,20 @@ def scan_repos(
     # The repository root can be a link into the tree as well. find_repos() resolves it before
     # walking, so that link was erased before anything judged it, and the exclusion then skipped
     # every entry: a clean "no repositories" for a root that points straight into the tree.
-    hits.extend(_link_hits(Path(os.path.abspath(Path(repos_root).expanduser())), needle))
+    expanded_root, expansion_error = _safe_expanduser(repos_root)
+    if expanded_root is None:
+        return [
+            {
+                "file": str(repos_root),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"repository root could not be expanded "
+                    f"({expansion_error}); NOT audited"
+                ),
+            }
+        ]
+    hits.extend(_link_hits(Path(os.path.abspath(expanded_root)), needle))
     unreadable: list[str] = []
     pruned: list[str] = []
     found = find_repos(repos_root, exclude=exclude, unreadable=unreadable, pruned=pruned)
@@ -3663,6 +4239,15 @@ def scan_repos(
                 ),
             }
         )
+    pointer_excludes: list[Path] = []
+    if exclude is not None:
+        pointer_excludes.append(exclude)
+        try:
+            resolved_exclude = exclude.resolve()
+        except (OSError, RuntimeError):
+            resolved_exclude = None
+        if resolved_exclude is not None and resolved_exclude != exclude:
+            pointer_excludes.append(resolved_exclude)
     seen_hook_dirs: set[str] = set()
     for candidate in found:
         # A linked worktree or a submodule is a checkout whose Git metadata lives elsewhere. The
@@ -3682,6 +4267,9 @@ def scan_repos(
         # its config, hooks, refs and object store were just inspected above.
         if _is_bare_repository(candidate):
             continue
+        hits.extend(
+            _scan_repo_pointers(candidate, needle, pointer_excludes)
+        )
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.
@@ -3988,7 +4576,12 @@ def normalize_needle(raw: str) -> str:
     cleaned = (raw or "").strip()
     if not cleaned:
         return ""
-    path = Path(cleaned).expanduser()
+    path, expansion_error = _safe_expanduser(cleaned)
+    if path is None:
+        raise ValueError(
+            f"--path could not be expanded ({expansion_error}): {raw!r} names an unknown home "
+            "directory; check the username spelling"
+        )
     # Lexical only. `resolve()` follows symlinks, which would rewrite the needle: with /srv/old a
     # link to /mnt/checkout, a unit containing `WorkingDirectory=/srv/old` would be missed and the
     # gate could answer "safe to remove" for a path a live unit depends on. normpath collapses
@@ -4030,21 +4623,58 @@ def collect(args) -> dict:
     cron = [entry for entry in args.cron_dir if str(entry).strip()]
     proc_root = args.proc_root if str(args.proc_root).strip() else ""
     repos_root = args.repos_root if args.repos_root and str(args.repos_root).strip() else None
+    proc_path, proc_error = (
+        _safe_expanduser(proc_root) if proc_root else (None, None)
+    )
+    repos_path, repos_error = (
+        _safe_expanduser(repos_root) if repos_root else (None, None)
+    )
+    home_path, home_error = _safe_expanduser(home) if home else (None, None)
+
+    def expansion_status(label: str, raw: str, error: str | None) -> list[dict]:
+        return [
+            {
+                "file": str(raw),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"{label} root could not be expanded ({error}); NOT audited"
+                ),
+            }
+        ]
+
+    processes = (
+        expansion_status("process", proc_root, proc_error)
+        if proc_error
+        else scan_processes(proc_path, needles)
+        if proc_path is not None
+        else []
+    )
+    repos = (
+        expansion_status("repository", repos_root, repos_error)
+        if repos_error
+        else scan_repos(repos_path, needles, exclude=root)
+        if repos_path is not None
+        else None
+    )
+    dotfiles = (
+        expansion_status("dotfile", home, home_error)
+        if home_error
+        else scan_tree(home_path, needles, exclude=root)
+        if home_path is not None
+        else None
+    )
     return {
         "needle": needle,
         "units": scan_units(units, needles),
         "cron": scan_cron(
             cron, args.crontab_lines, needles, getattr(args, "crontab_note", "")
         ),
-        "processes": scan_processes(Path(proc_root).expanduser(), needles) if proc_root else [],
+        "processes": processes,
         # None means "not scanned" — reporting it as an empty list would read as "checked,
         # clean", which is the one mistake a deletion gate must never make.
-        "repos": scan_repos(Path(repos_root).expanduser(), needles, exclude=root)
-        if repos_root
-        else None,
-        "dotfiles": scan_tree(Path(home).expanduser(), needles, exclude=root)
-        if home
-        else None,
+        "repos": repos,
+        "dotfiles": dotfiles,
     }
 
 
@@ -4092,7 +4722,13 @@ def main(argv=None) -> int:
 
     if not args.path.strip():
         parser.error("--path must not be empty")
-    if not Path(args.path.strip()).expanduser().is_absolute():
+    expanded_path, path_expansion_error = _safe_expanduser(args.path.strip())
+    if expanded_path is None:
+        parser.error(
+            f"--path could not be expanded ({path_expansion_error}): "
+            f"{args.path.strip()!r} names an unknown home directory; check the username spelling"
+        )
+    if not expanded_path.is_absolute():
         parser.error(
             "--path must be an absolute path: a relative needle such as '.' can never match a "
             "unit's WorkingDirectory, and the run would declare a live tree safe"
@@ -4158,7 +4794,10 @@ def main(argv=None) -> int:
         for entry in entries:
             if entry is None or not str(entry).strip():
                 return True
-            path = Path(str(entry)).expanduser()
+            path, expansion_error = _safe_expanduser(str(entry))
+            if path is None:
+                root_errors[(key, str(entry))] = expansion_error or "RuntimeError"
+                return True
             path_info, path_error = _stat_or_none(path)
             if path_error is not None:
                 root_errors[(key, str(entry))] = path_error.__class__.__name__
@@ -4218,7 +4857,9 @@ def main(argv=None) -> int:
 
     def _inside_tree(entry) -> tuple[Path, Path, bool] | None:
         """``(root, tree, is_the_tree)`` when ``entry`` sits at or below the audited path."""
-        path = Path(entry).expanduser()
+        path, expansion_error = _safe_expanduser(entry)
+        if path is None:
+            return None  # the missing-root note above already reports the unresolvable root
         path_info, path_error = _stat_or_none(path)
         if path_error is not None:
             return None  # the missing-root note above already reports the unreadable root

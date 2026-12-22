@@ -113,3 +113,22 @@
 - **Plain object-store directories at the depth bound are reported.** `_scan_object_subtrees()`
   emits a `NOT audited` status note for an untraversed plain directory at `MAX_OBJECT_DEPTH`, not
   only for a linked one.
+- **Standalone crontab environment lines are inspected.** `_cron_command_text()` now recognizes
+  assignment-only crontab lines such as `PATH=/opt/active/bin:/usr/bin` (no schedule fields), so
+  `_cron_line_hits()` splits and inspects their colon-separated paths in both cron files and
+  `crontab -l` output; comments and non-assignment short lines remain quiet.
+- **Shell-embedded Exec paths are inspected.** Quoted command arguments following `-c`/`-lc`-style
+  shell options are parsed for absolute, home-relative and specifier-bearing path words, which are
+  link-checked, normalised and reported like other Exec path arguments.
+- **Editable-install pointer files are inspected inside pruned venv/local directories.**
+  `site-packages/*.pth`, `*/direct_url.json` and `pyvenv.cfg` inside skipped `.venv`, `venv`,
+  `venvs`, `site-packages` and `.local` trees are read for references and link/normalised paths;
+  repo pointer directories and tracked/untracked pointer files use the same bounded inspection,
+  with unreadable pointer coverage reported as `NOT audited`.
+- **Other users' cron spools are on the default cron roots.** `/var/spool/cron/crontabs` and
+  `/var/spool/cron` are scanned by default, and an unreadable spool root produces the documented
+  incomplete audit (exit 6) instead of silence.
+- **Typo'd tilde roots do not crash the CLI.** All `Path.expanduser()` calls are guarded through a
+  safe helper: an unresolvable `--path` tilde is a usage error (exit 2), unresolvable `--home`/
+  other root tildes produce status/missing-root notes (exit 6), and `normalize_needle()`,
+  `scan_units()` and `scan_cron()` report guarded failures instead of `RuntimeError` tracebacks.
