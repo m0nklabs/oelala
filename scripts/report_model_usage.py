@@ -256,8 +256,18 @@ def _iter_weight_files(
     # nothing. Report it through the symlink bucket before walking.
     # Symlink roots are handled before the existence checks: a dangling weight symlink as the
     # root used to disappear because both is_file() and is_dir() return False for it.
-    if root.is_symlink():
-        if root.is_dir():
+    try:
+        is_link = root.is_symlink()
+    except OSError as exc:
+        _warn_walk_error(exc)
+        return
+    if is_link:
+        try:
+            is_dir = root.is_dir()
+        except OSError as exc:
+            _warn_walk_error(exc)
+            return
+        if is_dir:
             try:
                 target = root.resolve()
             except (OSError, RuntimeError) as exc:
@@ -278,12 +288,22 @@ def _iter_weight_files(
         return
     # A single weight file is a legitimate root: `--models-root some/model.safetensors` otherwise
     # produced "0 bytes total", which reads as "nothing to prune" rather than "I scanned nothing".
-    if root.is_file():
+    try:
+        is_file = root.is_file()
+    except OSError as exc:
+        _warn_walk_error(exc)
+        return
+    if is_file:
         described = _describe_weight(root)
         if described is not None:
             yield described
         return
-    if not root.is_dir():
+    try:
+        is_dir = root.is_dir()
+    except OSError as exc:
+        _warn_walk_error(exc)
+        return
+    if not is_dir:
         return
     # os.walk instead of rglob: rglob lists a symlinked *directory* but never enters it, so a model
     # tree assembled from links to other mounts (which is exactly how this deployment stores the
@@ -324,12 +344,14 @@ def _iter_weight_files(
 
 
 def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
-    """``(alias_basename, resolved_target_basename)`` pairs reachable only through linked dirs.
+    """``(alias_basename, resolved_target_path)`` pairs reachable only through linked dirs.
 
     A symlinked directory is reported with zero storage contribution, but files behind it can
     still be aliases of regular weights inside the scanned roots: a workflow that names
     ``linked/used.safetensors`` must protect its resolved target. Traverse linked trees for
-    metadata only (cycle-protected) so references propagate without counting their bytes.
+    metadata only (cycle-protected) so references propagate without counting their bytes. The
+    resolved target path is kept so callers only protect targets that are regular inventory
+    weights, not any local weight that happens to share the target's basename.
     """
     aliases: set[tuple[str, str]] = set()
     seen_dirs: set[str] = set()
@@ -359,7 +381,7 @@ def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
                 except (OSError, RuntimeError):
                     continue
                 if target.suffix.lower() in WEIGHT_SUFFIXES and target.name != path.name:
-                    aliases.add((path.name, target.name))
+                    aliases.add((path.name, str(target)))
             for name in list(dirnames):
                 entry = current / name
                 try:
@@ -376,9 +398,15 @@ def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
                 if root.is_dir():
                     scan_linked_tree(root)
                 continue
-        except OSError:
+        except OSError as exc:
+            _warn_walk_error(exc)
             continue
-        if not root.is_dir():
+        try:
+            is_dir = root.is_dir()
+        except OSError as exc:
+            _warn_walk_error(exc)
+            continue
+        if not is_dir:
             continue
         for dirpath, dirnames, _filenames in os.walk(
             root, followlinks=False, onerror=_warn_walk_error
@@ -568,17 +596,29 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
 def _warn_missing(root: Path, label: str, *, reference_root: bool = True) -> None:
     """A missing reference root under-counts and pushes weights onto the prune list; a missing
     models root instead yields an empty weight report. Say which consequence applies."""
-    if not Path(root).exists():
-        consequence = (
-            "references from it are not counted, so more weights will look unreferenced than "
-            "really are"
-            if reference_root
-            else "no regular weights under it are counted"
-        )
-        print(
-            f"warning: {label} {root} does not exist — {consequence}",
-            file=sys.stderr,
-        )
+    consequence = (
+        "references from it are not counted, so more weights will look unreferenced than "
+        "really are"
+        if reference_root
+        else "no regular weights under it are counted"
+    )
+    root = Path(root)
+    try:
+        exists = root.exists()
+    except OSError as exc:
+        reason = f"cannot be accessed ({exc.__class__.__name__})"
+    else:
+        if exists:
+            return
+        try:
+            root.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            reason = "does not exist"
+        except OSError as exc:
+            reason = f"cannot be accessed ({exc.__class__.__name__})"
+        else:
+            reason = "does not exist"
+    print(f"warning: {label} {root} {reason} — {consequence}", file=sys.stderr)
 
 
 def iter_texts(root: Path, patterns, *, exclude_generated_catalogs: bool = False) -> list[Path]:
@@ -589,11 +629,21 @@ def iter_texts(root: Path, patterns, *, exclude_generated_catalogs: bool = False
     towards the prune list.
     """
     root = Path(root)
-    if root.is_file():
+    try:
+        is_file = root.is_file()
+    except OSError as exc:
+        _warn_walk_error(exc)
+        return []
+    if is_file:
         if exclude_generated_catalogs and _is_generated_catalog(root):
             return []
         return [root]
-    if not root.is_dir():
+    try:
+        is_dir = root.is_dir()
+    except OSError as exc:
+        _warn_walk_error(exc)
+        return []
+    if not is_dir:
         return []
     found: set[Path] = set()
     seen: set[str] = set()
@@ -603,7 +653,8 @@ def iter_texts(root: Path, patterns, *, exclude_generated_catalogs: bool = False
         directory = Path(dirpath)
         try:
             resolved = str(directory.resolve())
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
+            _warn_unresolved_symlink(directory, exc)
             dirnames[:] = []
             continue
         if resolved in seen:
@@ -741,8 +792,10 @@ def classify(
 
     ``inventory``, when supplied, is the already-captured snapshot from ``_weight_inventory``
     so classification cannot see a different tree than the searches did. ``aliases``, when
-    supplied, is the matching ``_linked_weight_aliases`` result so ``main`` reuses the single
-    linked-tree walk it already performed for the candidate names.
+    supplied, is the matching ``_linked_weight_aliases`` result of
+    ``(alias_basename, resolved_target_path)`` pairs so ``main`` reuses the single linked-tree
+    walk it already performed for the candidate names; propagation is limited to targets that are
+    regular inventory weights.
     """
     buckets = {"workflow": [], "code": [], "none": [], "symlink": []}
     entries = inventory if inventory is not None else _weight_inventory(model_roots)
@@ -754,11 +807,9 @@ def classify(
     # Only propagate to targets that are actual regular inventory weights: an off-root target is
     # not in the report, and its basename must not protect an unrelated local weight.
     regular_resolved: set[str] = set()
-    regular_names: set[str] = set()
     for path, _size, _allocated, is_link, _target, _dev, _ino, _nlink in entries:
         if is_link:
             continue
-        regular_names.add(path.name)
         try:
             regular_resolved.add(str(path.resolve()))
         except (OSError, RuntimeError):
@@ -773,9 +824,10 @@ def classify(
             workflow_refs.add(target_name)
         elif path.name in code_refs:
             code_refs.add(target_name)
-    for alias_name, target_name in aliases:
-        if target_name not in regular_names:
+    for alias_name, target_path in aliases:
+        if target_path not in regular_resolved:
             continue
+        target_name = Path(target_path).name
         if alias_name in workflow_refs:
             workflow_refs.add(target_name)
         elif alias_name in code_refs:
@@ -945,21 +997,34 @@ def main(argv=None) -> int:
     # weight appearing mid-run can never be classified without having been searched.
     inventory = _weight_inventory(model_roots)
     aliases = _linked_weight_aliases(model_roots)
-    candidates = {path.name for path, *_rest in inventory} | {alias for alias, _ in aliases}
+    candidates = {path.name for path, *_rest in inventory} | {
+        alias for alias, _target in aliases
+    }
     by_workflow = collect_references(workflows_root, ("*.json",), candidates)
     by_code = collect_references(code_root, ("*.py",), candidates)
     by_code |= _model_pack_weight_names(
         inventory, _python_model_pack_names(code_root), model_roots
     )
     for registry in registry_roots:
-        if registry.is_dir():
+        try:
+            registry_is_dir = registry.is_dir()
+        except OSError as exc:
+            _warn_walk_error(exc)
+            continue
+        if registry_is_dir:
             by_code |= collect_references(
                 registry,
                 ("*.yaml", "*.yml", "*.md", "*.json"),
                 candidates,
                 exclude_generated_catalogs=True,
             )
-        elif registry.is_file():
+            continue
+        try:
+            registry_is_file = registry.is_file()
+        except OSError as exc:
+            _warn_walk_error(exc)
+            continue
+        if registry_is_file:
             if _is_generated_catalog(registry):
                 continue
             text = _read_text(registry)

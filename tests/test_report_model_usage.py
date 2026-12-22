@@ -561,6 +561,189 @@ def test_an_unreadable_reference_directory_warns_instead_of_vanishing(
     assert str(blocked) in captured.err
 
 
+def test_an_unresolvable_reference_directory_warns_before_pruning(
+    tmp_path, monkeypatch, capsys
+):
+    """An unresolvable directory must warn before the walk prunes it, not vanish silently."""
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "reachable.safetensors"}')
+    blocked = workflows / "blocked"
+    _write(blocked / "deep.json", '{"name": "hidden.safetensors"}')
+    real_resolve = Path.resolve
+
+    def raising_resolve(self, *args, **kwargs):
+        if self == blocked:
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", raising_resolve)
+
+    referenced = report.collect_references(
+        workflows, ("*.json",), {"hidden.safetensors"}
+    )
+    captured = capsys.readouterr()
+
+    assert "hidden.safetensors" not in referenced
+    assert "cannot resolve symlink" in captured.err
+    assert str(blocked) in captured.err
+
+
+@pytest.mark.parametrize("predicate", ["is_file", "is_dir"])
+def test_unreadable_reference_root_predicates_warn_instead_of_crashing(
+    tmp_path, monkeypatch, capsys, predicate
+):
+    """An unreadable reference root predicate must warn instead of aborting."""
+    root = tmp_path / "refs"
+    _write(root / "wf.json", '{"name": "x.safetensors"}')
+    real = getattr(Path, predicate)
+
+    def raising(self, *args, **kwargs):
+        if self == root:
+            raise PermissionError(13, "Permission denied", str(root))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, predicate, raising)
+
+    assert report.iter_texts(root, ("*.json",)) == []
+    captured = capsys.readouterr()
+
+    assert "cannot traverse" in captured.err
+    assert str(root) in captured.err
+
+
+@pytest.mark.parametrize("predicate", ["is_symlink", "is_file", "is_dir"])
+def test_unreadable_root_predicates_warn_instead_of_crashing(
+    tmp_path, monkeypatch, capsys, predicate
+):
+    """A root predicate raising PermissionError must warn and skip, not abort the report."""
+    models = tmp_path / "models"
+    _write(models / "orphan.safetensors", "x" * 8)
+    real = getattr(Path, predicate)
+
+    def raising(self, *args, **kwargs):
+        if self == models:
+            raise PermissionError(13, "Permission denied", str(models))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, predicate, raising)
+
+    result = report.classify([models], set(), set())
+    captured = capsys.readouterr()
+
+    assert result["unreferenced"] == []
+    assert "cannot traverse" in captured.err
+    assert str(models) in captured.err
+
+
+@pytest.mark.parametrize("predicate,as_dir", [("is_dir", True), ("is_file", False)])
+def test_unreadable_registry_root_warns_without_aborting(
+    tmp_path, monkeypatch, capsys, predicate, as_dir
+):
+    """The --registry branch must catch PermissionError from root probes and continue."""
+    models = tmp_path / "models"
+    _write(models / "orphan.safetensors", "x" * 8)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    if as_dir:
+        registry.mkdir()
+    else:
+        _write(registry, "")
+    real = getattr(Path, predicate)
+
+    def raising(self, *args, **kwargs):
+        if self == registry:
+            raise PermissionError(13, "Permission denied", str(registry))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, predicate, raising)
+
+    status = report.main(
+        [
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+            "--json",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert status == 0
+    assert "cannot traverse" in captured.err
+    assert str(registry) in captured.err
+    payload = json.loads(captured.out)
+    assert [Path(e["path"]).name for e in payload["unreferenced"]] == [
+        "orphan.safetensors"
+    ]
+
+
+def test_warn_missing_handles_permission_error(tmp_path, monkeypatch, capsys):
+    """Path.exists() raising PermissionError must warn instead of raising a traceback."""
+    root = tmp_path / "models"
+    root.mkdir()
+    real_exists = Path.exists
+
+    def raising(self, *args, **kwargs):
+        if self == root:
+            raise PermissionError(13, "Permission denied", str(root))
+        return real_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", raising)
+
+    report._warn_missing(root, "--models-root", reference_root=False)
+    captured = capsys.readouterr()
+
+    assert "cannot be accessed" in captured.err
+    assert "PermissionError" in captured.err
+    assert str(root) in captured.err
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses permissions"
+)
+def test_an_unsearchable_parent_root_warns_without_traceback(tmp_path, capsys):
+    """A real chmod-000 parent must warn and return 0, not raise from a root probe."""
+    parent = tmp_path / "private"
+    parent.mkdir()
+    models = parent / "models"
+    _write(models / "orphan.safetensors", "x" * 8)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    parent.chmod(0)
+    try:
+        status = report.main(
+            [
+                "--models-root",
+                str(models),
+                "--workflows-root",
+                str(workflows),
+                "--code-root",
+                str(code),
+                "--registry",
+                str(registry),
+                "--json",
+            ]
+        )
+    finally:
+        parent.chmod(0o755)
+    captured = capsys.readouterr()
+
+    assert status == 0
+    assert "Traceback" not in captured.err
+    assert "cannot be accessed" in captured.err
+
+
 def test_unreadable_python_source_warns_when_collecting_pack_names(
     tmp_path, monkeypatch, capsys
 ):
@@ -933,7 +1116,28 @@ def test_a_symlinked_models_root_collects_alias_metadata(tmp_path):
     root = tmp_path / "linked-root"
     root.symlink_to(linked_source, target_is_directory=True)
 
-    assert ("used.safetensors", "orphan.safetensors") in report._linked_weight_aliases([root])
+    assert ("used.safetensors", str(target.resolve())) in report._linked_weight_aliases([root])
+
+
+def test_an_off_root_linked_alias_does_not_protect_a_local_weight(tmp_path):
+    """An alias target outside the inventory must not protect a same-basename local weight."""
+    models = tmp_path / "models"
+    local = _write(models / "orphan.safetensors", "x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    othermount = tmp_path / "othermount"
+    target = _write(othermount / "orphan.safetensors", "x" * 40)
+    (elsewhere / "used.safetensors").symlink_to(target)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    aliases = report._linked_weight_aliases([models])
+
+    assert ("used.safetensors", str(target.resolve())) in aliases
+
+    result = report.classify([models], {"used.safetensors"}, set(), aliases=aliases)
+
+    assert [Path(e["path"]).name for e in result["unreferenced"]] == ["orphan.safetensors"]
+    assert result["by_workflow"] == []
+    assert result["bytes"]["none"] == _allocated(local)
 
 
 def test_an_off_root_symlink_target_does_not_protect_a_local_same_basename_weight(
@@ -1254,7 +1458,7 @@ def test_classify_reuses_supplied_aliases_without_rewalking(tmp_path, monkeypatc
     elsewhere.mkdir()
     (elsewhere / "used.safetensors").symlink_to(target)
     (models / "linked").symlink_to(elsewhere, target_is_directory=True)
-    aliases = {("used.safetensors", "orphan.safetensors")}
+    aliases = {("used.safetensors", str(target.resolve()))}
 
     def fail_aliases(_model_roots):
         raise AssertionError("classify rewalked linked trees despite supplied aliases")

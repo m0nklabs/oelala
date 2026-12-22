@@ -25,6 +25,11 @@
   symlink-target size walk are now reported on stderr via `os.walk(onerror=…)` instead of
   silently skipped: `os.walk()` would otherwise prune an unreadable subdirectory, making its
   weights look unreferenced and understating its size report.
+- Root probes (`_warn_missing`, `_iter_weight_files`, `iter_texts`, `_linked_weight_aliases` and
+  the `--registry` branch) now catch `PermissionError`/`OSError` from path predicates and warn
+  instead of aborting with a traceback on an unsearchable parent.
+- An unresolvable reference directory now warns before being pruned by the walk instead of
+  silently dropping every reference inside it.
 - `--registry DIR` now scans `*.json` catalogs in the directory as well as YAML/Markdown, matching
   the direct-file invocation; a JSON catalog passed as a directory was ignored and its weights
   reported as unreferenced.
@@ -69,6 +74,9 @@
 - Linked directory trees are traversed for alias-to-target metadata only (with cycle
   protection and zero storage contribution); alias basenames join the reference search and a
   workflow/code reference to a linked alias now protects its resolved target.
+- Linked-directory aliases carry the resolved target path and only propagate to regular
+  inventory weights; an off-root alias target no longer protects an unrelated local weight that
+  happens to share its basename.
 - The linked-tree alias map is computed once in `main` and passed into `classify`, so
   classification reuses the same aliases the reference search used instead of traversing
   linked trees a second time.
