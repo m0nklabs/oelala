@@ -43,7 +43,11 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.39"
+VERSION = "1.1.40"
+
+#: Home root selected by ``collect()`` for the duration of a CLI audit. It lets explicit
+#: ``--home`` resolve shell ``$HOME`` spellings without changing the public scan signatures.
+_AUDITED_HOME: str | None = None
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -277,7 +281,7 @@ def _is_probably_text(path: Path) -> bool | None:
             return b"\x00" not in handle.read(2048)
     except FileNotFoundError:
         return False
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -384,7 +388,7 @@ def _home_roots(explicit_home=None) -> tuple[str, ...]:
         path_home = str(Path.home())
     except (OSError, RuntimeError):
         path_home = ""
-    explicit = str(explicit_home) if explicit_home else ""
+    explicit = str(explicit_home) if explicit_home else (_AUDITED_HOME or "")
     return _home_root_variants(env_home, path_home, explicit)
 
 
@@ -399,7 +403,11 @@ def _add_tilde_spellings(values: list[str], homes: tuple[str, ...]) -> None:
                 rest = value[len(home) + 1 :]
             else:
                 continue
-            spellings = ["~/" + rest if rest else "~"]
+            spellings = [
+                "~/" + rest if rest else "~",
+                "$HOME/" + rest if rest else "$HOME",
+                "${HOME}/" + rest if rest else "${HOME}",
+            ]
             home_path = Path(home)
             if home_path.parent in (Path("/home"), Path("/Users")) and home_path.name:
                 spellings.append(
@@ -408,6 +416,34 @@ def _add_tilde_spellings(values: list[str], homes: tuple[str, ...]) -> None:
             for tilde in spellings:
                 if tilde not in values:
                     values.append(tilde)
+
+
+def _is_home_variable_path(value: str) -> bool:
+    """True for a shell ``$HOME`` or ``${HOME}`` path spelling."""
+    return value in ("$HOME", "${HOME}") or value.startswith(("$HOME/", "${HOME}/"))
+
+
+def _home_variable_rest(value: str) -> str | None:
+    if value in ("$HOME", "${HOME}"):
+        return ""
+    if value.startswith("$HOME/"):
+        return value[len("$HOME/") :]
+    if value.startswith("${HOME}/"):
+        return value[len("${HOME}/") :]
+    return None
+
+
+def _resolve_home_variable(value: str, homes: tuple[str, ...]) -> list[str]:
+    """Resolve a ``$HOME``/``${HOME}`` path against the known audited home roots."""
+    rest = _home_variable_rest(value)
+    if rest is None:
+        return []
+    resolved: list[str] = []
+    for home in homes:
+        candidate = home if not rest else home.rstrip("/") + "/" + rest
+        if candidate not in resolved:
+            resolved.append(candidate)
+    return resolved
 
 
 @functools.lru_cache(maxsize=512)
@@ -482,7 +518,7 @@ def _lstat_or_none(path: Path) -> tuple[os.stat_result | None, OSError | None]:
         return path.lstat(), None
     except FileNotFoundError:
         return None, None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return None, exc
 
 
@@ -492,7 +528,7 @@ def _stat_or_none(path: Path) -> tuple[os.stat_result | None, OSError | None]:
         return path.stat(), None
     except FileNotFoundError:
         return None, None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return None, exc
 
 
@@ -501,7 +537,7 @@ def _safe_expanduser(value: str | Path) -> tuple[Path | None, str | None]:
     path = Path(value)
     try:
         return path.expanduser(), None
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         return None, exc.__class__.__name__
 
 
@@ -536,7 +572,7 @@ def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, 
             info = candidate.lstat()
         except FileNotFoundError:
             info = None
-        except OSError:
+        except (OSError, ValueError):
             raise
         if info is not None and stat.S_ISLNK(info.st_mode):
             if steps >= limit:
@@ -546,7 +582,7 @@ def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, 
                 raw = os.readlink(candidate)
             except FileNotFoundError:
                 break
-            except OSError:
+            except (OSError, ValueError):
                 raise
             found.append((candidate, raw))
             # Keep the target's components — `..` included — instead of collapsing them with
@@ -584,7 +620,7 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
         lstat_info = path.lstat()
     except FileNotFoundError:
         lstat_info = None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return [
             {
                 "file": str(path),
@@ -596,7 +632,7 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
     if lstat_info is not None and stat.S_ISLNK(lstat_info.st_mode):
         try:
             target = os.readlink(path)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return [
                 {
                     "file": str(path),
@@ -624,7 +660,7 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
     # lexical spelling here too, which is the only place that link shows up.
     try:
         real = str(path.resolve())
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return [
             {
                 "file": str(path),
@@ -639,7 +675,7 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
         # runs after the direct checks so their more specific explanation keeps winning.
         try:
             chain, truncated = _link_chain(path)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return [
                 {
                     "file": str(path),
@@ -1934,6 +1970,25 @@ def _pointer_value_hits(
             }
         )
         return hits
+    if _is_home_variable_path(value):
+        resolved_homes = _resolve_home_variable(value, _home_roots())
+        if not resolved_homes:
+            hits.append(
+                {
+                    "file": str(pointer),
+                    "line": number,
+                    "status": True,
+                    "text": (
+                        f"{line[:120]} — uses a home-directory shorthand; NOT audited"
+                    ),
+                }
+            )
+            return hits
+        for resolved in resolved_homes:
+            hits.extend(
+                _pointer_value_hits(pointer, number, line, resolved, needle)
+            )
+        return hits
     if value.startswith("~"):
         expanded, error = _safe_expanduser(value)
         if expanded is None:
@@ -2017,7 +2072,7 @@ def _scan_pointer_file(
             raw = handle.read(MAX_METADATA_BYTES + 1)
     except FileNotFoundError:
         return hits
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         hits.append(
             {
                 "file": str(path),
@@ -2135,20 +2190,6 @@ def _scan_pointer_tree(
         for entry in entries:
             if _excluded(entry):
                 continue
-            if budget[0] <= 0:
-                hits.append(
-                    {
-                        "file": str(root),
-                        "line": 0,
-                        "status": True,
-                        "text": (
-                            f"more than {MAX_POINTER_ENTRIES} pointer entries; "
-                            "NOT fully audited"
-                        ),
-                    }
-                )
-                return hits
-            budget[0] -= 1
             info, error = _lstat_or_none(entry)
             if error is not None:
                 hits.append(
@@ -2165,6 +2206,28 @@ def _scan_pointer_tree(
                 continue
             if info is None:
                 continue
+            if (
+                _is_pointer_filename(entry.name)
+                or stat.S_ISLNK(info.st_mode)
+                or (
+                    stat.S_ISDIR(info.st_mode)
+                    and entry.name in POINTER_DIR_NAMES
+                )
+            ):
+                if budget[0] <= 0:
+                    hits.append(
+                        {
+                            "file": str(root),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"more than {MAX_POINTER_ENTRIES} pointer entries; "
+                                "NOT fully audited"
+                            ),
+                        }
+                    )
+                    return hits
+                budget[0] -= 1
             if stat.S_ISLNK(info.st_mode):
                 hits.extend(_link_hits(entry, needle))
                 if _is_pointer_filename(entry.name):
@@ -2230,20 +2293,6 @@ def _scan_repo_pointers(
         for entry in entries:
             if _excluded(entry):
                 continue
-            if budget[0] <= 0:
-                hits.append(
-                    {
-                        "file": str(repo),
-                        "line": 0,
-                        "status": True,
-                        "text": (
-                            f"more than {MAX_POINTER_ENTRIES} pointer entries; "
-                            "NOT fully audited"
-                        ),
-                    }
-                )
-                return hits
-            budget[0] -= 1
             info, error = _lstat_or_none(entry)
             if error is not None:
                 hits.append(
@@ -2260,6 +2309,31 @@ def _scan_repo_pointers(
                 continue
             if info is None:
                 continue
+            if (
+                _is_pointer_filename(entry.name)
+                or (
+                    stat.S_ISLNK(info.st_mode)
+                    and entry.name in POINTER_DIR_NAMES
+                )
+                or (
+                    stat.S_ISDIR(info.st_mode)
+                    and entry.name in POINTER_DIR_NAMES
+                )
+            ):
+                if budget[0] <= 0:
+                    hits.append(
+                        {
+                            "file": str(repo),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"more than {MAX_POINTER_ENTRIES} pointer entries; "
+                                "NOT fully audited"
+                            ),
+                        }
+                    )
+                    return hits
+                budget[0] -= 1
             if stat.S_ISLNK(info.st_mode):
                 if entry.name in POINTER_DIR_NAMES:
                     hits.extend(_link_hits(entry, needle))
@@ -2587,6 +2661,7 @@ def _shell_embedded_paths(command: str) -> list[str]:
                     continue
                 if (
                     component.startswith(("/", "~"))
+                    or _is_home_variable_path(component)
                     or _unresolved_specifier(component)
                 ) and component not in paths:
                     paths.append(component)
@@ -2609,6 +2684,42 @@ SYSTEMD_ESCAPES = {
 }
 
 
+def _contains_nul_escape(value: str) -> bool:
+    """True when a systemd string contains an escape that decodes to NUL."""
+    index = 0
+    while index < len(value):
+        if value[index] != "\\" or index + 1 >= len(value):
+            index += 1
+            continue
+        nxt = value[index + 1]
+        if nxt == "^" and index + 2 < len(value) and value[index + 2] == "@":
+            return True
+        if nxt in SYSTEMD_ESCAPES:
+            index += 2
+        elif nxt == "x" and re.fullmatch(r"[0-9A-Fa-f]{2}", value[index + 2 : index + 4]):
+            if int(value[index + 2 : index + 4], 16) == 0:
+                return True
+            index += 4
+        elif nxt in "01234567":
+            end = index + 1
+            while end < len(value) and end < index + 4 and value[end] in "01234567":
+                end += 1
+            if int(value[index + 1 : end], 8) == 0:
+                return True
+            index = end
+        elif nxt == "u" and re.fullmatch(r"[0-9A-Fa-f]{4}", value[index + 2 : index + 6]):
+            if int(value[index + 2 : index + 6], 16) == 0:
+                return True
+            index += 6
+        elif nxt == "U" and re.fullmatch(r"[0-9A-Fa-f]{8}", value[index + 2 : index + 10]):
+            if int(value[index + 2 : index + 10], 16) == 0:
+                return True
+            index += 10
+        else:
+            index += 2
+    return False
+
+
 def _decode_systemd_escapes(value: str) -> str:
     r"""Decode systemd C-style escapes (`\x20`, `\s`, octal, `\u`/`\U`, ...)."""
     out: list[str] = []
@@ -2623,28 +2734,43 @@ def _decode_systemd_escapes(value: str) -> str:
         if nxt in SYSTEMD_ESCAPES:
             out.append(SYSTEMD_ESCAPES[nxt])
             index += 2
+        elif nxt == "^" and index + 2 < len(value) and value[index + 2] == "@":
+            out.append(value[index : index + 3])
+            index += 3
         elif nxt == "x" and re.fullmatch(r"[0-9A-Fa-f]{2}", value[index + 2 : index + 4]):
-            out.append(chr(int(value[index + 2 : index + 4], 16)))
+            codepoint = int(value[index + 2 : index + 4], 16)
+            if codepoint == 0:
+                out.append(value[index : index + 4])
+            else:
+                out.append(chr(codepoint))
             index += 4
         elif nxt in "01234567":
             end = index + 1
             while end < len(value) and end < index + 4 and value[end] in "01234567":
                 end += 1
-            out.append(chr(int(value[index + 1 : end], 8)))
+            codepoint = int(value[index + 1 : end], 8)
+            if codepoint == 0:
+                out.append(value[index:end])
+            else:
+                out.append(chr(codepoint))
             index = end
         elif nxt == "u" and re.fullmatch(r"[0-9A-Fa-f]{4}", value[index + 2 : index + 6]):
             codepoint = int(value[index + 2 : index + 6], 16)
-            if 0xD800 <= codepoint <= 0xDFFF:
+            if codepoint == 0 or 0xD800 <= codepoint <= 0xDFFF:
                 out.append(value[index : index + 6])
             else:
                 out.append(chr(codepoint))
             index += 6
         elif nxt == "U" and re.fullmatch(r"[0-9A-Fa-f]{8}", value[index + 2 : index + 10]):
             codepoint = int(value[index + 2 : index + 10], 16)
-            if codepoint <= 0x10FFFF and not 0xD800 <= codepoint <= 0xDFFF:
-                out.append(chr(codepoint))
-            else:
+            if (
+                codepoint == 0
+                or codepoint > 0x10FFFF
+                or 0xD800 <= codepoint <= 0xDFFF
+            ):
                 out.append(value[index : index + 10])
+            else:
+                out.append(chr(codepoint))
             index += 10
         else:
             out.append(char)
@@ -2743,7 +2869,11 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
                 # `ExecStart=/usr/bin/env --chdir=/opt/active /usr/bin/true`: the option's value
                 # is a path even though the token itself starts with `--`, not `/`.
                 option_value = token.split("=", 1)[1]
-                if option_value.startswith(("/", "~")) or _unresolved_specifier(option_value):
+                if (
+                    option_value.startswith(("/", "~"))
+                    or _is_home_variable_path(option_value)
+                    or _unresolved_specifier(option_value)
+                ):
                     candidates.append(option_value)
             if is_shell_command:
                 # `ExecStart=/bin/sh -c 'cd /opt/active && ./run'`: the quoted shell command is one
@@ -2785,12 +2915,17 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
             if key in UNIT_ENVIRONMENT_DIRECTIVES:
                 if value and (
                     value.startswith(("/", "~"))
+                    or _is_home_variable_path(value)
                     or (_unresolved_specifier(value) and "/" in value)
                 ):
                     if (key, value) not in paths:
                         paths.append((key, value))
                 continue
-            if value and (value.startswith(("/", "~")) or _unresolved_specifier(value)):
+            if value and (
+                value.startswith(("/", "~"))
+                or _is_home_variable_path(value)
+                or _unresolved_specifier(value)
+            ):
                 if (key, value) not in paths:
                     paths.append((key, value))
     return paths
@@ -2883,7 +3018,7 @@ def _environment_directory_hits(
     def walk(current: Path, depth: int) -> None:
         try:
             key = str(current.resolve())
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             found.append(
                 {
                     "file": str(current),
@@ -2988,7 +3123,7 @@ def _environment_content_hits(
     """
     try:
         identity = str(path.resolve())
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return [
             {
                 "file": str(path),
@@ -3034,7 +3169,7 @@ def _execution_content_hits(path: Path, needle: str, seen: set[str]) -> list[dic
     """
     try:
         identity = str(path.resolve())
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return [
             {
                 "file": str(path),
@@ -3098,6 +3233,7 @@ def _unit_path_hits(
     env_seen: set[str] | None = None,
     exec_seen: set[str] | None = None,
     display_line: str | None = None,
+    home_root=None,
 ) -> list[dict]:
     """Hits for path-valued unit directives whose path links into the audited tree.
 
@@ -3134,6 +3270,76 @@ def _unit_path_hits(
                     }
                 )
                 specifier_reported = True
+            continue
+        if _contains_nul_escape(value):
+            found.append(
+                {
+                    "file": str(unit),
+                    "line": number,
+                    "status": True,
+                    "text": (
+                        f"{shown_line.strip()[:120]} — contains a NUL escape; "
+                        "NOT audited"
+                    ),
+                }
+            )
+            continue
+        if _is_home_variable_path(value):
+            resolved_homes = _resolve_home_variable(value, _home_roots(home_root))
+            if not resolved_homes:
+                if not _matches(line, needle):
+                    found.append(
+                        {
+                            "file": str(unit),
+                            "line": number,
+                            "status": True,
+                            "text": (
+                                f"{shown_line.strip()[:120]} — uses a "
+                                "home-directory shorthand; NOT audited"
+                            ),
+                        }
+                    )
+                continue
+            line_literal = _matches(line, needle)
+            matched_resolved = False
+            for resolved in resolved_homes:
+                if _matches(resolved, needle):
+                    if not line_literal:
+                        found.append(
+                            {
+                                "file": str(unit),
+                                "line": number,
+                                "text": (
+                                    f"{shown_line.strip()[:120]} — resolves to "
+                                    f"{resolved}"
+                                ),
+                            }
+                        )
+                    matched_resolved = True
+                    break
+                normalized = os.path.abspath(resolved)
+                if normalized != resolved and _matches(normalized, needle):
+                    if not line_literal:
+                        found.append(
+                            {
+                                "file": str(unit),
+                                "line": number,
+                                "text": (
+                                    f"{shown_line.strip()[:120]} — normalizes to "
+                                    f"{normalized}"
+                                ),
+                            }
+                        )
+                    matched_resolved = True
+                    break
+            if not matched_resolved:
+                for resolved in resolved_homes:
+                    for hit in _link_hits(Path(resolved), needle):
+                        directive_hit = _directive_hit(
+                            unit, number, shown_line, hit
+                        )
+                        if directive_hit not in found:
+                            found.append(directive_hit)
             continue
         if value.startswith("~"):
             # `WorkingDirectory=~` resolves to the User='s home directory, which this audit does
@@ -3296,38 +3502,65 @@ def _cron_command_paths(line: str) -> list[str]:
         for candidate in candidates:
             value = candidate.strip("'\"()<>;&|")
             for component in _split_environment_paths(value):
-                if component.startswith(("/", "~")) and component not in paths:
+                if (
+                    component.startswith(("/", "~"))
+                    or _is_home_variable_path(component)
+                ) and component not in paths:
                     paths.append(component)
     return paths
 
 
 def _cron_line_hits(
-    line: str, number: int, source: str, needle: str, seen_exec: set[str]
+    line: str,
+    number: int,
+    source: str,
+    needle: str,
+    seen_exec: set[str],
+    home_root=None,
 ) -> list[dict]:
     """Inspect execution paths of one cron job line that did not match the needle literally."""
     hits: list[dict] = []
     line_matched_literally = _matches(line, needle)
     for value in _cron_command_paths(line):
-        try:
-            path = Path(value).expanduser()
-        except (OSError, RuntimeError):
-            path = Path(value)
-        expanded_paths = [path]
-        if value.startswith("~") and not value.startswith(("~/", "~.")):
-            # `~user` expansion needs a passwd entry or a network resolver; when it cannot be
-            # resolved here, the standard home layout still names a concrete path to compare.
-            user_part, separator, rest = value[1:].partition("/")
-            if user_part:
-                for parent in ("/home", "/Users"):
-                    fallback = Path(parent) / user_part
-                    if separator and rest:
-                        fallback = fallback / rest.lstrip("/")
-                    if fallback not in expanded_paths:
-                        expanded_paths.append(fallback)
+        if _is_home_variable_path(value):
+            resolved_homes = _resolve_home_variable(value, _home_roots(home_root))
+            if not resolved_homes:
+                if not line_matched_literally:
+                    hits.append(
+                        {
+                            "file": source,
+                            "line": number,
+                            "status": True,
+                            "text": (
+                                f"{line.strip()[:120]} — uses a home-directory "
+                                "shorthand; NOT audited"
+                            ),
+                        }
+                    )
+                continue
+            inspection_paths = [Path(item) for item in resolved_homes]
+            expanded_paths = list(resolved_homes)
+        else:
+            try:
+                path = Path(value).expanduser()
+            except (OSError, RuntimeError):
+                path = Path(value)
+            inspection_paths = [path]
+            expanded_paths = [str(path)]
+            if value.startswith("~") and not value.startswith(("~/", "~.")):
+                # `~user` expansion needs a passwd entry or a network resolver; when it cannot be
+                # resolved here, the standard home layout still names a concrete path to compare.
+                user_part, separator, rest = value[1:].partition("/")
+                if user_part:
+                    for parent in ("/home", "/Users"):
+                        fallback = Path(parent) / user_part
+                        if separator and rest:
+                            fallback = fallback / rest.lstrip("/")
+                        if str(fallback) not in expanded_paths:
+                            expanded_paths.append(str(fallback))
         matched_expansion = False
         if not line_matched_literally:
-            for candidate_path in expanded_paths:
-                expanded = str(candidate_path)
+            for expanded in expanded_paths:
                 normalized = os.path.abspath(expanded)
                 if _matches(expanded, needle) or _matches(normalized, needle):
                     if normalized != expanded:
@@ -3345,18 +3578,19 @@ def _cron_line_hits(
                     break
         if matched_expansion:
             continue
-        for link_hit in _link_hits(path, needle):
-            hit = {
-                "file": source,
-                "line": number,
-                "text": f"{line.strip()[:120]} — {link_hit.get('text', '')}",
-            }
-            if link_hit.get("status"):
-                hit["status"] = True
-            hits.append(hit)
-        # A cron command naming an external script can invoke the audited tree without
-        # spelling it in the crontab line; scan the file's content like an ExecStart path.
-        hits.extend(_execution_content_hits(path, needle, seen_exec))
+        for path in inspection_paths:
+            for link_hit in _link_hits(path, needle):
+                hit = {
+                    "file": source,
+                    "line": number,
+                    "text": f"{line.strip()[:120]} — {link_hit.get('text', '')}",
+                }
+                if link_hit.get("status"):
+                    hit["status"] = True
+                hits.append(hit)
+            # A cron command naming an external script can invoke the audited tree without
+            # spelling it in the crontab line; scan the file's content like an ExecStart path.
+            hits.extend(_execution_content_hits(path, needle, seen_exec))
     return hits
 
 
@@ -3369,6 +3603,7 @@ def scan_file(
     environment_semantics: bool = False,
     cron_semantics: bool = False,
     seen_cron: set[str] | None = None,
+    home_root=None,
 ) -> list[dict]:
     """Return every line of ``path`` that mentions ``needle``.
 
@@ -3385,7 +3620,7 @@ def scan_file(
         mode = path.stat().st_mode
     except FileNotFoundError:
         return hits  # vanished between listing and stat: nothing to inspect
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         # A directory can be listable while search permission on it is denied, which makes every
         # file's stat fail. Silence here would call an uninspected tree clean. A link hit already
         # recorded above is a real dependency and must survive the incomplete-audit note.
@@ -3404,7 +3639,7 @@ def scan_file(
         oversized = path.stat().st_size > MAX_SCAN_BYTES
     except FileNotFoundError:
         return hits
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return [
             *hits,
             {
@@ -3422,7 +3657,7 @@ def scan_file(
                 head = handle.read(min(2048, MAX_SCAN_BYTES + 1))
         except FileNotFoundError:
             return hits
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return [
                 *hits,
                 {
@@ -3461,7 +3696,7 @@ def scan_file(
     try:
         with path.open("rb") as handle:
             raw = handle.read(MAX_SCAN_BYTES + 1)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         # Readable enough to stat but not to read: reporting nothing would call this clean.
         return [
             *hits,
@@ -3485,14 +3720,27 @@ def scan_file(
             },
         ]
     text = raw.decode("utf-8", errors="ignore")
+    literal_needle = (
+        _expand_needle(needle, home_root) if home_root is not None else needle
+    )
     for number, line in enumerate(text.splitlines(), start=1):
-        if _matches(line, needle):
+        if _matches(line, literal_needle):
             hits.append({"file": str(path), "line": number, "text": line.strip()[:200]})
     if unit_semantics:
         env_seen: set[str] = set()
         exec_seen: set[str] = set()
         for number, line in _unit_logical_lines(text):
-            hits.extend(_unit_path_hits(path, number, line, needle, env_seen, exec_seen))
+            hits.extend(
+                _unit_path_hits(
+                    path,
+                    number,
+                    line,
+                    needle,
+                    env_seen,
+                    exec_seen,
+                    home_root=home_root,
+                )
+            )
     if environment_semantics:
         # EnvironmentFile entries are `KEY=VALUE` assignments without the `Environment=` prefix;
         # inspect path-valued assignment values for links/specifiers/home shorthands too.
@@ -3507,6 +3755,7 @@ def scan_file(
                     "Environment=" + stripped,
                     needle,
                     display_line=stripped,
+                    home_root=home_root,
                 )
             )
     if cron_semantics:
@@ -3514,7 +3763,16 @@ def scan_file(
         for number, line in enumerate(text.splitlines(), start=1):
             if _matches(line, needle):
                 continue  # the literal line scan already reports this line
-            hits.extend(_cron_line_hits(line, number, str(path), needle, cron_seen))
+            hits.extend(
+                _cron_line_hits(
+                    line,
+                    number,
+                    str(path),
+                    needle,
+                    cron_seen,
+                    home_root=home_root,
+                )
+            )
     return hits
 
 
@@ -3525,6 +3783,7 @@ def scan_tree(
     *,
     cron_semantics: bool = False,
     seen_cron: set[str] | None = None,
+    home_root=None,
 ) -> list[dict]:
     """Scan every text file under ``root``, skipping VCS/vendor directories."""
     hits: list[dict] = []
@@ -3549,7 +3808,13 @@ def scan_tree(
     # scan_file, not the link check alone: a root that is a link to a file still has content.
     if exclude is None or not any(lexical_root == candidate for candidate in exclude_paths):
         hits.extend(
-            scan_file(root, needle, cron_semantics=cron_semantics, seen_cron=seen_cron)
+            scan_file(
+                root,
+                needle,
+                cron_semantics=cron_semantics,
+                seen_cron=seen_cron,
+                home_root=home_root,
+            )
         )
     root_info, root_error = _stat_or_none(root)
     if root_error is not None:
@@ -3635,6 +3900,7 @@ def scan_tree(
                         needle,
                         cron_semantics=cron_semantics,
                         seen_cron=seen_cron,
+                        home_root=home_root,
                     )
                 )
     if unreadable_dirs:
@@ -3676,7 +3942,7 @@ def scan_tree(
     return hits
 
 
-def scan_units(dirs, needle: str) -> list[dict]:
+def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
     """Scan systemd unit files *and drop-ins* in the given directories.
 
     Drop-ins (``<unit>.service.d/override.conf``) are the standard way to override
@@ -3755,7 +4021,7 @@ def scan_units(dirs, needle: str) -> list[dict]:
             # Directory links themselves can depend on the old tree even when their files do not
             # spell its path. Inspect before is_dir(), which also filters out dangling links.
             if entry.suffix in {".d", ".wants", ".requires"} and linked:
-                hits.extend(scan_file(entry, needle))
+                hits.extend(scan_file(entry, needle, home_root=home_root))
             target_info = entry_info
             if linked:
                 target_info, target_error = _stat_or_none(entry)
@@ -3821,13 +4087,15 @@ def scan_units(dirs, needle: str) -> list[dict]:
                         ):
                             dropins.append(conf)
                 for conf in dropins:
-                    hits.extend(scan_file(conf, needle))
+                    hits.extend(scan_file(conf, needle, home_root=home_root))
             elif entry.suffix in UNIT_SUFFIXES and (linked or entry_is_file):
-                hits.extend(scan_file(entry, needle))
+                hits.extend(scan_file(entry, needle, home_root=home_root))
     return hits
 
 
-def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[dict]:
+def scan_cron(
+    dirs, crontab_lines, needle: str, crontab_note: str = "", *, home_root=None
+) -> list[dict]:
     """Scan cron roots (directories *or* files such as /etc/crontab) and the user crontab.
 
     Every file in a cron root is parsed for cron commands as well as matched literally: a job
@@ -3876,17 +4144,38 @@ def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[
             continue
         if path_info is not None and stat.S_ISREG(path_info.st_mode):
             hits.extend(
-                scan_file(path, needle, cron_semantics=True, seen_cron=seen_exec)
+                scan_file(
+                    path,
+                    needle,
+                    cron_semantics=True,
+                    seen_cron=seen_exec,
+                    home_root=home_root,
+                )
             )
         else:
             hits.extend(
-                scan_tree(path, needle, cron_semantics=True, seen_cron=seen_exec)
+                scan_tree(
+                    path,
+                    needle,
+                    cron_semantics=True,
+                    seen_cron=seen_exec,
+                    home_root=home_root,
+                )
             )
     for number, line in enumerate(crontab_lines, start=1):
         if _matches(line, needle):
             hits.append({"file": "crontab", "line": number, "text": line.strip()[:200]})
             continue
-        hits.extend(_cron_line_hits(line, number, "crontab", needle, seen_exec))
+        hits.extend(
+            _cron_line_hits(
+                line,
+                number,
+                "crontab",
+                needle,
+                seen_exec,
+                home_root=home_root,
+            )
+        )
     return hits
 
 
@@ -4643,39 +4932,49 @@ def collect(args) -> dict:
             }
         ]
 
-    processes = (
-        expansion_status("process", proc_root, proc_error)
-        if proc_error
-        else scan_processes(proc_path, needles)
-        if proc_path is not None
-        else []
-    )
-    repos = (
-        expansion_status("repository", repos_root, repos_error)
-        if repos_error
-        else scan_repos(repos_path, needles, exclude=root)
-        if repos_path is not None
-        else None
-    )
-    dotfiles = (
-        expansion_status("dotfile", home, home_error)
-        if home_error
-        else scan_tree(home_path, needles, exclude=root)
-        if home_path is not None
-        else None
-    )
-    return {
-        "needle": needle,
-        "units": scan_units(units, needles),
-        "cron": scan_cron(
-            cron, args.crontab_lines, needles, getattr(args, "crontab_note", "")
-        ),
-        "processes": processes,
-        # None means "not scanned" — reporting it as an empty list would read as "checked,
-        # clean", which is the one mistake a deletion gate must never make.
-        "repos": repos,
-        "dotfiles": dotfiles,
-    }
+    global _AUDITED_HOME
+    previous_audited_home = _AUDITED_HOME
+    _AUDITED_HOME = str(home) if home else None
+    try:
+        processes = (
+            expansion_status("process", proc_root, proc_error)
+            if proc_error
+            else scan_processes(proc_path, needles)
+            if proc_path is not None
+            else []
+        )
+        repos = (
+            expansion_status("repository", repos_root, repos_error)
+            if repos_error
+            else scan_repos(repos_path, needles, exclude=root)
+            if repos_path is not None
+            else None
+        )
+        dotfiles = (
+            expansion_status("dotfile", home, home_error)
+            if home_error
+            else scan_tree(home_path, needles, exclude=root)
+            if home_path is not None
+            else None
+        )
+        result = {
+            "needle": needle,
+            "units": scan_units(units, needles),
+            "cron": scan_cron(
+                cron,
+                args.crontab_lines,
+                needles,
+                getattr(args, "crontab_note", ""),
+            ),
+            "processes": processes,
+            # None means "not scanned" — reporting it as an empty list would read as "checked,
+            # clean", which is the one mistake a deletion gate must never make.
+            "repos": repos,
+            "dotfiles": dotfiles,
+        }
+    finally:
+        _AUDITED_HOME = previous_audited_home
+    return result
 
 
 def main(argv=None) -> int:

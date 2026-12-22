@@ -132,3 +132,16 @@
   safe helper: an unresolvable `--path` tilde is a usage error (exit 2), unresolvable `--home`/
   other root tildes produce status/missing-root notes (exit 6), and `normalize_needle()`,
   `scan_units()` and `scan_cron()` report guarded failures instead of `RuntimeError` tracebacks.
+- **Shell `$HOME` and `${HOME}` spellings are searched and inspected.** Needle expansion derives
+  `$HOME/<rest>`, `${HOME}/<rest>` and bare `$HOME`/`${HOME}` forms for literal scans and
+  `git grep -e`; cron and quoted-Exec path extraction keeps those tokens and resolves them
+  against the audited home for link/normalisation checks, reporting a home-shorthand status note
+  when no home is known.
+- **NUL escapes no longer abort unit inspection.** `_decode_systemd_escapes()` preserves a
+  decoded NUL as its escape text (`\x00`, `\0`, `\^@`, `\u0000`) and the unit scanner reports a
+  NUL escape as unaudited; link and path probes catch `ValueError` alongside `OSError`, so a
+  literal NUL becomes a status note instead of a traceback.
+- **Pointer budgets count pointer entries only.** `_scan_pointer_tree()` and
+  `_scan_repo_pointers()` consume `MAX_POINTER_ENTRIES` for pointer files, symlinks and named
+  pointer directories rather than every plain file walked, so ordinary large venv/local trees
+  complete clean while a genuine pointer overflow still reports `NOT fully audited`.

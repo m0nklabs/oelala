@@ -5782,3 +5782,210 @@ def test_typo_tilde_roots_are_guarded_in_normalisation_and_scanners():
     cron_hits = audit.scan_cron(["~flpi"], [], NEEDLE)
     assert any(hit.get("status") for hit in unit_hits), unit_hits
     assert any(hit.get("status") for hit in cron_hits), cron_hits
+
+
+def test_home_variable_spellings_cover_bare_and_rest():
+    """`$HOME` and `${HOME}` spellings are searched for literal scans and git grep."""
+    values = audit._expand_needle("/home/alice/oelala", home_root="/home/alice")
+    assert "$HOME/oelala" in values
+    assert "${HOME}/oelala" in values
+
+    bare = audit._expand_needle("/home/alice", home_root="/home/alice")
+    assert "$HOME" in bare
+    assert "${HOME}" in bare
+
+
+def test_a_home_variable_dotfile_reference_is_reported(tmp_path, capsys):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    dotfile = _write(home / ".bashrc", "source $HOME/oelala/.venv/bin/activate\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--units-dir", str(empty),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(dotfile)
+        for hit in report["dotfiles"]
+    ), report
+
+
+def test_a_home_variable_crontab_reference_and_link_resolution(tmp_path, capsys):
+    home = tmp_path / "home"
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    home.mkdir()
+    active = home / "active"
+    active.symlink_to(old, target_is_directory=True)
+    cron = tmp_path / "cron"
+    job = _write(cron / "job", "0 4 * * * $HOME/active/run.sh\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    assert audit._cron_command_paths("0 4 * * * $HOME/active/run.sh") == [
+        "$HOME/active/run.sh"
+    ]
+    assert audit._cron_command_paths("PATH=$HOME/oelala/bin:/usr/bin") == [
+        "$HOME/oelala/bin",
+        "/usr/bin",
+    ]
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--cron-dir", str(cron),
+        "--units-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(job)
+        for hit in report["cron"]
+    ), report
+
+
+def test_home_variable_quoted_exec_is_inspected(tmp_path, capsys):
+    home = tmp_path / "home"
+    old = home / "old-checkout"
+    old.mkdir(parents=True)
+    (home / "active").symlink_to(old, target_is_directory=True)
+    units = tmp_path / "units"
+    literal_unit = _write(
+        units / "literal.service",
+        "[Service]\nExecStart=/bin/sh -c 'cd $HOME/old-checkout && ./run'\n",
+    )
+    linked_unit = _write(
+        units / "linked.service",
+        "[Service]\nExecStart=/bin/sh -c 'cd $HOME/active && ./run'\n",
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    assert audit._shell_embedded_paths("cd $HOME/active && ./run") == [
+        "$HOME/active"
+    ]
+    assert ("ExecStart", "$HOME/active") in audit._unit_path_values(
+        "ExecStart=/bin/sh -c 'cd $HOME/active && ./run'"
+    )
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--units-dir", str(units),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert {
+        hit["file"]
+        for hit in report["units"]
+        if not hit.get("status")
+    } >= {str(literal_unit), str(linked_unit)}, report
+
+
+def test_git_grep_searches_home_variable_spellings(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    repos = tmp_path / "repos"
+    repo = repos / "survivor"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(repo / "notes.md", "source $HOME/oelala/app.conf\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    seen: list[list[str]] = []
+    real_grep = audit._run_git_grep
+
+    def spy(argv, limit, timeout=120.0):
+        if "grep" in argv:
+            seen.append(argv)
+        return real_grep(argv, limit, timeout)
+
+    monkeypatch.setattr(audit, "_run_git_grep", spy)
+    hits = audit.scan_repos(repos, audit._expand_needle(str(old)))
+
+    arguments = [argument for command in seen for argument in command]
+    assert "$HOME/oelala" in arguments, arguments
+    assert "${HOME}/oelala" in arguments, arguments
+    assert any(
+        not hit.get("status") and hit.get("file", "").endswith("notes.md")
+        for hit in hits
+    ), hits
+
+
+def test_nul_escapes_keep_escape_text_and_units_report_status(tmp_path, capsys):
+    for escape in ("\\x00", "\\0", "\\^@", "\\u0000"):
+        decoded = audit._decode_systemd_escapes("/opt/active" + escape + "x")
+        assert "\x00" not in decoded
+        assert escape in decoded
+        assert audit._contains_nul_escape(decoded)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", "[Service]\nWorkingDirectory=/opt/active\\x00x\n")
+    hits = audit.scan_units([units], NEEDLE)
+    assert any(
+        hit.get("status") and "NUL escape" in hit.get("text", "")
+        for hit in hits
+    ), hits
+
+    literal_probe = audit._link_hits(Path("/opt/active\x00x"), NEEDLE)
+    assert any(
+        hit.get("status") and "ValueError" in hit.get("text", "")
+        for hit in literal_probe
+    ), literal_probe
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code = audit.main([
+        "--path", str(tmp_path / "nothing-here"), "--units-dir", str(units),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert any(
+        hit.get("status") and hit["file"] == str(unit)
+        for hit in report["notes"]
+    ), report
+
+
+def test_pointer_budget_counts_pointer_entries_not_plain_files(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    site_packages = home / "venvs" / "gpu" / "site-packages"
+    site_packages.mkdir(parents=True)
+    for index in range(30):
+        _write(site_packages / f"module_{index}.py", "pass\n")
+    _write(site_packages / "editable.pth", "/some/other/checkout\n")
+    monkeypatch.setattr(audit, "MAX_POINTER_ENTRIES", 5)
+
+    hits = audit._scan_pointer_tree(home / "venvs", str(old))
+
+    assert not any(
+        hit.get("status") and "pointer entries" in hit.get("text", "")
+        for hit in hits
+    ), hits
+
+
+def test_pointer_budget_overflow_still_reports_not_audited(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    site_packages = home / "venvs" / "gpu" / "site-packages"
+    site_packages.mkdir(parents=True)
+    for index in range(5):
+        _write(site_packages / f"package_{index}.pth", "/some/other/checkout\n")
+    monkeypatch.setattr(audit, "MAX_POINTER_ENTRIES", 2)
+
+    hits = audit._scan_pointer_tree(home / "venvs", str(old))
+
+    assert any(
+        hit.get("status") and "pointer entries" in hit.get("text", "")
+        for hit in hits
+    ), hits
