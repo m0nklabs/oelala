@@ -5298,3 +5298,250 @@ def test_an_unreadable_loose_object_directory_is_reported_not_skipped(tmp_path):
         not hit.get("status") and hit.get("file") == str(readable_link)
         for hit in hits
     ), hits
+
+
+def test_colon_separated_environment_values_are_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        "[Service]\n"
+        f"Environment=PATH=/usr/bin:{active}\n"
+        f"Environment=MEDIA_ROOT={active}:/usr/bin\n"
+        "Environment=FLAGS=one:two\n",
+    )
+    env_file = _write(
+        tmp_path / "etc" / "app.env",
+        f"PATH={active}:/usr/bin\nOTHER=one:two\n",
+    )
+    _write(units / "envy.service", f"[Service]\nEnvironmentFile={env_file}\n")
+    line = f"0 4 * * * PATH=/usr/bin:{active} /usr/bin/env"
+
+    hits = audit.scan_units([units], str(old))
+    cron_hits = audit.scan_cron([], [line], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 3
+        for hit in hits
+    ), hits
+    assert not any(
+        hit["file"] == str(unit) and hit["line"] == 4 for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and hit["file"] == str(env_file) and hit["line"] == 1
+        for hit in hits
+    ), hits
+    assert not any(
+        hit["file"] == str(env_file) and hit["line"] == 2 for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and hit["file"] == "crontab" and hit["line"] == 1
+        for hit in cron_hits
+    ), cron_hits
+
+
+def test_cron_expanded_and_normalized_paths_are_matched(tmp_path, monkeypatch):
+    old = tmp_path / "srv" / "old"
+    old.mkdir(parents=True)
+    dotted = f"0 4 * * * {tmp_path}/x/../srv/old/run.sh"
+    literal = f"0 4 * * * {old}/run.sh"
+
+    dotted_hits = audit.scan_cron([], [dotted], str(old))
+    literal_hits = audit.scan_cron([], [literal], str(old))
+
+    assert any(
+        not hit.get("status")
+        and hit["file"] == "crontab"
+        and "normalizes to" in str(hit.get("text", ""))
+        for hit in dotted_hits
+    ), dotted_hits
+    assert len([
+        hit for hit in literal_hits
+        if not hit.get("status") and hit["file"] == "crontab" and hit["line"] == 1
+    ]) == 1, literal_hits
+
+    real_expanduser = Path.expanduser
+
+    def fake_expanduser(self):
+        text = str(self)
+        if text.startswith("~bob/"):
+            return Path("/home/bob") / text[len("~bob/") :]
+        return real_expanduser(self)
+
+    monkeypatch.setattr(Path, "expanduser", fake_expanduser)
+    bob_hits = audit.scan_cron([], ["0 4 * * * ~bob/oelala/run.sh"], "/home/bob/oelala")
+
+    assert any(
+        not hit.get("status")
+        and hit["file"] == "crontab"
+        and "expands to" in str(hit.get("text", ""))
+        for hit in bob_hits
+    ), bob_hits
+
+
+def test_mount_images_and_load_credential_symlinks_are_reported(tmp_path):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        "[Service]\n"
+        f"MountImages={active}:/mnt/img\n"
+        f"ExtensionImages={active}:/mnt/ext\n"
+        f"ExtensionDirectories={active}\n"
+        f"LoadCredential=cred:{active}\n"
+        "LoadCredential=idonly\n",
+    )
+
+    hits = audit.scan_units([units], str(old))
+
+    for line in (2, 3, 4, 5):
+        assert any(
+            not hit.get("status") and hit["file"] == str(unit) and hit["line"] == line
+            for hit in hits
+        ), (line, hits)
+    assert not any(hit["line"] == 6 for hit in hits), hits
+
+
+def test_a_plain_object_directory_at_the_depth_bound_is_reported(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    target = _write(old / "object", "x")
+    store = tmp_path / "objects"
+    bound = store / "pack" / "x" / "y"
+    bound.mkdir(parents=True)
+    link = bound / "link"
+    link.symlink_to(target)
+
+    hits = audit._scan_object_subtrees(store, str(old))
+
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(bound)
+        and "depth bound" in str(hit.get("text", ""))
+        and "NOT audited" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+    assert not any(
+        not hit.get("status") and hit.get("file") == str(link) for hit in hits
+    ), hits
+
+
+def test_an_unsearchable_explicit_root_does_not_escape_validation(tmp_path, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("DAC override makes a 0000 directory searchable")
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    blocked.chmod(0o000)
+    home = blocked / "home"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    try:
+        code = audit.main([
+            "--path", str(old), "--home", str(home), "--units-dir", str(empty),
+            "--cron-dir", str(empty), "--repos-root", str(empty),
+            "--proc-root", str(empty), "--no-crontab", "--json",
+        ])
+        report = json.loads(capsys.readouterr().out)
+    finally:
+        blocked.chmod(0o700)
+
+    assert code == 6, report
+    assert report["notes"], report
+
+
+def test_permission_errors_in_tree_and_hook_probes_become_status_notes(
+    tmp_path, monkeypatch
+):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    root = tmp_path / "tree"
+    entry = _write(root / "entry.txt", "plain\n")
+    repo = _repo_with_commit(tmp_path / "repo")
+    hooks = repo / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    real_lstat = Path.lstat
+    denied = {entry, hooks}
+
+    def fake_lstat(self):
+        if self in denied:
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+
+    tree_hits = audit._scan_tree(root, str(old))
+    directory_hits = audit._scan_directory(root, str(old))
+    hook_hits = audit.scan_git_hooks(repo, str(old))
+
+    for hits, expected in (
+        (tree_hits, entry),
+        (directory_hits, entry),
+        (hook_hits, hooks),
+    ):
+        assert any(
+            hit.get("status")
+            and hit.get("file") == str(expected)
+            and "NOT audited" in str(hit.get("text", ""))
+            for hit in hits
+        ), hits
+
+
+def test_scan_tree_dirname_probe_permission_error_is_reported(tmp_path, monkeypatch):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    root = tmp_path / "home"
+    child = root / "child"
+    child.mkdir(parents=True)
+    real_lstat = Path.lstat
+
+    def fake_lstat(self):
+        if self == child:
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+
+    hits = audit.scan_tree(root, str(old))
+
+    assert any(
+        hit.get("status") and "unreadable directories" in str(hit.get("file", ""))
+        for hit in hits
+    ), hits
+
+
+def test_expand_unit_glob_literal_probe_permission_error_is_incomplete(
+    tmp_path, monkeypatch
+):
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    real_lstat = Path.lstat
+
+    def fake_lstat(self):
+        if self == blocked:
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+
+    matches, _intermediates, incomplete = audit._expand_unit_glob(
+        f"{blocked}/*", [100]
+    )
+
+    assert matches == []
+    assert incomplete is True

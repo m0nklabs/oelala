@@ -42,7 +42,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-VERSION = "1.1.37"
+VERSION = "1.1.38"
 
 #: Directories that never belong in a reference scan. Model weights and caches are the big ones:
 #: walking them turns a 5-second audit into a 10-minute one and never produces a useful hit.
@@ -460,6 +460,26 @@ def _matches(text: str, needle) -> bool:
     return False
 
 
+def _lstat_or_none(path: Path) -> tuple[os.stat_result | None, OSError | None]:
+    """lstat without turning an unreadable parent into "missing"; FileNotFound is (None, None)."""
+    try:
+        return path.lstat(), None
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, exc
+
+
+def _stat_or_none(path: Path) -> tuple[os.stat_result | None, OSError | None]:
+    """stat (following links) with the same unreadable-versus-missing distinction as lstat."""
+    try:
+        return path.stat(), None
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, exc
+
+
 def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, str]], bool]:
     """Every symlink traversed to ``path``, with its raw target, and whether ``limit`` cut it short.
 
@@ -648,7 +668,17 @@ def scan_git_pointer(repository: Path, needle: str) -> list[dict]:
     not walked: the git history is never traversed here.
     """
     pointer = repository / ".git"
-    if pointer.is_symlink():
+    pointer_info, pointer_error = _lstat_or_none(pointer)
+    if pointer_error is not None:
+        return [
+            {
+                "file": str(pointer),
+                "line": 0,
+                "status": True,
+                "text": f"could not be examined ({pointer_error.__class__.__name__}); NOT audited",
+            }
+        ]
+    if pointer_info is not None and stat.S_ISLNK(pointer_info.st_mode):
         return _link_hits(pointer, needle)
     try:
         info = pointer.stat()
@@ -781,7 +811,10 @@ def _common_git_dir(gitdir: Path) -> Path:
 
 def _is_bare_repository(path: Path) -> bool:
     """True when ``path`` has a bare repository's layout: HEAD, objects and refs at its root."""
-    if (path / ".git").exists() or (path / ".git").is_symlink():
+    dotgit_info, dotgit_error = _lstat_or_none(path / ".git")
+    if dotgit_error is not None:
+        return False
+    if dotgit_info is not None:
         return False
     try:
         entries = set(os.listdir(path))
@@ -793,7 +826,10 @@ def _is_bare_repository(path: Path) -> bool:
 def _git_dir(repository: Path) -> Path | None:
     """The directory holding this checkout's Git metadata, or ``None`` when it has none."""
     pointer = repository / ".git"
-    if pointer.is_symlink():
+    pointer_info, pointer_error = _lstat_or_none(pointer)
+    if pointer_error is not None:
+        return None
+    if pointer_info is not None and stat.S_ISLNK(pointer_info.st_mode):
         try:
             pointer = Path(os.path.realpath(pointer))
         except OSError:
@@ -1047,8 +1083,24 @@ def scan_git_config_semantics(
                 continue
             # A configured hooks directory outside the roots is still a dependency: a hook in it can
             # invoke a script inside the tree, and only its path was ever judged.
-            if key.strip().lower() == "core.hookspath" and Path(resolved).is_dir():
+            if key.strip().lower() == "core.hookspath":
                 hook_dir = Path(resolved)
+                hook_info, hook_error = _stat_or_none(hook_dir)
+                if hook_error is not None:
+                    found.append(
+                        {
+                            "file": str(hook_dir),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"hooks path could not be examined "
+                                f"({hook_error.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+                    continue
+                if hook_info is None or not stat.S_ISDIR(hook_info.st_mode):
+                    continue
                 hook_key = os.path.abspath(os.path.normpath(resolved))
                 if seen_hook_dirs is not None:
                     if hook_key in seen_hook_dirs:
@@ -1074,7 +1126,19 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
     common = _common_git_dir(gitdir)
     pending: list[Path] = [common / "config"]
     worktree_config = gitdir / "config.worktree"
-    if worktree_config.exists():
+    worktree_info, worktree_error = _stat_or_none(worktree_config)
+    if worktree_error is not None:
+        found.append(
+            {
+                "file": str(worktree_config),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"could not be examined ({worktree_error.__class__.__name__}); NOT audited"
+                ),
+            }
+        )
+    elif worktree_info is not None:
         pending.append(worktree_config)
     visited: set[str] = set()
     while pending and len(visited) < MAX_ALTERNATE_CHAIN:
@@ -1189,19 +1253,49 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
     looking inside — so a link one level down (``.git/refs/heads/main``) was never reached.
     """
     found = _link_hits(path, needle)
-    if path.is_symlink() and path.is_dir():
-        # A caller can hand us a linked directory directly (for example a linked `.git/refs`).
-        # Like linked subdirectories below, report the link and stop rather than walking the
-        # linked tree in full.
-        found.append(
-            {
-                "file": str(path),
-                "line": 0,
-                "status": True,
-                "text": "linked directory not traversed; NOT audited",
-            }
-        )
+    path_info, path_error = _lstat_or_none(path)
+    if path_error is not None:
+        if not any(hit.get("status") for hit in found):
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"path could not be examined "
+                        f"({path_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
         return found
+    if path_info is not None and stat.S_ISLNK(path_info.st_mode):
+        target_info, target_error = _stat_or_none(path)
+        if target_error is not None:
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"linked path could not be examined "
+                        f"({target_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            return found
+        if target_info is not None and stat.S_ISDIR(target_info.st_mode):
+            # A caller can hand us a linked directory directly (for example a linked `.git/refs`).
+            # Like linked subdirectories below, report the link and stop rather than walking the
+            # linked tree in full.
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": "linked directory not traversed; NOT audited",
+                }
+            )
+            return found
     if depth > 32:
         # Stopping here without a word would certify everything below as clean: a ref link can sit
         # deeper than the bound in a valid branch namespace.
@@ -1229,9 +1323,39 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
         )
         return found
     for entry in entries:
-        if entry.is_symlink():
+        entry_info, entry_error = _lstat_or_none(entry)
+        if entry_error is not None:
+            found.append(
+                {
+                    "file": str(entry),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"entry could not be examined "
+                        f"({entry_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        if entry_info is None:
+            continue
+        if stat.S_ISLNK(entry_info.st_mode):
             found.extend(_link_hits(entry, needle))
-            if entry.is_dir():
+            target_info, target_error = _stat_or_none(entry)
+            if target_error is not None:
+                found.append(
+                    {
+                        "file": str(entry),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"linked entry could not be examined "
+                            f"({target_error.__class__.__name__}); NOT audited"
+                        ),
+                    }
+                )
+                continue
+            if target_info is not None and stat.S_ISDIR(target_info.st_mode):
                 # A linked directory is not descended (loops), so its contents are uninspected. Saying
                 # so keeps an unopened subtree from reading as a clean one.
                 found.append(
@@ -1247,7 +1371,7 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
                 # symlinked file under `.git/refs` or hooks twice.
                 found.extend(scan_file(entry, needle, check_links=False))
             continue
-        if entry.is_dir():
+        if stat.S_ISDIR(entry_info.st_mode):
             found.extend(_scan_tree(entry, needle, depth + 1))
             continue
         found.extend(scan_file(entry, needle))
@@ -1261,16 +1385,46 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
     a configured hook outside the roots that calls a script inside them breaks when the tree goes.
     """
     found = _link_hits(path, needle)
-    if path.is_symlink() and path.is_dir():
-        found.append(
-            {
-                "file": str(path),
-                "line": 0,
-                "status": True,
-                "text": "linked directory not traversed; NOT audited",
-            }
-        )
+    path_info, path_error = _lstat_or_none(path)
+    if path_error is not None:
+        if not any(hit.get("status") for hit in found):
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"path could not be examined "
+                        f"({path_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
         return found
+    if path_info is not None and stat.S_ISLNK(path_info.st_mode):
+        target_info, target_error = _stat_or_none(path)
+        if target_error is not None:
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"linked path could not be examined "
+                        f"({target_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            return found
+        if target_info is not None and stat.S_ISDIR(target_info.st_mode):
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": "linked directory not traversed; NOT audited",
+                }
+            )
+            return found
     try:
         entries = sorted(path.iterdir())
     except FileNotFoundError:
@@ -1286,9 +1440,39 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
         )
         return found
     for entry in entries:
-        if entry.is_symlink():
+        entry_info, entry_error = _lstat_or_none(entry)
+        if entry_error is not None:
+            found.append(
+                {
+                    "file": str(entry),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"entry could not be examined "
+                        f"({entry_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        if entry_info is None:
+            continue
+        if stat.S_ISLNK(entry_info.st_mode):
             found.extend(_link_hits(entry, needle))
-            if entry.is_dir():
+            target_info, target_error = _stat_or_none(entry)
+            if target_error is not None:
+                found.append(
+                    {
+                        "file": str(entry),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"linked entry could not be examined "
+                            f"({target_error.__class__.__name__}); NOT audited"
+                        ),
+                    }
+                )
+                continue
+            if target_info is not None and stat.S_ISDIR(target_info.st_mode):
                 found.append(
                     {
                         "file": str(entry),
@@ -1300,7 +1484,7 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
             else:
                 found.extend(scan_file(entry, needle, check_links=False))
             continue
-        if entry.is_dir():
+        if stat.S_ISDIR(entry_info.st_mode):
             # A hook can invoke a relative helper in a subdirectory; `scan_file` returns without
             # looking inside a directory, so that subtree was never inspected and read as clean.
             # `_scan_tree` recurses, reports links at every level and notes linked directories it
@@ -1325,7 +1509,18 @@ def scan_git_common_dir(repository: Path, needle: str) -> list[dict]:
     if gitdir is None:
         return found
     marker = gitdir / "commondir"
-    if not (marker.exists() or marker.is_symlink()):
+    marker_info, marker_error = _lstat_or_none(marker)
+    if marker_error is not None:
+        return [
+            *found,
+            {
+                "file": str(marker),
+                "line": 0,
+                "status": True,
+                "text": f"could not be examined ({marker_error.__class__.__name__}); NOT audited",
+            },
+        ]
+    if marker_info is None:
         return found
     found.extend(_link_hits(marker, needle))
     try:
@@ -1374,20 +1569,62 @@ def scan_git_refs(repository: Path, needle: str) -> list[dict]:
     # A normal checkout has common == gitdir; walking the same refs tree twice reported every
     # nested symlink twice.
     for candidate in dict.fromkeys((common / "refs", gitdir / "refs")):
-        if candidate.exists() or candidate.is_symlink():
+        candidate_info, candidate_error = _lstat_or_none(candidate)
+        if candidate_error is not None:
+            found.append(
+                {
+                    "file": str(candidate),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"refs path could not be examined "
+                        f"({candidate_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        if candidate_info is not None:
             found.extend(_scan_tree(candidate, needle))
     for name in ("packed-refs", "HEAD", "FETCH_HEAD", "ORIG_HEAD"):
         # A linked worktree has its own HEAD and FETCH_HEAD in its worktree gitdir: the common
         # directory's copy is the owning checkout's and does not speak for this one.
         for directory in dict.fromkeys((common, gitdir)):
             path = directory / name
-            if path.exists() or path.is_symlink():
+            path_info, path_error = _lstat_or_none(path)
+            if path_error is not None:
+                found.append(
+                    {
+                        "file": str(path),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"ref path could not be examined "
+                            f"({path_error.__class__.__name__}); NOT audited"
+                        ),
+                    }
+                )
+                continue
+            if path_info is not None:
                 found.extend(_link_hits(path, needle))
     # The worktree-local index can be linked into the audited tree too: discovery prunes `.git`,
     # and `git ls-files`/`git grep` read the index without reporting where it lives, so deletion
     # would remove the surviving checkout's index — staged state included.
     for index in dict.fromkeys((gitdir / "index", common / "index")):
-        if index.exists() or index.is_symlink():
+        index_info, index_error = _lstat_or_none(index)
+        if index_error is not None:
+            found.append(
+                {
+                    "file": str(index),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"index could not be examined "
+                        f"({index_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        if index_info is not None:
             found.extend(_link_hits(index, needle))
     return found
 
@@ -1405,7 +1642,18 @@ def scan_git_hooks(repository: Path, needle: str) -> list[dict]:
     if gitdir is None:
         return found
     hooks = _common_git_dir(gitdir) / "hooks"
-    if not hooks.exists() and not hooks.is_symlink():
+    hooks_info, hooks_error = _lstat_or_none(hooks)
+    if hooks_error is not None:
+        return [
+            *found,
+            {
+                "file": str(hooks),
+                "line": 0,
+                "status": True,
+                "text": f"could not be examined ({hooks_error.__class__.__name__}); NOT audited",
+            },
+        ]
+    if hooks_info is None:
         return found
     found.extend(_scan_directory(hooks, needle))
     return found
@@ -1507,15 +1755,18 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
         if not is_dir:
             continue
         if depth >= MAX_OBJECT_DEPTH:
-            if linked:
-                found.append(
-                    {
-                        "file": str(path),
-                        "line": 0,
-                        "status": True,
-                        "text": "linked object-store subtree not traversed (depth bound); NOT audited",
-                    }
-                )
+            found.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        "linked object-store subtree not traversed (depth bound); NOT audited"
+                        if linked
+                        else "object-store directory at the depth bound not traversed; NOT audited"
+                    ),
+                }
+            )
             continue
         children = list_children(path, depth + 1)
         if linked:
@@ -1721,6 +1972,10 @@ UNIT_PATH_DIRECTIVES = {
     "InaccessiblePaths",
     "BindPaths",
     "BindReadOnlyPaths",
+    "MountImages",
+    "ExtensionImages",
+    "ExtensionDirectories",
+    "LoadCredential",
     "TemporaryFileSystem",
     # .path units watch a path; .mount/.automount units name the source and mount point.
     "PathExists",
@@ -1810,8 +2065,15 @@ UNIT_GLOB_MAGIC = re.compile(r"[*?\[]")
 
 #: Binding directives take `source[:destination[:options]]` per space-separated entry; only the
 #: source and destination are paths. `TemporaryFileSystem=` takes `path[:options]`.
-UNIT_BIND_DIRECTIVES = {"BindPaths", "BindReadOnlyPaths"}
+UNIT_BIND_DIRECTIVES = {
+    "BindPaths",
+    "BindReadOnlyPaths",
+    "MountImages",
+    "ExtensionImages",
+}
 UNIT_TEMPFS_DIRECTIVES = {"TemporaryFileSystem"}
+#: `LoadCredential=` takes `ID[:PATH]`; only the optional PATH part is a filesystem path.
+UNIT_CREDENTIAL_DIRECTIVES = {"LoadCredential"}
 #: A colon systemd did not escape (`\:` belongs to the path itself).
 UNESCAPED_COLON = re.compile(r"(?<!\\):")
 
@@ -1820,6 +2082,11 @@ def _split_binding(token: str, limit: int = 2) -> list[str]:
     """The path parts of a binding/temporary-filesystem value, colons and escaped colons handled."""
     pieces = UNESCAPED_COLON.split(token, maxsplit=limit)
     return [piece.replace("\\:", ":") for piece in pieces]
+
+
+def _split_environment_paths(value: str) -> list[str]:
+    """Path components of a colon-separated environment value (`\\:` escapes a colon)."""
+    return [piece.replace("\\:", ":") for piece in UNESCAPED_COLON.split(value) if piece]
 
 
 #: C-style escapes systemd accepts in unit values (systemd.syntax(7)).
@@ -1947,7 +2214,13 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
     value = raw.strip()
     if not value:
         return []
-    if key in UNIT_ENVIRONMENT_DIRECTIVES:
+    if key in UNIT_CREDENTIAL_DIRECTIVES:
+        candidates = []
+        for token in _systemd_split(value):
+            parts = _split_binding(token, limit=1)
+            if len(parts) >= 2 and parts[0] and parts[1]:
+                candidates.append(parts[1])
+    elif key in UNIT_ENVIRONMENT_DIRECTIVES:
         candidates = _systemd_split(value)
     elif key in UNIT_EXEC_DIRECTIVES:
         tokens = _systemd_split(value)
@@ -1988,8 +2261,10 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
             values = _split_binding(token, limit=1)[:1]
         elif key in UNIT_ENVIRONMENT_DIRECTIVES:
             # `Environment=KEY=/opt/active` names a path in the value after `=`, not in the whole
-            # assignment token; inspect that value like any other path-valued directive.
-            values = [token.split("=", 1)[1] if "=" in token else token]
+            # assignment token; colon-separated lists (PATH=...) name several paths.
+            values = _split_environment_paths(
+                token.split("=", 1)[1] if "=" in token else token
+            )
         else:
             values = [token]
         for value in values:
@@ -2058,11 +2333,21 @@ def _expand_unit_glob(
         else:
             for base in roots:
                 candidate = base / component
-                if candidate.exists() or candidate.is_symlink():
+                candidate_info, candidate_error = _lstat_or_none(candidate)
+                if candidate_error is not None:
+                    incomplete = True
+                    continue
+                if candidate_info is not None:
                     next_roots.append(candidate)
         roots = next_roots
         if index < len(parts) - 2:
-            intermediates.extend(path for path in next_roots if path.is_symlink())
+            for path in next_roots:
+                path_info, path_error = _lstat_or_none(path)
+                if path_error is not None:
+                    incomplete = True
+                    continue
+                if path_info is not None and stat.S_ISLNK(path_info.st_mode):
+                    intermediates.append(path)
         if not roots:
             break
     return roots, intermediates, incomplete
@@ -2131,11 +2416,46 @@ def _environment_directory_hits(
                 )
                 return
             budget[0] -= 1
-            if entry.is_symlink():
+            entry_info, entry_error = _lstat_or_none(entry)
+            if entry_error is not None:
+                found.append(
+                    {
+                        "file": str(entry),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"environment entry could not be examined "
+                            f"({entry_error.__class__.__name__}); NOT audited"
+                        ),
+                    }
+                )
+                continue
+            if entry_info is None:
+                continue
+            linked = stat.S_ISLNK(entry_info.st_mode)
+            if linked:
                 found.extend(_link_hits(entry, needle))
-            if entry.is_dir():
+            if stat.S_ISDIR(entry_info.st_mode):
                 walk(entry, depth + 1)
                 continue
+            if linked:
+                target_info, target_error = _stat_or_none(entry)
+                if target_error is not None:
+                    found.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"environment entry could not be examined "
+                                f"({target_error.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+                    continue
+                if target_info is not None and stat.S_ISDIR(target_info.st_mode):
+                    walk(entry, depth + 1)
+                    continue
             found.extend(_environment_content_hits(entry, needle, seen))
 
     walk(directory, 0)
@@ -2166,7 +2486,20 @@ def _environment_content_hits(
     if identity in seen:
         return []
     seen.add(identity)
-    if path.is_dir():
+    path_info, path_error = _stat_or_none(path)
+    if path_error is not None:
+        return [
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"environment file could not be examined "
+                    f"({path_error.__class__.__name__}); NOT audited"
+                ),
+            }
+        ]
+    if path_info is not None and stat.S_ISDIR(path_info.st_mode):
         return _environment_directory_hits(path, needle, seen)
     return scan_file(
         path,
@@ -2437,13 +2770,16 @@ def _cron_command_paths(line: str) -> list[str]:
         tokens = command.split()
     paths: list[str] = []
     for token in tokens:
-        candidates = [token]
+        candidates: list[str] = []
         if "=" in token:
             candidates.append(token.split("=", 1)[1])
+        if "=" not in token or token.startswith(("/", "~")):
+            candidates.append(token)
         for candidate in candidates:
             value = candidate.strip("'\"()<>;&|")
-            if value.startswith(("/", "~")) and value not in paths:
-                paths.append(value)
+            for component in _split_environment_paths(value):
+                if component.startswith(("/", "~")) and component not in paths:
+                    paths.append(component)
     return paths
 
 
@@ -2452,11 +2788,45 @@ def _cron_line_hits(
 ) -> list[dict]:
     """Inspect execution paths of one cron job line that did not match the needle literally."""
     hits: list[dict] = []
+    line_matched_literally = _matches(line, needle)
     for value in _cron_command_paths(line):
         try:
             path = Path(value).expanduser()
         except (OSError, RuntimeError):
             path = Path(value)
+        expanded_paths = [path]
+        if value.startswith("~") and not value.startswith(("~/", "~.")):
+            # `~user` expansion needs a passwd entry or a network resolver; when it cannot be
+            # resolved here, the standard home layout still names a concrete path to compare.
+            user_part, separator, rest = value[1:].partition("/")
+            if user_part:
+                for parent in ("/home", "/Users"):
+                    fallback = Path(parent) / user_part
+                    if separator and rest:
+                        fallback = fallback / rest.lstrip("/")
+                    if fallback not in expanded_paths:
+                        expanded_paths.append(fallback)
+        matched_expansion = False
+        if not line_matched_literally:
+            for candidate_path in expanded_paths:
+                expanded = str(candidate_path)
+                normalized = os.path.abspath(expanded)
+                if _matches(expanded, needle) or _matches(normalized, needle):
+                    if normalized != expanded:
+                        detail = f"normalizes to {normalized}"
+                    else:
+                        detail = f"expands to {expanded}"
+                    hits.append(
+                        {
+                            "file": source,
+                            "line": number,
+                            "text": f"{line.strip()[:120]} — {detail}",
+                        }
+                    )
+                    matched_expansion = True
+                    break
+        if matched_expansion:
+            continue
         for link_hit in _link_hits(path, needle):
             hit = {
                 "file": source,
@@ -2663,9 +3033,37 @@ def scan_tree(
         hits.extend(
             scan_file(root, needle, cron_semantics=cron_semantics, seen_cron=seen_cron)
         )
-    if not root.is_dir():
+    root_info, root_error = _stat_or_none(root)
+    if root_error is not None:
+        hits.append(
+            {
+                "file": str(root),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"tree root could not be examined "
+                    f"({root_error.__class__.__name__}); NOT audited"
+                ),
+            }
+        )
         return hits
-    root = root.resolve()
+    if root_info is None or not stat.S_ISDIR(root_info.st_mode):
+        return hits
+    try:
+        root = root.resolve()
+    except (OSError, RuntimeError) as exc:
+        hits.append(
+            {
+                "file": str(root),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"tree root could not be resolved "
+                    f"({exc.__class__.__name__}); NOT audited"
+                ),
+            }
+        )
+        return hits
     skipped_dirs = 0
     unreadable_dirs: list[str] = []
 
@@ -2687,7 +3085,11 @@ def scan_tree(
         # silent clean result in both directions.
         for name in dirnames:
             candidate = Path(dirpath) / name
-            if candidate.is_symlink():
+            candidate_info, candidate_error = _lstat_or_none(candidate)
+            if candidate_error is not None:
+                unreadable_dirs.append(str(candidate))
+                continue
+            if candidate_info is not None and stat.S_ISLNK(candidate_info.st_mode):
                 linked_dirs.append(str(candidate))
                 hits.extend(_link_hits(candidate, needle))
         skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
@@ -2759,7 +3161,21 @@ def scan_units(dirs, needle: str) -> list[dict]:
         # external dependency in this scan — was never judged, and the units themselves need not
         # spell the audited path. Inspect it before is_dir(), which also drops a dangling link.
         hits.extend(_link_hits(base, needle))
-        if not base.is_dir():
+        base_info, base_error = _stat_or_none(base)
+        if base_error is not None:
+            hits.append(
+                {
+                    "file": str(base),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"unit directory could not be examined "
+                        f"({base_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        if base_info is None or not stat.S_ISDIR(base_info.st_mode):
             continue
         try:
             entries = sorted(base.iterdir())
@@ -2776,37 +3192,94 @@ def scan_units(dirs, needle: str) -> list[dict]:
         # Every unit type, not just services: a `.path` unit watching a directory under the
         # deleted tree, or a `.mount` unit naming it, is a live reference.
         for entry in entries:
+            entry_info, entry_error = _lstat_or_none(entry)
+            if entry_error is not None:
+                hits.append(
+                    {
+                        "file": str(entry),
+                        "line": 0,
+                        "status": True,
+                        "text": (
+                            f"unit entry could not be examined "
+                            f"({entry_error.__class__.__name__}); NOT audited"
+                        ),
+                    }
+                )
+                continue
+            if entry_info is None:
+                continue
+            linked = stat.S_ISLNK(entry_info.st_mode)
             # Directory links themselves can depend on the old tree even when their files do not
             # spell its path. Inspect before is_dir(), which also filters out dangling links.
-            if entry.suffix in {".d", ".wants", ".requires"} and entry.is_symlink():
+            if entry.suffix in {".d", ".wants", ".requires"} and linked:
                 hits.extend(scan_file(entry, needle))
-            if entry.is_dir() and entry.suffix in {".d", ".wants", ".requires"}:
+            target_info = entry_info
+            if linked:
+                target_info, target_error = _stat_or_none(entry)
+                if target_error is not None:
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"linked unit entry could not be examined "
+                                f"({target_error.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+                    continue
+            entry_is_dir = target_info is not None and stat.S_ISDIR(target_info.st_mode)
+            entry_is_file = target_info is not None and stat.S_ISREG(target_info.st_mode)
+            if entry_is_dir and entry.suffix in {".d", ".wants", ".requires"}:
                 try:
                     # Path.glob swallows an unlistable directory, so the except below would never
                     # fire; iterdir propagates the error instead.
-                    dropins = sorted(
-                        d
-                        for d in entry.iterdir()
-                        if (
-                            d.suffix == ".conf"
-                            if entry.suffix == ".d"
-                            else d.suffix in UNIT_SUFFIXES
-                        )
-                        and (d.is_symlink() or d.is_file())
-                    )
-                except OSError:
+                    raw_children = sorted(entry.iterdir())
+                except OSError as exc:
                     dropins = []
                     hits.append(
                         {
                             "file": str(entry),
                             "line": 0,
                             "status": True,
-                            "text": "drop-in directory could not be listed; NOT audited",
+                            "text": (
+                                f"drop-in directory could not be listed "
+                                f"({exc.__class__.__name__}); NOT audited"
+                            ),
                         }
                     )
+                else:
+                    dropins = []
+                    for conf in raw_children:
+                        if not (
+                            conf.suffix == ".conf"
+                            if entry.suffix == ".d"
+                            else conf.suffix in UNIT_SUFFIXES
+                        ):
+                            continue
+                        conf_info, conf_error = _lstat_or_none(conf)
+                        if conf_error is not None:
+                            hits.append(
+                                {
+                                    "file": str(conf),
+                                    "line": 0,
+                                    "status": True,
+                                    "text": (
+                                        f"drop-in could not be examined "
+                                        f"({conf_error.__class__.__name__}); NOT audited"
+                                    ),
+                                }
+                            )
+                            continue
+                        if conf_info is not None and (
+                            stat.S_ISLNK(conf_info.st_mode)
+                            or stat.S_ISREG(conf_info.st_mode)
+                        ):
+                            dropins.append(conf)
                 for conf in dropins:
                     hits.extend(scan_file(conf, needle))
-            elif entry.suffix in UNIT_SUFFIXES and (entry.is_symlink() or entry.is_file()):
+            elif entry.suffix in UNIT_SUFFIXES and (linked or entry_is_file):
                 hits.extend(scan_file(entry, needle))
     return hits
 
@@ -2831,7 +3304,21 @@ def scan_cron(dirs, crontab_lines, needle: str, crontab_note: str = "") -> list[
     seen_exec: set[str] = set()
     for entry in dirs:
         path = Path(entry).expanduser()
-        if path.is_file():
+        path_info, path_error = _stat_or_none(path)
+        if path_error is not None:
+            hits.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"cron root could not be examined "
+                        f"({path_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        if path_info is not None and stat.S_ISREG(path_info.st_mode):
             hits.extend(
                 scan_file(path, needle, cron_semantics=True, seen_cron=seen_exec)
             )
@@ -2856,7 +3343,21 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     hits: list[dict] = []
     unreadable = 0
     root = Path(proc_root)
-    if not root.is_dir():
+    root_info, root_error = _stat_or_none(root)
+    if root_error is not None:
+        return [
+            *hits,
+            {
+                "file": str(root),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"process root could not be examined "
+                    f"({root_error.__class__.__name__}); NOT audited"
+                ),
+            },
+        ]
+    if root_info is None or not stat.S_ISDIR(root_info.st_mode):
         return hits
     try:
         entries = list(root.iterdir())
@@ -2964,8 +3465,22 @@ def find_repos(
             exclude_paths.append(resolved_exclude)
     # Resolve BEFORE walking: a relative `--repos-root .` yields relative candidates while `exclude`
     # is absolute, so the old checkout never matched and was reported as its own external dependency.
-    root = Path(repos_root).expanduser().resolve()
-    if not root.is_dir():
+    try:
+        root = Path(repos_root).expanduser().resolve()
+    except (OSError, RuntimeError) as exc:
+        if unreadable is not None:
+            unreadable.append(
+                f"{repos_root} (could not be resolved: {exc.__class__.__name__})"
+            )
+        return found
+    root_info, root_error = _stat_or_none(root)
+    if root_error is not None:
+        if unreadable is not None:
+            unreadable.append(
+                f"{root} (could not be examined: {root_error.__class__.__name__})"
+            )
+        return found
+    if root_info is None or not stat.S_ISDIR(root_info.st_mode):
         return found
     if exclude is not None and root in exclude_paths:
         # The caller pointed the search at the tree that is about to be deleted, and the walk below
@@ -2995,8 +3510,17 @@ def find_repos(
             dirnames[:] = []
             continue
         for name in dirnames:
-            if (current / name).is_symlink():
-                linked.append(str(current / name))
+            candidate = current / name
+            candidate_info, candidate_error = _lstat_or_none(candidate)
+            if candidate_error is not None:
+                if unreadable is not None:
+                    unreadable.append(
+                        f"{candidate} (could not be examined: "
+                        f"{candidate_error.__class__.__name__})"
+                    )
+                continue
+            if candidate_info is not None and stat.S_ISLNK(candidate_info.st_mode):
+                linked.append(str(candidate))
         # .git is repository metadata, not another checkout. Other pruned names are policy pruning:
         # retain the performance bound, and report the omission separately from a scan gap.
         pruned_dirs.extend(
@@ -3624,6 +4148,8 @@ def main(argv=None) -> int:
     # so the check passed while the scanner returned an empty list for it — a clean result for an
     # unscanned category. `--cron-dir` legitimately accepts files (/etc/crontab) and `--proc-root`
     # was never validated at all.
+    root_errors: dict[tuple[str, str], str] = {}
+
     def _bad_root(key: str, value, explicit: bool) -> bool:
         if not explicit:
             return False
@@ -3633,9 +4159,13 @@ def main(argv=None) -> int:
             if entry is None or not str(entry).strip():
                 return True
             path = Path(str(entry)).expanduser()
-            if not path.exists():
+            path_info, path_error = _stat_or_none(path)
+            if path_error is not None:
+                root_errors[(key, str(entry))] = path_error.__class__.__name__
                 return True
-            if wants_dir and not path.is_dir():
+            if path_info is None:
+                return True
+            if wants_dir and not stat.S_ISDIR(path_info.st_mode):
                 return True
         return False
 
@@ -3651,14 +4181,22 @@ def main(argv=None) -> int:
         if _bad_root(key, value, explicit)
     ]
     for key, value in missing:
-        shown = ", ".join(str(entry) for entry in (value if isinstance(value, list) else [value]))
+        entries = value if isinstance(value, list) else [value]
+        shown = ", ".join(str(entry) for entry in entries)
+        errors = [
+            f"{entry} ({root_errors[(key, str(entry))]})"
+            for entry in entries
+            if (key, str(entry)) in root_errors
+        ]
+        unreadable = f"; could not be examined: {', '.join(errors)}" if errors else ""
         note = {
             "file": f"<{key} root>",
             "status": True,
             "line": 0,
             "text": (
                 f"a root you named explicitly is missing or is not a directory (blank entries are "
-                f"missing roots): {shown} — nothing was scanned there, so this is not a clean audit"
+                f"missing roots): {shown}{unreadable} — nothing was scanned there, so this is not "
+                "a clean audit"
             ),
         }
         report[key] = (report[key] or []) + [note]
@@ -3681,7 +4219,10 @@ def main(argv=None) -> int:
     def _inside_tree(entry) -> tuple[Path, Path, bool] | None:
         """``(root, tree, is_the_tree)`` when ``entry`` sits at or below the audited path."""
         path = Path(entry).expanduser()
-        if not path.exists():
+        path_info, path_error = _stat_or_none(path)
+        if path_error is not None:
+            return None  # the missing-root note above already reports the unreadable root
+        if path_info is None:
             return None  # the missing-root note above already covers it
         try:
             resolved = path.resolve()

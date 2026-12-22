@@ -96,3 +96,20 @@
     specifier-bearing values and `~` shorthands are reported unaudited instead of dropped.
   - **Tilde user spellings are searched.** Home roots under `/home/<user>` or `/Users/<user>`
     also search the `~<user>/<rest>` spelling in `_matches`, `git grep -e`, cron and config checks.
+- **Colon-separated environment paths are inspected.** `Environment=` values split on unescaped
+  colons (`PATH=/opt/active:/usr/bin` and reversed order), `EnvironmentFile=` assignment lines use
+  the same rule, and cron assignment tokens (`PATH=...`) have each path component inspected.
+- **Cron expanded and normalised paths are matched.** `_cron_line_hits()` compares
+  `Path(value).expanduser()` and its `os.path.abspath()` normalisation against the needle (including
+  unresolvable `~<user>` fallback under `/home` and `/Users`), emitting a reference hit without
+  duplicating a line that already matched literally.
+- **Additional path-valued directives are covered.** `MountImages=`, `ExtensionImages=`,
+  `ExtensionDirectories=` and `LoadCredential=` inspect their path components;
+  `LoadCredential=ID:PATH` splits the ID prefix and the ID-only form stays quiet.
+- **Permission errors from path probes are status notes.** Probes use guarded `lstat()`/`stat()`
+  helpers across root validation, Git metadata/hooks/refs/config, unit/cron/process/repo/tree
+  scanning, environment directories and unit glob expansion, so an unsearchable parent reports
+  `NOT audited` (exit 6) instead of aborting with a traceback.
+- **Plain object-store directories at the depth bound are reported.** `_scan_object_subtrees()`
+  emits a `NOT audited` status note for an untraversed plain directory at `MAX_OBJECT_DEPTH`, not
+  only for a linked one.
