@@ -795,21 +795,18 @@ def test_an_unprobeable_file_is_a_status_note(tmp_path):
     assert hits and hits[0].get("status"), hits
 
 
-def test_an_unlistable_unit_directory_is_a_status_note(tmp_path):
+def test_an_unlistable_unit_directory_is_a_status_note(tmp_path, monkeypatch):
     units = tmp_path / "units"
     units.mkdir()
-    real_iterdir = Path.iterdir
+    real_scandir = os.scandir
 
-    def denied(self, *args, **kwargs):
-        if self.name == "units":
+    def denied(path):
+        if Path(path) == units:
             raise PermissionError(13, "Permission denied")
-        return real_iterdir(self, *args, **kwargs)
+        return real_scandir(path)
 
-    Path.iterdir = denied
-    try:
-        hits = audit.scan_units([str(units)], "/srv/old")
-    finally:
-        Path.iterdir = real_iterdir
+    monkeypatch.setattr(audit.os, "scandir", denied)
+    hits = audit.scan_units([str(units)], "/srv/old")
 
     assert hits and hits[0].get("status"), hits
 
@@ -6517,3 +6514,144 @@ def test_object_store_directory_and_link_budget_overflow_is_reported(
         hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
         for hit in dir_hits
     ), dir_hits
+
+
+def test_quoted_stream_directive_path_is_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    link = tmp_path / "active dir"
+    link.symlink_to(old, target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f'[Service]\nStandardOutput="file:{link}"\n')
+
+    assert ("StandardOutput", str(link)) in audit._unit_path_values(
+        f'StandardOutput="file:{link}"'
+    )
+    hits = audit.scan_units([units], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in hits
+    ), hits
+
+
+def test_path_tilde_uses_audited_home_root(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", "/root")
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    units = tmp_path / "units"
+    unit = _write(units / "app.service", f"[Service]\nWorkingDirectory={old}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    assert audit.normalize_needle("~/oelala", home_root=home) == str(old)
+    code = audit.main([
+        "--path", "~/oelala", "--home", str(home),
+        "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit)
+        for hit in report["units"]
+    ), report
+
+
+def test_protect_and_encrypted_credential_paths_are_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    old_cred = _write(old / "db.cred", "secret\n")
+    link = tmp_path / "active"
+    link.symlink_to(old, target_is_directory=True)
+    cred_link = tmp_path / "db.cred"
+    cred_link.symlink_to(old_cred)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.service",
+        "[Service]\n"
+        f"ProtectSystem={link}\n"
+        f"ProtectHome={link}\n"
+        f"LoadCredentialEncrypted=db:{cred_link}\n",
+    )
+
+    assert ("ProtectSystem", str(link)) in audit._unit_path_values(
+        f"ProtectSystem={link}"
+    )
+    assert ("ProtectHome", str(link)) in audit._unit_path_values(
+        f"ProtectHome={link}"
+    )
+    assert ("LoadCredentialEncrypted", str(cred_link)) in audit._unit_path_values(
+        f"LoadCredentialEncrypted=db:{cred_link}"
+    )
+    hits = audit.scan_units([units], str(old))
+
+    for line in (2, 3, 4):
+        assert any(
+            not hit.get("status") and hit["file"] == str(unit) and hit["line"] == line
+            for hit in hits
+        ), (line, hits)
+
+
+def test_directory_scanners_stream_without_iterdir(tmp_path, monkeypatch):
+    def denied_iterdir(self):
+        raise AssertionError(f"unexpected iterdir: {self}")
+
+    monkeypatch.setattr(Path, "iterdir", denied_iterdir)
+    tree = tmp_path / "tree"
+    _write(tree / "a.conf", f"{NEEDLE}\n")
+    assert audit._scan_tree(tree, NEEDLE)
+    hooks = tmp_path / "hooks"
+    _write(hooks / "pre-commit", f"#!/bin/sh\necho {NEEDLE}\n")
+    assert audit._scan_directory(hooks, NEEDLE)
+    home = tmp_path / "home"
+    _write(home / "venvs" / "site-packages" / "app.pth", f"{NEEDLE}\n")
+    assert audit._scan_pointer_tree(home / "venvs", NEEDLE)
+    envdir = tmp_path / "envdir"
+    _write(envdir / "app.env", f"APP={NEEDLE}\n")
+    assert audit._environment_directory_hits(envdir, NEEDLE, set())
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nWorkingDirectory={NEEDLE}\n")
+    _write(
+        units / "app.service.d" / "override.conf",
+        f"[Service]\nWorkingDirectory={NEEDLE}\n",
+    )
+    assert audit.scan_units([units], NEEDLE)
+
+
+def test_tree_listing_streams_and_stops_at_budget(tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    for index in range(30):
+        _write(tree / f"entry-{index:02d}.conf", f"{NEEDLE}\n")
+    monkeypatch.setattr(audit, "MAX_TREE_ENTRIES", 3)
+
+    real_scandir = os.scandir
+    seen = [0]
+
+    class CountingIterator:
+        def __init__(self, path):
+            self._inner = real_scandir(path)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            item = next(self._inner)
+            seen[0] += 1
+            return item
+
+        def close(self):
+            self._inner.close()
+
+    monkeypatch.setattr(audit.os, "scandir", lambda path: CountingIterator(path))
+    hits = audit._scan_tree(tree, NEEDLE)
+
+    assert seen[0] < 30, seen
+    assert any(
+        hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits

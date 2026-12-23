@@ -181,3 +181,15 @@
   only directories, symlinks and inspectable linked entries against `MAX_OBJECT_ENTRIES`;
   plain `.git/objects` regular files are streamed past without consuming the budget, while a real
   directory/link overflow still reports `NOT fully audited`.
+- **Quoted stream directives keep their path.** `StandardInput=`/`StandardOutput=`/`StandardError=`
+  values are split/unquoted before the scheme is checked, so
+  `StandardOutput="file:/opt/active dir"` is link-checked instead of dropped.
+- **`--path ~/...` follows the audited home.** `normalize_needle()` and `collect()` expand leading
+  `~/` against the explicit `--home` (with guarded `~user` handling), so
+  `HOME=/root --path '~/checkout' --home /home/example` audits `/home/example/checkout`.
+- **Additional unit path directives are inspected.** `ProtectSystem=`, `ProtectHome=` and
+  `LoadCredentialEncrypted=ID[:PATH]` path values are extracted and link-checked with the other
+  unit path directives.
+- **Directory scans stream under their budgets.** `_scan_tree()`, `_scan_directory()`,
+  `_scan_pointer_tree()`, `_environment_directory_hits()` and `scan_units()` stream entries with
+  `os.scandir` instead of materialising sorted listings before the entry budgets apply.

@@ -43,7 +43,7 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.43"
+VERSION = "1.1.44"
 
 #: Home root selected by ``collect()`` for the duration of a CLI audit. It lets explicit
 #: ``--home`` resolve shell ``$HOME`` spellings without changing the public scan signatures.
@@ -599,6 +599,20 @@ def _safe_expanduser(value: str | Path) -> tuple[Path | None, str | None]:
         return path.expanduser(), None
     except (OSError, RuntimeError, ValueError) as exc:
         return None, exc.__class__.__name__
+
+
+def _scandir_paths(path: Path):
+    """Open a directory eagerly and stream its entries as Paths without sorting."""
+    iterator = os.scandir(path)
+
+    def _iterate():
+        try:
+            for item in iterator:
+                yield Path(item.path)
+        finally:
+            iterator.close()
+
+    return _iterate()
 
 
 def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, str]], bool]:
@@ -1591,7 +1605,7 @@ def _scan_tree(
         )
         return found
     try:
-        entries = sorted(path.iterdir())
+        entries = _scandir_paths(path)
     except FileNotFoundError:
         return found
     except OSError as exc:
@@ -1728,7 +1742,7 @@ def _scan_directory(path: Path, needle: str, *, budget: dict | None = None) -> l
             )
             return found
     try:
-        entries = sorted(path.iterdir())
+        entries = _scandir_paths(path)
     except FileNotFoundError:
         return found
     except OSError as exc:
@@ -2546,7 +2560,7 @@ def _scan_pointer_tree(
         if _excluded(current) or _excluded(resolved_current):
             continue
         try:
-            entries = sorted(current.iterdir())
+            entries = _scandir_paths(current)
         except FileNotFoundError:
             continue
         except OSError as exc:
@@ -3083,6 +3097,9 @@ UNIT_PATH_DIRECTIVES = {
     "ExtensionImages",
     "ExtensionDirectories",
     "LoadCredential",
+    "LoadCredentialEncrypted",
+    "ProtectSystem",
+    "ProtectHome",
     "TemporaryFileSystem",
     # .path units watch a path; .mount/.automount units name the source and mount point.
     "PathExists",
@@ -3180,7 +3197,7 @@ UNIT_BIND_DIRECTIVES = {
 }
 UNIT_TEMPFS_DIRECTIVES = {"TemporaryFileSystem"}
 #: `LoadCredential=` takes `ID[:PATH]`; only the optional PATH part is a filesystem path.
-UNIT_CREDENTIAL_DIRECTIVES = {"LoadCredential"}
+UNIT_CREDENTIAL_DIRECTIVES = {"LoadCredential", "LoadCredentialEncrypted"}
 #: A colon systemd did not escape (`\:` belongs to the path itself).
 UNESCAPED_COLON = re.compile(r"(?<!\\):")
 
@@ -3439,15 +3456,23 @@ def _unit_path_values(line: str) -> list[tuple[str, str]]:
                 # token, so its embedded paths need extracting and inspecting individually.
                 candidates.extend(_shell_embedded_paths(token))
     else:
-        if key in UNIT_STREAM_DIRECTIVES and ":" in value:
-            scheme, _, rest = value.partition(":")
-            if scheme not in UNIT_STREAM_PATH_SCHEMES:
+        if key in UNIT_STREAM_DIRECTIVES:
+            tokens = _systemd_split(value)
+            if not tokens:
                 return []
-            value = rest.strip()
-        if key.startswith(("Condition", "Assert")):
-            # Conditions support both the negation prefix `!` and the trigger prefix `|`.
-            value = value.lstrip("!|")
-        candidates = _systemd_split(value)
+            candidates = []
+            for index, token in enumerate(tokens):
+                if index == 0 and ":" in token:
+                    scheme, _, rest = token.partition(":")
+                    if scheme not in UNIT_STREAM_PATH_SCHEMES:
+                        return []
+                    token = rest.strip()
+                candidates.append(token)
+        else:
+            if key.startswith(("Condition", "Assert")):
+                # Conditions support both the negation prefix `!` and the trigger prefix `|`.
+                value = value.lstrip("!|")
+            candidates = _systemd_split(value)
     paths: list[tuple[str, str]] = []
     for token in candidates:
         while (
@@ -3601,7 +3626,7 @@ def _environment_directory_hits(
             )
             return
         try:
-            entries = sorted(current.iterdir())
+            entries = _scandir_paths(current)
         except OSError as exc:
             found.append(
                 {
@@ -4651,8 +4676,8 @@ def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
             continue
         bases.append(base)
     for base in bases:
-        # The root can be the dependency itself: `--units-dir -> /srv/old/systemd`. iterdir()
-        # follows that link, so the tree's units were listed and read while the link — the one
+        # The root can be the dependency itself: `--units-dir -> /srv/old/systemd`. Directory
+        # listing follows that link, so the tree's units were listed and read while the link — the one
         # external dependency in this scan — was never judged, and the units themselves need not
         # spell the audited path. Inspect it before is_dir(), which also drops a dangling link.
         hits.extend(_link_hits(base, needle))
@@ -4673,7 +4698,7 @@ def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
         if base_info is None or not stat.S_ISDIR(base_info.st_mode):
             continue
         try:
-            entries = sorted(base.iterdir())
+            entries = _scandir_paths(base)
         except OSError as exc:
             hits.append(
                 {
@@ -4730,7 +4755,7 @@ def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
                 try:
                     # Path.glob swallows an unlistable directory, so the except below would never
                     # fire; iterdir propagates the error instead.
-                    raw_children = sorted(entry.iterdir())
+                    raw_children = _scandir_paths(entry)
                 except OSError as exc:
                     dropins = []
                     hits.append(
@@ -5547,7 +5572,7 @@ def _looks_like_systemd_unit(relative: str) -> bool:
     return False
 
 
-def normalize_needle(raw: str) -> str:
+def normalize_needle(raw: str, home_root=None) -> str:
     """The canonical string to search for.
 
     ``--path "/srv/old "`` with a stray space from a copy-paste matched nothing anywhere and let
@@ -5560,7 +5585,23 @@ def normalize_needle(raw: str) -> str:
     cleaned = (raw or "").strip()
     if not cleaned:
         return ""
-    path, expansion_error = _safe_expanduser(cleaned)
+    if cleaned == "~" or cleaned.startswith("~/"):
+        homes = _home_roots(home_root)
+        if home_root:
+            explicit_homes = _home_root_variants("", "", str(home_root))
+            ordered_homes = list(explicit_homes) + [
+                home for home in homes if home not in explicit_homes
+            ]
+            resolved = _resolve_tilde_path(cleaned, tuple(ordered_homes))
+        else:
+            resolved = _resolve_tilde_path(cleaned, homes)
+        if resolved:
+            path = Path(resolved[0])
+            expansion_error = None
+        else:
+            path, expansion_error = _safe_expanduser(cleaned)
+    else:
+        path, expansion_error = _safe_expanduser(cleaned)
     if path is None:
         raise ValueError(
             f"--path could not be expanded ({expansion_error}): {raw!r} names an unknown home "
@@ -5596,8 +5637,8 @@ def _output_safe(value):
 
 
 def collect(args) -> dict:
-    needle = normalize_needle(str(args.path))
     home = args.home if args.home and str(args.home).strip() else None
+    needle = normalize_needle(str(args.path), home_root=home)
     needles = _expand_needle(needle, home_root=home)
     root = Path(needle) if needle else Path("/")
     # A blank root is an unscanned root, never the current directory: `Path("")` is `.`, so an
