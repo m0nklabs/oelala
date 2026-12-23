@@ -145,3 +145,19 @@
   `_scan_repo_pointers()` consume `MAX_POINTER_ENTRIES` for pointer files, symlinks and named
   pointer directories rather than every plain file walked, so ordinary large venv/local trees
   complete clean while a genuine pointer overflow still reports `NOT fully audited`.
+- **Tilde paths resolve against every audited home root.** Cron `~/...`, `.pth`/pointer values,
+  Git `core.hooksPath`/`core.worktree`/`core.excludesFile`, `include.path` and unit `~/...`
+  values expand against each known home root (including explicit `--home`) instead of only the
+  audit process's `$HOME`; bare unit `~`/`~user` stay unaudited while a link reference is still
+  reported when the literal scan finds it.
+- **Symlinked pruned directories are policy, not unscanned.** `scan_tree()` and `find_repos()`
+  no longer count directory symlinks whose names are in `SKIP_DIR_NAMES`/`REPO_SEARCH_SKIP` as
+  unsearched coverage; their link targets are still link-checked, and non-skipped symlinked
+  directories remain reported.
+- **JSON-escaped slash spellings are searched.** Needle expansion derives the `\/`-escaped form
+  of each absolute spelling so JSON/YAML references such as `\/home\/flip\/oelala\/data` match
+  literal scans and `git grep -e`.
+- **Repository pointer scanning uses a bounded Git inventory.** `_scan_repo_pointers()` no
+  longer walks every checkout directory; it consumes a pointer-filtered `git ls-files` listing
+  (pointer filenames, `*.pth`, and pointer directory entries) while preserving pointer budgets,
+  link hits and `NOT audited` statuses for failed or unreadable inventories.

@@ -5989,3 +5989,225 @@ def test_pointer_budget_overflow_still_reports_not_audited(tmp_path, monkeypatch
         hit.get("status") and "pointer entries" in hit.get("text", "")
         for hit in hits
     ), hits
+
+
+def test_tilde_cron_uses_audited_home_when_process_home_is_root(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", "/root")
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    (home / "active").symlink_to(old, target_is_directory=True)
+    cron = tmp_path / "cron"
+    job = _write(cron / "job", "0 4 * * * ~/active/run.sh\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--cron-dir", str(cron),
+        "--units-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(job)
+        for hit in report["cron"]
+    ), report
+
+
+def test_tilde_pointer_uses_audited_home_when_process_home_is_root(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", "/root")
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    (home / "active").symlink_to(old, target_is_directory=True)
+    site = home / "venvs" / "gpu" / "lib" / "python3.14" / "site-packages"
+    pth = _write(site / "oelala.pth", "~/active/src\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--units-dir", str(empty),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(pth)
+        for hit in report["dotfiles"]
+    ), report
+
+
+def test_tilde_git_config_and_include_use_audited_home_when_process_home_is_root(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", "/root")
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    (home / "active").symlink_to(old, target_is_directory=True)
+    extra = _write(old / "extra.cfg", "[core]\n\tquiet = true\n")
+    repo = _repo_with_commit(tmp_path / "survivor")
+    _git(repo, "config", "core.hooksPath", "~/active/hooks")
+    include_repo = _repo_with_commit(tmp_path / "include-survivor")
+    _git(include_repo, "config", "include.path", "~/active/extra.cfg")
+    monkeypatch.setattr(audit, "_AUDITED_HOME", str(home))
+
+    config_hits = audit.scan_git_config(repo, str(old))
+    include_hits = audit.scan_git_config(include_repo, str(old))
+    semantic_hits = audit.scan_git_config_semantics(repo, str(old))
+
+    assert any(
+        not hit.get("status")
+        and "hookspath" in str(hit.get("text", "")).lower()
+        for hit in config_hits
+    ), config_hits
+    assert any(
+        not hit.get("status")
+        and "include" in str(hit.get("text", "")).lower()
+        and str(extra) in str(hit.get("text", ""))
+        for hit in include_hits
+    ), include_hits
+    assert any(
+        not hit.get("status")
+        and "hookspath" in str(hit.get("text", "")).lower()
+        for hit in semantic_hits
+    ), semantic_hits
+
+
+def test_skipped_symlinked_dirs_are_policy_not_unsearched(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    external = tmp_path / "external"
+    external.mkdir()
+    (home / ".venv").symlink_to(external, target_is_directory=True)
+    (home / ".config").mkdir()
+    (home / ".config" / "app").symlink_to(external, target_is_directory=True)
+
+    hits = audit.scan_tree(home, NEEDLE)
+    status = [
+        hit
+        for hit in hits
+        if hit.get("status")
+        and "symlinked directories" in str(hit.get("file", ""))
+    ]
+
+    assert any(
+        hit.get("policy") and "pruned directories" in str(hit.get("file", ""))
+        for hit in hits
+    ), hits
+    assert status, hits
+    assert ".venv" not in str(status[0].get("text", "")), status
+    assert ".config/app" in str(status[0].get("text", "")), status
+
+
+def test_find_repos_skips_symlinked_pruned_dirs_and_reports_others(tmp_path):
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "checkout")
+    external = tmp_path / "external"
+    external.mkdir()
+    (repo / ".venv").symlink_to(external, target_is_directory=True)
+    (repo / "linked").symlink_to(external, target_is_directory=True)
+
+    hits = audit.scan_repos(repos, NEEDLE)
+
+    assert any(
+        hit.get("status")
+        and "symlinked directories not searched" in str(hit.get("text", ""))
+        and "linked" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+    assert not any(
+        hit.get("status") and ".venv" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+    assert any(
+        hit.get("policy") and "pruned directories" in str(hit.get("file", ""))
+        for hit in hits
+    ), hits
+
+
+def test_json_escaped_slashes_are_searched_literally_and_by_git_grep(
+    tmp_path, monkeypatch
+):
+    escaped = NEEDLE.replace("/", "\\/")
+    needles = audit._expand_needle(NEEDLE)
+    assert escaped in needles
+    line = '{"path": "' + escaped + '/data"'
+    assert audit._matches(line, needles)
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "survivor")
+    note = _write(repo / "data.json", line + "}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "data.json"], check=True)
+    literal_hits = audit.scan_file(note, NEEDLE)
+    seen: list[list[str]] = []
+    real_grep = audit._run_git_grep
+
+    def spy(argv, limit, timeout=120.0):
+        if "grep" in argv:
+            seen.append(argv)
+        return real_grep(argv, limit, timeout)
+
+    monkeypatch.setattr(audit, "_run_git_grep", spy)
+    hits = audit.scan_repos(repos, NEEDLE)
+
+    assert any(not hit.get("status") and hit["file"] == str(note) for hit in literal_hits), literal_hits
+    assert any("-e" in command and escaped in command for command in seen), seen
+    assert any(
+        not hit.get("status") and str(hit.get("file", "")).endswith("data.json")
+        for hit in hits
+    ), hits
+
+
+def test_repo_pointer_scan_uses_git_inventory_without_tree_walk(
+    tmp_path, monkeypatch
+):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "consumer")
+    pth = _write(repo / "tools" / "editable.pth", f"{active}/src\n")
+
+    def fail_iterdir(self):
+        raise AssertionError(f"unexpected directory walk: {self}")
+
+    monkeypatch.setattr(Path, "iterdir", fail_iterdir)
+    hits = audit._scan_repo_pointers(repo, str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(pth) for hit in hits
+    ), hits
+
+
+def test_untracked_ignored_repo_pointer_file_is_still_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    media = old / "media"
+    media.mkdir(parents=True)
+    active = tmp_path / "opt" / "active"
+    active.parent.mkdir()
+    active.symlink_to(media, target_is_directory=True)
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "consumer")
+    _write(repo / ".gitignore", ".venv/\n")
+    subprocess.run(["git", "-C", str(repo), "add", ".gitignore"], check=True)
+    pth = _write(
+        repo / ".venv" / "lib" / "site-packages" / "editable.pth",
+        f"{active}/src\n",
+    )
+
+    hits = audit.scan_repos(repos, str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(pth) for hit in hits
+    ), hits

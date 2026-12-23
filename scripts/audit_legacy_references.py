@@ -43,7 +43,7 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.40"
+VERSION = "1.1.41"
 
 #: Home root selected by ``collect()`` for the duration of a CLI audit. It lets explicit
 #: ``--home`` resolve shell ``$HOME`` spellings without changing the public scan signatures.
@@ -446,6 +446,45 @@ def _resolve_home_variable(value: str, homes: tuple[str, ...]) -> list[str]:
     return resolved
 
 
+def _resolve_tilde_path(value: str, homes: tuple[str, ...]) -> list[str]:
+    """Expand a leading ``~`` against every audited home root.
+
+    ``~/rest`` uses each known home root (including the explicit ``--home``); ``~user/rest``
+    additionally keeps the standard ``/home``/``/Users`` layout fallback for users without a
+    known audited root. The process ``$HOME`` is intentionally not the only source: a root audit
+    with ``HOME=/root`` and ``--home /home/flip`` must inspect ``~/active`` against
+    ``/home/flip``.
+    """
+    if not value.startswith("~"):
+        return []
+    if value == "~" or value.startswith("~/"):
+        rest = value[2:] if value.startswith("~/") else ""
+        resolved: list[str] = []
+        for home in homes:
+            candidate = home if not rest else home.rstrip("/") + "/" + rest
+            if candidate not in resolved:
+                resolved.append(candidate)
+        return resolved
+    user_part, separator, rest = value[1:].partition("/")
+    if not user_part or user_part.startswith("."):
+        return []
+    resolved = []
+    for home in homes:
+        if Path(home).name == user_part:
+            candidate = home if not rest else home.rstrip("/") + "/" + rest
+            if candidate not in resolved:
+                resolved.append(candidate)
+    # `~user` expansion also has the standard layout when the user is not one of the known
+    # audited homes; this keeps the previous fallback for tests and unusual passwd setups.
+    for parent in ("/home", "/Users"):
+        fallback = parent + "/" + user_part
+        if separator and rest:
+            fallback = fallback.rstrip("/") + "/" + rest.lstrip("/")
+        if fallback not in resolved:
+            resolved.append(fallback)
+    return resolved
+
+
 @functools.lru_cache(maxsize=512)
 def _expand_single_needle_with_homes(
     needle: str, homes: tuple[str, ...]
@@ -463,6 +502,12 @@ def _expand_single_needle_with_homes(
         if resolved and resolved not in values:
             values.append(resolved)
     _add_tilde_spellings(values, homes)
+    for value in list(values):
+        if not value.startswith("/"):
+            continue
+        escaped = value.replace("/", "\\/")
+        if escaped not in values:
+            values.append(escaped)
     return tuple(values)
 
 
@@ -955,7 +1000,12 @@ def _config_path_candidates(repository: Path, key: str, value: str) -> list[str]
     candidate = value.strip().strip('"')
     if not candidate:
         return []
-    candidate = os.path.expanduser(candidate)
+    if candidate.startswith("~"):
+        expanded_tildes = _resolve_tilde_path(candidate, _home_roots())
+        if expanded_tildes:
+            return expanded_tildes
+        expanded, _error = _safe_expanduser(candidate)
+        candidate = str(expanded) if expanded is not None else candidate
     if os.path.isabs(candidate):
         # Keep `..` components: `alias/../hooks` traverses the symlink `alias` on the kernel before
         # `..` applies; normalising it to `/opt/hooks` first erased that hop.
@@ -997,7 +1047,17 @@ def _resolve_config_path(repository: Path, key: str, value: str) -> str:
         return ""
     # `~/old/hooks` is a spelling of an absolute path, not a path relative to the checkout. Discarding
     # it left the home-directory form completely uninspected.
-    candidate = os.path.expanduser(candidate)
+    if candidate.startswith("~"):
+        expanded_tildes = _resolve_tilde_path(candidate, _home_roots())
+        if expanded_tildes:
+            candidate = next(
+                (item for item in expanded_tildes if os.path.exists(item)),
+                expanded_tildes[0],
+            )
+        else:
+            expanded, _error = _safe_expanduser(candidate)
+            if expanded is not None:
+                candidate = str(expanded)
     if os.path.isabs(candidate):
         return os.path.abspath(os.path.normpath(candidate))
     gitdir = _git_dir(repository)
@@ -1140,7 +1200,12 @@ def scan_git_config_semantics(
             # lexical comparison cannot see: `hooks -> /opt/alias/hooks`, `/opt/alias -> /srv/old`.
             linked = _link_hits(Path(resolved), needle)
             if linked:
-                found.extend(linked)
+                for linked_hit in linked:
+                    hit = dict(linked_hit)
+                    hit["text"] = (
+                        f"{key} = {value} — {linked_hit.get('text', '')}"
+                    )
+                    found.append(hit)
                 continue
             # A configured hooks directory outside the roots is still a dependency: a hook in it can
             # invoke a script inside the tree, and only its path was ever judged.
@@ -1202,6 +1267,7 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
     elif worktree_info is not None:
         pending.append(worktree_config)
     visited: set[str] = set()
+    section = ""
     while pending and len(visited) < MAX_ALTERNATE_CHAIN:
         config = pending.pop()
         key = str(config)
@@ -1253,45 +1319,131 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
             if _matches(text, needle):
                 found.append({"file": str(config), "line": number, "text": text})
                 continue
+            if text.startswith("[") and text.endswith("]"):
+                bracket = text[1:-1].strip()
+                section = bracket.split(None, 1)[0].lower() if bracket else ""
+                continue
             name, _, value = text.partition("=")
-            if name.strip().lower() not in ("path",) or not value.strip():
+            key_l = name.strip().lower()
+            full_key = (
+                key_l
+                if "." in key_l or not section
+                else f"{section}.{key_l}"
+            )
+            raw_value = _strip_config_comment(value.strip()).strip('"')
+            if (
+                full_key
+                in {"core.hookspath", "core.worktree", "core.excludesfile"}
+                and raw_value
+            ):
+                path_hits: list[dict] = []
+                for candidate in _config_path_candidates(
+                    repository, full_key, raw_value
+                ):
+                    if _matches(candidate, needle) or _matches(
+                        os.path.abspath(candidate), needle
+                    ):
+                        path_hits.append(
+                            {"text": f"resolves to {candidate}"}
+                        )
+                        break
+                    linked = _link_hits(Path(candidate), needle)
+                    if linked:
+                        path_hits.extend(linked)
+                        if any(not item.get("status") for item in linked):
+                            break
+                for path_hit in path_hits:
+                    hit = {
+                        "file": str(config),
+                        "line": number,
+                        "text": (
+                            f"{name.strip()} = {raw_value} — "
+                            f"{path_hit.get('text', '')}"
+                        ),
+                    }
+                    if path_hit.get("status"):
+                        hit["status"] = True
+                    found.append(hit)
+                continue
+            if key_l not in ("path",) or not value.strip():
                 continue
             included = _strip_config_comment(value.strip()).strip('"')
             if not included:
                 continue
-            expanded = os.path.expanduser(included)
-            lexical = os.path.abspath(
-                os.path.normpath(
-                    expanded if Path(expanded).is_absolute() else str(config.parent / expanded)
+            if included.startswith("~"):
+                included_candidates = _resolve_tilde_path(
+                    included, _home_roots()
                 )
-            )
-            if _matches(lexical, needle) or _matches(included, needle):
-                found.append(
-                    {"file": str(config), "line": number, "text": f"include -> {included}"}
+                if not included_candidates:
+                    expanded, _error = _safe_expanduser(included)
+                    included_candidates = (
+                        [str(expanded)] if expanded is not None else [included]
+                    )
+            else:
+                included_candidates = [included]
+            matched_include = False
+            discovered_includes: list[Path] = []
+            include_statuses: list[dict] = []
+            for expanded in included_candidates:
+                lexical = os.path.abspath(
+                    os.path.normpath(
+                        expanded
+                        if Path(expanded).is_absolute()
+                        else str(config.parent / expanded)
+                    )
                 )
+                if _matches(lexical, needle) or _matches(included, needle):
+                    found.append(
+                        {
+                            "file": str(config),
+                            "line": number,
+                            "text": f"include -> {included}",
+                        }
+                    )
+                    matched_include = True
+                    break
+                try:
+                    real = str(Path(lexical).resolve())
+                except (OSError, RuntimeError):
+                    include_statuses.append(
+                        {
+                            "file": str(config),
+                            "line": number,
+                            "status": True,
+                            "text": "an included configuration could not be resolved; NOT audited",
+                        }
+                    )
+                    continue
+                if real != lexical and _matches(real, needle):
+                    found.append(
+                        {
+                            "file": str(config),
+                            "line": number,
+                            "text": f"include -> {included} (resolves to {real})",
+                        }
+                    )
+                    matched_include = True
+                    break
+                info, error = _stat_or_none(Path(lexical))
+                if error is not None:
+                    include_statuses.append(
+                        {
+                            "file": str(config),
+                            "line": number,
+                            "status": True,
+                            "text": (
+                                "an included configuration could not be examined "
+                                f"({error.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+                    continue
+                if info is not None:
+                    discovered_includes.append(Path(lexical))
+            found.extend(include_statuses)
+            if matched_include:
                 continue
-            try:
-                real = str(Path(lexical).resolve())
-            except (OSError, RuntimeError):
-                found.append(
-                    {
-                        "file": str(config),
-                        "line": number,
-                        "status": True,
-                        "text": "an included configuration could not be resolved; NOT audited",
-                    }
-                )
-                continue
-            if real != lexical and _matches(real, needle):
-                found.append(
-                    {
-                        "file": str(config),
-                        "line": number,
-                        "text": f"include -> {included} (resolves to {real})",
-                    }
-                )
-                continue
-            pending.append(Path(lexical))
+            pending.extend(discovered_includes)
     if pending:
         found.append(
             {
@@ -1953,6 +2105,7 @@ def _pointer_value_hits(
     needle: str,
     *,
     base: Path | None = None,
+    home_root=None,
 ) -> list[dict]:
     """Hits for one path value extracted from a pointer file."""
     hits: list[dict] = []
@@ -1971,7 +2124,9 @@ def _pointer_value_hits(
         )
         return hits
     if _is_home_variable_path(value):
-        resolved_homes = _resolve_home_variable(value, _home_roots())
+        resolved_homes = _resolve_home_variable(
+            value, _home_roots(home_root)
+        )
         if not resolved_homes:
             hits.append(
                 {
@@ -1986,25 +2141,48 @@ def _pointer_value_hits(
             return hits
         for resolved in resolved_homes:
             hits.extend(
-                _pointer_value_hits(pointer, number, line, resolved, needle)
+                _pointer_value_hits(
+                    pointer,
+                    number,
+                    line,
+                    resolved,
+                    needle,
+                    home_root=home_root,
+                )
             )
         return hits
     if value.startswith("~"):
-        expanded, error = _safe_expanduser(value)
-        if expanded is None:
-            hits.append(
-                {
-                    "file": str(pointer),
-                    "line": number,
-                    "status": True,
-                    "text": (
-                        f"{line[:120]} — uses a home-directory shorthand "
-                        f"({error}); NOT audited"
-                    ),
-                }
+        resolved_tildes = _resolve_tilde_path(
+            value, _home_roots(home_root)
+        )
+        if not resolved_tildes:
+            expanded, error = _safe_expanduser(value)
+            if expanded is None:
+                hits.append(
+                    {
+                        "file": str(pointer),
+                        "line": number,
+                        "status": True,
+                        "text": (
+                            f"{line[:120]} — uses a home-directory shorthand "
+                            f"({error}); NOT audited"
+                        ),
+                    }
+                )
+                return hits
+            resolved_tildes = [str(expanded)]
+        for resolved in resolved_tildes:
+            hits.extend(
+                _pointer_value_hits(
+                    pointer,
+                    number,
+                    line,
+                    resolved,
+                    needle,
+                    home_root=home_root,
+                )
             )
-            return hits
-        value = str(expanded)
+        return hits
     if not value.startswith("/"):
         if base is None:
             return hits
@@ -2046,6 +2224,7 @@ def _scan_pointer_file(
     *,
     check_links: bool = True,
     include_literal: bool = True,
+    home_root=None,
 ) -> list[dict]:
     """Read one .pth/direct_url.json/pyvenv.cfg file and inspect its path values."""
     hits: list[dict] = []
@@ -2122,6 +2301,7 @@ def _scan_pointer_file(
                     value,
                     needle,
                     base=path.parent if path.name.endswith(".pth") else None,
+                    home_root=home_root,
                 )
             )
     if path.name == "direct_url.json":
@@ -2129,13 +2309,24 @@ def _scan_pointer_file(
             line_number = _line_containing(lines, value)
             line_text = lines[line_number - 1].strip() if line_number else text[:120]
             hits.extend(
-                _pointer_value_hits(path, line_number, line_text, value, needle)
+                _pointer_value_hits(
+                    path,
+                    line_number,
+                    line_text,
+                    value,
+                    needle,
+                    home_root=home_root,
+                )
             )
     return hits
 
 
 def _scan_pointer_tree(
-    root: Path, needle: str, exclude_paths: list[Path] | None = None
+    root: Path,
+    needle: str,
+    exclude_paths: list[Path] | None = None,
+    *,
+    home_root=None,
 ) -> list[dict]:
     """Inspect pointer files and links inside a pruned venv/local directory tree."""
     hits: list[dict] = []
@@ -2247,119 +2438,236 @@ def _scan_pointer_tree(
                         continue
                     if target_info is not None and stat.S_ISREG(target_info.st_mode):
                         hits.extend(
-                            _scan_pointer_file(entry, needle, check_links=False)
+                            _scan_pointer_file(
+                                entry,
+                                needle,
+                                check_links=False,
+                                home_root=home_root,
+                            )
                         )
                 continue
             if stat.S_ISDIR(info.st_mode):
                 pending.append(entry)
             elif _is_pointer_filename(entry.name):
-                hits.extend(_scan_pointer_file(entry, needle))
+                hits.extend(
+                    _scan_pointer_file(
+                        entry, needle, home_root=home_root
+                    )
+                )
     return hits
 
 
+def _repo_pointer_paths(repo: Path) -> tuple[list[str] | None, list[dict]]:
+    """Bounded pointer-only inventory from git, instead of walking every checkout directory."""
+    patterns = [
+        ":(glob)**/*.pth",
+        ":(glob)**/pyvenv.cfg",
+        ":(glob)**/direct_url.json",
+        *(
+            pattern
+            for name in sorted(POINTER_DIR_NAMES)
+            for pattern in (
+                f":(glob)**/{name}",
+                f":(glob)**/{name}/*",
+                f":(glob)**/{name}/*/*",
+            )
+        ),
+    ]
+    excluded_vendor = [
+        f":(exclude,glob)**/{name}/**"
+        for name in sorted(REPO_VENDOR_DIR_NAMES - POINTER_DIR_NAMES)
+    ]
+    try:
+        code, text, error, truncated = _run_capture_bounded(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--",
+                *patterns,
+                *excluded_vendor,
+            ],
+            limit=MAX_INVENTORY_OUTPUT,
+            errors="surrogateescape",
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, [
+            {
+                "file": f"{repo}/<unaudited pointers>",
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"git ls-files failed ({exc.__class__.__name__}); "
+                    "pointer entries NOT audited"
+                ),
+            }
+        ]
+    hits: list[dict] = []
+    if truncated:
+        hits.append(
+            {
+                "file": f"{repo}/<unaudited pointers>",
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"git ls-files pointer inventory exceeded "
+                    f"{MAX_INVENTORY_OUTPUT} bytes; pointer entries NOT fully audited"
+                ),
+            }
+        )
+    elif code != 0:
+        return None, [
+            {
+                "file": f"{repo}/<unaudited pointers>",
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"git ls-files failed (exit {code}); pointer entries NOT audited"
+                ),
+            }
+        ]
+    if error.strip():
+        hits.append(
+            {
+                "file": f"{repo}/<unaudited pointers>",
+                "line": 0,
+                "status": True,
+                "text": (
+                    "git ls-files reported diagnostics; pointer entries NOT fully audited"
+                ),
+            }
+        )
+    listed = text.split("\0")
+    if listed and listed[-1] == "":
+        listed.pop()
+    return listed, hits
+
+
 def _scan_repo_pointers(
-    repo: Path, needle: str, exclude_paths: list[Path] | None = None
+    repo: Path,
+    needle: str,
+    exclude_paths: list[Path] | None = None,
+    pointer_paths: list[str] | None = None,
+    home_root=None,
 ) -> list[dict]:
-    """Inspect pointer files inside a checkout's pruned venv/local directories."""
+    """Inspect pointer entries inside a checkout without walking every directory."""
     hits: list[dict] = []
     excluded = exclude_paths or []
 
     def _excluded(path: Path) -> bool:
         return any(path == item or item in path.parents for item in excluded)
 
-    pending = [repo]
+    if pointer_paths is None:
+        listed, listing_hits = _repo_pointer_paths(repo)
+        hits.extend(listing_hits)
+        if listed is None:
+            return hits
+        pointer_paths = listed
+    candidates: list[tuple[Path, bool, bool, bool]] = []
+    seen: set[str] = set()
     budget = [MAX_POINTER_ENTRIES]
-    while pending:
-        current = pending.pop()
-        if _excluded(current):
-            continue
-        try:
-            entries = sorted(current.iterdir())
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
+
+    def _take_budget() -> bool:
+        if budget[0] <= 0:
             hits.append(
                 {
-                    "file": str(current),
+                    "file": str(repo),
                     "line": 0,
                     "status": True,
                     "text": (
-                        f"pointer directory could not be listed "
-                        f"({exc.__class__.__name__}); NOT audited"
+                        f"more than {MAX_POINTER_ENTRIES} pointer entries; "
+                        "NOT fully audited"
+                    ),
+                }
+            )
+            return False
+        budget[0] -= 1
+        return True
+
+    for relative in pointer_paths:
+        if not relative:
+            continue
+        clean = relative.rstrip("/")
+        if not clean:
+            continue
+        parts = Path(clean).parts
+        if not parts:
+            continue
+        entry = repo.joinpath(*parts)
+        if _excluded(entry):
+            continue
+        pointer_index = next(
+            (index for index, part in enumerate(parts) if part in POINTER_DIR_NAMES),
+            None,
+        )
+        if pointer_index is not None:
+            if any(
+                part in REPO_SEARCH_SKIP for part in parts[:pointer_index]
+            ):
+                continue
+            under_pointer_dir = True
+        elif any(part in REPO_SEARCH_SKIP for part in parts[:-1]):
+            continue
+        else:
+            under_pointer_dir = False
+        is_pointer_name = _is_pointer_filename(parts[-1])
+        is_pointer_dir_name = parts[-1] in POINTER_DIR_NAMES
+        if not (under_pointer_dir or is_pointer_name or is_pointer_dir_name):
+            continue
+        if relative.endswith("/"):
+            continue
+        key = str(entry)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(
+                (
+                    entry,
+                    is_pointer_name,
+                    is_pointer_dir_name,
+                    under_pointer_dir,
+                )
+            )
+    for entry, is_pointer_name, is_pointer_dir_name, under_pointer_dir in candidates:
+        info, error = _lstat_or_none(entry)
+        if error is not None:
+            hits.append(
+                {
+                    "file": str(entry),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"pointer entry could not be examined "
+                        f"({error.__class__.__name__}); NOT audited"
                     ),
                 }
             )
             continue
-        for entry in entries:
-            if _excluded(entry):
-                continue
-            info, error = _lstat_or_none(entry)
-            if error is not None:
-                hits.append(
-                    {
-                        "file": str(entry),
-                        "line": 0,
-                        "status": True,
-                        "text": (
-                            f"pointer entry could not be examined "
-                            f"({error.__class__.__name__}); NOT audited"
-                        ),
-                    }
+        if info is None:
+            continue
+        if not (
+            is_pointer_name
+            or is_pointer_dir_name
+            or stat.S_ISLNK(info.st_mode)
+        ):
+            continue
+        if not _take_budget():
+            return hits
+        if is_pointer_name:
+            hits.extend(
+                _scan_pointer_file(
+                    entry,
+                    needle,
+                    check_links=True,
+                    include_literal=under_pointer_dir,
+                    home_root=home_root,
                 )
-                continue
-            if info is None:
-                continue
-            if (
-                _is_pointer_filename(entry.name)
-                or (
-                    stat.S_ISLNK(info.st_mode)
-                    and entry.name in POINTER_DIR_NAMES
-                )
-                or (
-                    stat.S_ISDIR(info.st_mode)
-                    and entry.name in POINTER_DIR_NAMES
-                )
-            ):
-                if budget[0] <= 0:
-                    hits.append(
-                        {
-                            "file": str(repo),
-                            "line": 0,
-                            "status": True,
-                            "text": (
-                                f"more than {MAX_POINTER_ENTRIES} pointer entries; "
-                                "NOT fully audited"
-                            ),
-                        }
-                    )
-                    return hits
-                budget[0] -= 1
-            if stat.S_ISLNK(info.st_mode):
-                if entry.name in POINTER_DIR_NAMES:
-                    hits.extend(_link_hits(entry, needle))
-                elif _is_pointer_filename(entry.name):
-                    hits.extend(
-                        _scan_pointer_file(
-                            entry, needle, check_links=True, include_literal=False
-                        )
-                    )
-                continue
-            if stat.S_ISDIR(info.st_mode):
-                if entry.name in POINTER_DIR_NAMES:
-                    hits.extend(_scan_pointer_tree(entry, needle))
-                elif (
-                    entry.name in SKIP_DIR_NAMES
-                    or entry.name in REPO_SEARCH_SKIP
-                ):
-                    continue
-                else:
-                    pending.append(entry)
-            elif _is_pointer_filename(entry.name):
-                hits.extend(
-                    _scan_pointer_file(
-                        entry, needle, check_links=True, include_literal=False
-                    )
-                )
+            )
+        elif stat.S_ISLNK(info.st_mode):
+            hits.extend(_link_hits(entry, needle))
     return hits
 
 
@@ -3342,17 +3650,78 @@ def _unit_path_hits(
                             found.append(directive_hit)
             continue
         if value.startswith("~"):
-            # `WorkingDirectory=~` resolves to the User='s home directory, which this audit does
-            # not resolve; dropping the shorthand silently would call the unit clean.
-            if not _matches(line, needle):
-                found.append(
-                    {
-                        "file": str(unit),
-                        "line": number,
-                        "status": True,
-                        "text": f"{shown_line.strip()[:120]} — uses a home-directory shorthand; NOT audited",
-                    }
-                )
+            if not value.startswith("~/"):
+                # Bare `~` and `~user` resolve through the unit's User= at runtime; the
+                # audited home is not necessarily that user's home, so keep the explicit
+                # unaudited note unless the literal scan already reported the line.
+                if not _matches(line, needle):
+                    found.append(
+                        {
+                            "file": str(unit),
+                            "line": number,
+                            "status": True,
+                            "text": (
+                                f"{shown_line.strip()[:120]} — uses a "
+                                "home-directory shorthand; NOT audited"
+                            ),
+                        }
+                    )
+                continue
+            resolved_homes = _resolve_tilde_path(value, _home_roots(home_root))
+            if not resolved_homes:
+                if not _matches(line, needle):
+                    found.append(
+                        {
+                            "file": str(unit),
+                            "line": number,
+                            "status": True,
+                            "text": (
+                                f"{shown_line.strip()[:120]} — uses a "
+                                "home-directory shorthand; NOT audited"
+                            ),
+                        }
+                    )
+                continue
+            line_literal = _matches(line, needle)
+            matched_resolved = False
+            for resolved in resolved_homes:
+                if _matches(resolved, needle):
+                    if not line_literal:
+                        found.append(
+                            {
+                                "file": str(unit),
+                                "line": number,
+                                "text": (
+                                    f"{shown_line.strip()[:120]} — resolves to "
+                                    f"{resolved}"
+                                ),
+                            }
+                        )
+                    matched_resolved = True
+                    break
+                normalized = os.path.abspath(resolved)
+                if normalized != resolved and _matches(normalized, needle):
+                    if not line_literal:
+                        found.append(
+                            {
+                                "file": str(unit),
+                                "line": number,
+                                "text": (
+                                    f"{shown_line.strip()[:120]} — normalizes to "
+                                    f"{normalized}"
+                                ),
+                            }
+                        )
+                    matched_resolved = True
+                    break
+            if not matched_resolved:
+                for resolved in resolved_homes:
+                    for hit in _link_hits(Path(resolved), needle):
+                        directive_hit = _directive_hit(
+                            unit, number, shown_line, hit
+                        )
+                        if directive_hit not in found:
+                            found.append(directive_hit)
             continue
         value = value.replace("%%", "%")
         if not value.startswith("/"):
@@ -3541,23 +3910,30 @@ def _cron_line_hits(
             inspection_paths = [Path(item) for item in resolved_homes]
             expanded_paths = list(resolved_homes)
         else:
-            try:
-                path = Path(value).expanduser()
-            except (OSError, RuntimeError):
+            if value.startswith("~"):
+                resolved_tilde = _resolve_tilde_path(
+                    value, _home_roots(home_root)
+                )
+                if not resolved_tilde:
+                    if not line_matched_literally:
+                        hits.append(
+                            {
+                                "file": source,
+                                "line": number,
+                                "status": True,
+                                "text": (
+                                    f"{line.strip()[:120]} — uses a "
+                                    "home-directory shorthand; NOT audited"
+                                ),
+                            }
+                        )
+                    continue
+                inspection_paths = [Path(item) for item in resolved_tilde]
+                expanded_paths = list(resolved_tilde)
+            else:
                 path = Path(value)
-            inspection_paths = [path]
-            expanded_paths = [str(path)]
-            if value.startswith("~") and not value.startswith(("~/", "~.")):
-                # `~user` expansion needs a passwd entry or a network resolver; when it cannot be
-                # resolved here, the standard home layout still names a concrete path to compare.
-                user_part, separator, rest = value[1:].partition("/")
-                if user_part:
-                    for parent in ("/home", "/Users"):
-                        fallback = Path(parent) / user_part
-                        if separator and rest:
-                            fallback = fallback / rest.lstrip("/")
-                        if str(fallback) not in expanded_paths:
-                            expanded_paths.append(str(fallback))
+                inspection_paths = [path]
+                expanded_paths = [str(path)]
         matched_expansion = False
         if not line_matched_literally:
             for expanded in expanded_paths:
@@ -3873,7 +4249,8 @@ def scan_tree(
                 unreadable_dirs.append(str(candidate))
                 continue
             if candidate_info is not None and stat.S_ISLNK(candidate_info.st_mode):
-                linked_dirs.append(str(candidate))
+                if name not in SKIP_DIR_NAMES:
+                    linked_dirs.append(str(candidate))
                 hits.extend(_link_hits(candidate, needle))
             elif (
                 candidate_info is not None
@@ -3882,7 +4259,14 @@ def scan_tree(
             ):
                 # Editable-install pointers inside a skipped venv/local tree still name live
                 # dependencies; inspect those before pruning the directory itself.
-                hits.extend(_scan_pointer_tree(candidate, needle, exclude_paths))
+                hits.extend(
+                    _scan_pointer_tree(
+                        candidate,
+                        needle,
+                        exclude_paths,
+                        home_root=home_root,
+                    )
+                )
         skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
         current = Path(dirpath)
@@ -3892,7 +4276,11 @@ def scan_tree(
         for name in filenames:
             file_path = current / name
             if not cron_semantics and _is_pointer_filename(name):
-                hits.extend(_scan_pointer_file(file_path, needle))
+                hits.extend(
+                    _scan_pointer_file(
+                        file_path, needle, home_root=home_root
+                    )
+                )
             else:
                 hits.extend(
                     scan_file(
@@ -4372,7 +4760,8 @@ def find_repos(
                     )
                 continue
             if candidate_info is not None and stat.S_ISLNK(candidate_info.st_mode):
-                linked.append(str(candidate))
+                if name not in REPO_SEARCH_SKIP:
+                    linked.append(str(candidate))
         # .git is repository metadata, not another checkout. Other pruned names are policy pruning:
         # retain the performance bound, and report the omission separately from a scan gap.
         pruned_dirs.extend(
@@ -4556,9 +4945,17 @@ def scan_repos(
         # its config, hooks, refs and object store were just inspected above.
         if _is_bare_repository(candidate):
             continue
-        hits.extend(
-            _scan_repo_pointers(candidate, needle, pointer_excludes)
-        )
+        pointer_paths, pointer_listing_hits = _repo_pointer_paths(candidate)
+        hits.extend(pointer_listing_hits)
+        if pointer_paths is not None:
+            hits.extend(
+                _scan_repo_pointers(
+                    candidate,
+                    needle,
+                    pointer_excludes,
+                    pointer_paths=pointer_paths,
+                )
+            )
         # When the audited tree sits inside this checkout, `git grep` would walk into it and report
         # the tree's own files as external dependencies — defeating the self-exclusion and scanning
         # its large runtime assets. Exclude that subtree as a pathspec.
