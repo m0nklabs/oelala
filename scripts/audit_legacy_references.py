@@ -43,7 +43,7 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.41"
+VERSION = "1.1.42"
 
 #: Home root selected by ``collect()`` for the duration of a CLI audit. It lets explicit
 #: ``--home`` resolve shell ``$HOME`` spellings without changing the public scan signatures.
@@ -106,13 +106,26 @@ DEFAULT_UNIT_DIRS = (
 )
 
 
-def default_unit_dirs() -> list[str]:
+def _expand_audited_root(root: str, home_root=None) -> list[str]:
+    """Expand a ``~/`` root against every audited home, not only process HOME."""
+    text = str(root)
+    if text == "~" or text.startswith("~/"):
+        resolved = _resolve_tilde_path(text, _home_roots(home_root))
+        if resolved:
+            return resolved
+    expanded, _error = _safe_expanduser(text)
+    return [str(expanded)] if expanded is not None else []
+
+
+def default_unit_dirs(home_root=None) -> list[str]:
     """Standard paths plus environment-selected systemd/XDG locations, evaluated per run.
 
     This is a conservative union: an audit must not miss inactive units simply because another
     manager uses the standard path while this shell overrides it. --units-dir still replaces all.
     """
-    directories = list(DEFAULT_UNIT_DIRS)
+    directories: list[str] = []
+    for root in DEFAULT_UNIT_DIRS:
+        directories.extend(_expand_audited_root(root, home_root))
     for variable, fallback, suffixes in (
         ("XDG_CONFIG_HOME", "~/.config", ("systemd/user", "systemd/user.control")),
         ("XDG_CONFIG_DIRS", "/etc/xdg", ("systemd/user",)),
@@ -124,10 +137,9 @@ def default_unit_dirs() -> list[str]:
     ):
         for root in (os.environ.get(variable) or fallback).split(os.pathsep):
             if root:
-                expanded, _error = _safe_expanduser(root)
-                if expanded is not None:
+                for expanded in _expand_audited_root(root, home_root):
                     directories.extend(
-                        str(expanded / suffix) for suffix in suffixes
+                        str(Path(expanded) / suffix) for suffix in suffixes
                     )
     return list(dict.fromkeys(directories))
 
@@ -330,6 +342,9 @@ MAX_OVERSIZED_PATHSPEC = 200
 
 #: Bound on the link-only inventory of an object store (loose-object directories, pack files).
 MAX_OBJECT_ENTRIES = 20000
+
+#: Bound on entries/files visited by the hook and refs tree walk.
+MAX_TREE_ENTRIES = 20000
 
 #: How deep the object-store inventory descends: loose objects one level below the store root, pack
 #: files two. Anything deeper is reported as untraversed rather than skipped silently.
@@ -1459,12 +1474,66 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
     return found
 
 
-def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
+def _tree_budget_start(path: Path) -> dict:
+    return {
+        "remaining": MAX_TREE_ENTRIES,
+        "reported": False,
+        "pruned": 0,
+        "root": str(path),
+    }
+
+
+def _tree_entry_available(budget: dict, found: list[dict], path: Path) -> bool:
+    if budget["remaining"] > 0:
+        budget["remaining"] -= 1
+        return True
+    if not budget["reported"]:
+        budget["reported"] = True
+        found.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": (
+                    f"more than {MAX_TREE_ENTRIES} directory entries; "
+                    "NOT fully audited"
+                ),
+            }
+        )
+    return False
+
+
+def _tree_policy_summary(budget: dict) -> list[dict]:
+    if not budget["pruned"]:
+        return []
+    return [
+        {
+            "file": f"{budget['root']}/<{budget['pruned']} pruned directories>",
+            "line": 0,
+            "policy": True,
+            "text": (
+                "vendor/cache directories were pruned by name (SKIP_DIR_NAMES) as "
+                "policy, not an unscanned root; pass an explicit root if one of them matters"
+            ),
+        }
+    ]
+
+
+def _scan_tree(
+    path: Path,
+    needle: str,
+    depth: int = 0,
+    *,
+    budget: dict | None = None,
+    _top: bool = True,
+) -> list[dict]:
     """Judge a directory hierarchy, following links at every level but never descending one.
 
     ``_scan_directory`` calls ``scan_file`` on each entry, and that returns for a directory without
     looking inside — so a link one level down (``.git/refs/heads/main``) was never reached.
     """
+    if budget is None:
+        budget = _tree_budget_start(path)
     found = _link_hits(path, needle)
     path_info, path_error = _lstat_or_none(path)
     if path_error is not None:
@@ -1536,6 +1605,8 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
         )
         return found
     for entry in entries:
+        if not _tree_entry_available(budget, found, path):
+            return found
         entry_info, entry_error = _lstat_or_none(entry)
         if entry_error is not None:
             found.append(
@@ -1571,32 +1642,50 @@ def _scan_tree(path: Path, needle: str, depth: int = 0) -> list[dict]:
             if target_info is not None and stat.S_ISDIR(target_info.st_mode):
                 # A linked directory is not descended (loops), so its contents are uninspected. Saying
                 # so keeps an unopened subtree from reading as a clean one.
-                found.append(
-                    {
-                        "file": str(entry),
-                        "line": 0,
-                        "status": True,
-                        "text": "linked directory not traversed; NOT audited",
-                    }
-                )
+                if entry.name in SKIP_DIR_NAMES:
+                    budget["pruned"] += 1
+                else:
+                    found.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": "linked directory not traversed; NOT audited",
+                        }
+                    )
             else:
                 # The link itself was judged above; asking scan_file to check it again reported a
                 # symlinked file under `.git/refs` or hooks twice.
                 found.extend(scan_file(entry, needle, check_links=False))
             continue
         if stat.S_ISDIR(entry_info.st_mode):
-            found.extend(_scan_tree(entry, needle, depth + 1))
+            if entry.name in SKIP_DIR_NAMES:
+                budget["pruned"] += 1
+                continue
+            found.extend(
+                _scan_tree(
+                    entry,
+                    needle,
+                    depth + 1,
+                    budget=budget,
+                    _top=False,
+                )
+            )
             continue
         found.extend(scan_file(entry, needle))
+    if _top:
+        found.extend(_tree_policy_summary(budget))
     return found
 
 
-def _scan_directory(path: Path, needle: str) -> list[dict]:
+def _scan_directory(path: Path, needle: str, *, budget: dict | None = None) -> list[dict]:
     """Judge a directory and every entry in it, fail-closed.
 
     A hook directory is a dependency through its own links *and* through what its hook scripts do:
     a configured hook outside the roots that calls a script inside them breaks when the tree goes.
     """
+    if budget is None:
+        budget = _tree_budget_start(path)
     found = _link_hits(path, needle)
     path_info, path_error = _lstat_or_none(path)
     if path_error is not None:
@@ -1653,6 +1742,8 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
         )
         return found
     for entry in entries:
+        if not _tree_entry_available(budget, found, path):
+            break
         entry_info, entry_error = _lstat_or_none(entry)
         if entry_error is not None:
             found.append(
@@ -1686,25 +1777,34 @@ def _scan_directory(path: Path, needle: str) -> list[dict]:
                 )
                 continue
             if target_info is not None and stat.S_ISDIR(target_info.st_mode):
-                found.append(
-                    {
-                        "file": str(entry),
-                        "line": 0,
-                        "status": True,
-                        "text": "linked directory not traversed; NOT audited",
-                    }
-                )
+                if entry.name in SKIP_DIR_NAMES:
+                    budget["pruned"] += 1
+                else:
+                    found.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": "linked directory not traversed; NOT audited",
+                        }
+                    )
             else:
                 found.extend(scan_file(entry, needle, check_links=False))
             continue
         if stat.S_ISDIR(entry_info.st_mode):
+            if entry.name in SKIP_DIR_NAMES:
+                budget["pruned"] += 1
+                continue
             # A hook can invoke a relative helper in a subdirectory; `scan_file` returns without
             # looking inside a directory, so that subtree was never inspected and read as clean.
             # `_scan_tree` recurses, reports links at every level and notes linked directories it
             # cannot descend.
-            found.extend(_scan_tree(entry, needle))
+            found.extend(
+                _scan_tree(entry, needle, budget=budget, _top=False)
+            )
         else:
             found.extend(scan_file(entry, needle))
+    found.extend(_tree_policy_summary(budget))
     return found
 
 
@@ -3862,12 +3962,24 @@ def _cron_command_paths(line: str) -> list[str]:
     except ValueError:
         tokens = command.split()
     paths: list[str] = []
-    for token in tokens:
+    for index, token in enumerate(tokens):
+        previous = tokens[index - 1] if index else ""
+        shell_command = (
+            previous == "-c"
+            or (
+                previous.startswith("-")
+                and not previous.startswith("--")
+                and "c" in previous[1:]
+            )
+        )
         candidates: list[str] = []
-        if "=" in token:
-            candidates.append(token.split("=", 1)[1])
-        if "=" not in token or token.startswith(("/", "~")):
-            candidates.append(token)
+        if shell_command:
+            candidates.extend(_shell_embedded_paths(token))
+        else:
+            if "=" in token:
+                candidates.append(token.split("=", 1)[1])
+            if "=" not in token or token.startswith(("/", "~")):
+                candidates.append(token)
         for candidate in candidates:
             value = candidate.strip("'\"()<>;&|")
             for component in _split_environment_paths(value):
@@ -4338,7 +4450,16 @@ def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
     would report a unit clean while it still starts from the deleted path.
     """
     hits: list[dict] = []
+    bases: list[Path] = []
     for directory in dirs:
+        raw = str(directory)
+        if raw == "~" or raw.startswith("~/"):
+            expanded_roots = _resolve_tilde_path(raw, _home_roots(home_root))
+        else:
+            expanded_roots = []
+        if expanded_roots:
+            bases.extend(Path(item) for item in expanded_roots)
+            continue
         base, expansion_error = _safe_expanduser(directory)
         if base is None:
             hits.append(
@@ -4353,6 +4474,8 @@ def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
                 }
             )
             continue
+        bases.append(base)
+    for base in bases:
         # The root can be the dependency itself: `--units-dir -> /srv/old/systemd`. iterdir()
         # follows that link, so the tree's units were listed and read while the link — the one
         # external dependency in this scan — was never judged, and the units themselves need not
@@ -5375,6 +5498,7 @@ def collect(args) -> dict:
 
 
 def main(argv=None) -> int:
+    global _AUDITED_HOME
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -5435,7 +5559,12 @@ def main(argv=None) -> int:
     args.home_explicit = args.home is not None
     args.repos_explicit = args.repos_root is not None
     if args.units_dir is None:
-        args.units_dir = default_unit_dirs()
+        previous_audited_home = _AUDITED_HOME
+        _AUDITED_HOME = str(args.home) if args.home and str(args.home).strip() else None
+        try:
+            args.units_dir = default_unit_dirs()
+        finally:
+            _AUDITED_HOME = previous_audited_home
     if args.cron_dir is None:
         # /etc/crontab is the *system* crontab file, not a directory, and it is where
         # distro- and admin-level jobs usually live.

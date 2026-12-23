@@ -6211,3 +6211,144 @@ def test_untracked_ignored_repo_pointer_file_is_still_inspected(tmp_path):
     assert any(
         not hit.get("status") and hit["file"] == str(pth) for hit in hits
     ), hits
+
+
+def test_default_unit_dirs_expand_audited_home_under_process_root(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", "/root")
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    active = home / "active"
+    active.symlink_to(old, target_is_directory=True)
+    units_dir = home / ".local" / "share" / "systemd" / "user"
+    literal = _write(units_dir / "literal.service", f"[Service]\nWorkingDirectory={old}/app\n")
+    linked = _write(units_dir / "linked.service", f"[Service]\nWorkingDirectory={active}/app\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    real_scan_units = audit.scan_units
+
+    def isolated_scan(dirs, needle):
+        selected = [entry for entry in dirs if str(entry).startswith(str(home))]
+        return real_scan_units(selected, needle)
+
+    monkeypatch.setattr(audit, "scan_units", isolated_scan)
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--repos-root", str(empty), "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(literal)
+        for hit in report["units"]
+    ), report
+    assert any(
+        not hit.get("status") and hit["file"] == str(linked)
+        for hit in report["units"]
+    ), report
+
+    explicit_hits = real_scan_units(
+        ["~/.local/share/systemd/user"], str(old), home_root=home
+    )
+    assert any(
+        not hit.get("status") and hit["file"] == str(literal)
+        for hit in explicit_hits
+    ), explicit_hits
+
+
+def test_cron_shell_c_embedded_paths_are_link_checked(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", "/root")
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    active = home / "active"
+    active.symlink_to(old, target_is_directory=True)
+    cron = tmp_path / "cron"
+    cron.mkdir()
+    job = _write(
+        cron / "job",
+        "0 4 * * * /bin/sh -c 'cd ~/active && ./run'\n",
+    )
+    crontab_line = "0 4 * * * /bin/sh -lc 'cd $HOME/active && ./run'\n"
+    active_link = tmp_path / "active-link"
+    active_link.symlink_to(old, target_is_directory=True)
+    symlink_line = f"0 4 * * * /bin/sh -c 'cd {active_link} && ./run'\n"
+
+    paths = audit._cron_command_paths(
+        "0 4 * * * /bin/sh -c 'cd /opt/active && ./run'"
+    )
+    assert "/opt/active" in paths, paths
+    paths = audit._cron_command_paths(
+        "0 4 * * * /usr/bin/bash -lc 'cd ~/active && ./run'"
+    )
+    assert "~/active" in paths, paths
+
+    hits = audit.scan_cron(
+        [cron], [crontab_line, symlink_line], str(old), home_root=home
+    )
+    assert any(
+        not hit.get("status") and hit["file"] == str(job)
+        for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and hit["file"] == "crontab" and hit["line"] == 1
+        for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and hit["file"] == "crontab" and hit["line"] == 2
+        for hit in hits
+    ), hits
+
+
+def test_scan_tree_skips_vendors_and_reports_entry_budget(tmp_path, monkeypatch):
+    root = tmp_path / "hook-tree"
+    keep = _write(root / "keep" / "helper.sh", f"#!/bin/sh\necho {NEEDLE}/bin/hook\n")
+    _write(root / "node_modules" / "pkg" / "index.js", f"// {NEEDLE}\n")
+    _write(root / "models" / "model.bin", f"{NEEDLE}\n")
+
+    hits = audit._scan_tree(root, NEEDLE)
+    assert any(not hit.get("status") and hit["file"] == str(keep) for hit in hits), hits
+    assert not any(
+        "node_modules" in str(hit.get("file", "")) or "models" in str(hit.get("file", ""))
+        for hit in hits
+    ), hits
+    assert any(
+        hit.get("policy") and "pruned" in str(hit.get("file", ""))
+        for hit in hits
+    ), hits
+
+    monkeypatch.setattr(audit, "MAX_TREE_ENTRIES", 2)
+    overflow_hits = audit._scan_tree(root, NEEDLE)
+    assert any(
+        hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
+        for hit in overflow_hits
+    ), overflow_hits
+
+
+def test_configured_hooks_tree_skips_vendors_and_budget_is_bounded(
+    tmp_path, monkeypatch
+):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    hooks = tmp_path / "hooks"
+    hook = _write(hooks / "pre-commit", f"#!/bin/sh\necho {old}/bin/notify\n")
+    _write(hooks / "node_modules" / "pkg" / "index.js", f"// {old}\n")
+    _write(hooks / "models" / "model.bin", f"{old}\n")
+
+    hits = audit._scan_directory(hooks, str(old))
+    assert any(not hit.get("status") and hit["file"] == str(hook) for hit in hits), hits
+    assert not any(
+        "node_modules" in str(hit.get("file", "")) or "models" in str(hit.get("file", ""))
+        for hit in hits
+    ), hits
+    assert any(hit.get("policy") and "pruned" in str(hit.get("file", "")) for hit in hits), hits
+
+    monkeypatch.setattr(audit, "MAX_TREE_ENTRIES", 1)
+    overflow_hits = audit._scan_directory(hooks, str(old))
+    assert any(
+        hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
+        for hit in overflow_hits
+    ), overflow_hits

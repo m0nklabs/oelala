@@ -161,3 +161,15 @@
   longer walks every checkout directory; it consumes a pointer-filtered `git ls-files` listing
   (pointer filenames, `*.pth`, and pointer directory entries) while preserving pointer budgets,
   link hits and `NOT audited` statuses for failed or unreadable inventories.
+- **Default unit directories expand against every audited home.** `default_unit_dirs()` and
+  `scan_units()` resolve `~/...` unit roots against all known home roots (including explicit
+  `--home`) rather than only process `$HOME`; user units under `.local/share/systemd/user` are
+  scanned correctly when the audit runs with `HOME=/root` and a separate `--home`.
+- **Shell `-c`/`-lc` cron commands are inspected.** `_cron_command_paths()` runs the shell-embedded
+  path extractor over the quoted command token after `-c`/`-lc`, so symlink, `~/active` and
+  `$HOME/active` references inside `sh -c '...'` cron jobs are link-checked on commands from both
+  cron files and `crontab -l` lines.
+- **Hook and refs tree walks are bounded and prune vendor trees.** `_scan_tree()` and
+  `_scan_directory()` share a `MAX_TREE_ENTRIES` entry/file budget that reports an incomplete-audit
+  status when exceeded, skip `SKIP_DIR_NAMES` vendor/cache directories (with a policy summary)
+  while still link-checking their symlinks, and keep finding real hook references.
