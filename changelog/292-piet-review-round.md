@@ -155,7 +155,7 @@
   unsearched coverage; their link targets are still link-checked, and non-skipped symlinked
   directories remain reported.
 - **JSON-escaped slash spellings are searched.** Needle expansion derives the `\/`-escaped form
-  of each absolute spelling so JSON/YAML references such as `\/home\/flip\/oelala\/data` match
+  of each absolute spelling so JSON/YAML references such as `\/srv\/old-checkout\/data` match
   literal scans and `git grep -e`.
 - **Repository pointer scanning uses a bounded Git inventory.** `_scan_repo_pointers()` no
   longer walks every checkout directory; it consumes a pointer-filtered `git ls-files` listing
