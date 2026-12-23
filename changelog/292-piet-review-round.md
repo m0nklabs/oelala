@@ -173,3 +173,11 @@
   `_scan_directory()` share a `MAX_TREE_ENTRIES` entry/file budget that reports an incomplete-audit
   status when exceeded, skip `SKIP_DIR_NAMES` vendor/cache directories (with a policy summary)
   while still link-checking their symlinks, and keep finding real hook references.
+- **Symlinked pointer directories are followed and scanned.** `scan_tree()`, `_scan_pointer_tree()`
+  and `_scan_repo_pointers()` resolve symlinked `.venv`/`venvs`/pointer child directories and scan
+  their `.pth`/pointer metadata under the shared pointer budget, with resolved-directory loop
+  protection; missing, non-directory or unreadable targets produce an explicit NOT-audited status.
+- **Loose object files do not exhaust the object-store budget.** `_scan_object_subtrees()` counts
+  only directories, symlinks and inspectable linked entries against `MAX_OBJECT_ENTRIES`;
+  plain `.git/objects` regular files are streamed past without consuming the budget, while a real
+  directory/link overflow still reports `NOT fully audited`.

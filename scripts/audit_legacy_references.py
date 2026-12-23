@@ -43,7 +43,7 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.42"
+VERSION = "1.1.43"
 
 #: Home root selected by ``collect()`` for the duration of a CLI audit. It lets explicit
 #: ``--home`` resolve shell ``$HOME`` spellings without changing the public scan signatures.
@@ -2009,6 +2009,23 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
         children: list[tuple[Path, int]] = []
         try:
             for entry in iterator:
+                try:
+                    linked_entry = entry.is_symlink()
+                    directory_entry = (
+                        False
+                        if linked_entry
+                        else entry.is_dir(follow_symlinks=False)
+                    )
+                except OSError:
+                    # Unknown d_type or an unreadable entry: keep it for lstat so the
+                    # failure is reported, and account for it as an inspected entry.
+                    linked_entry = True
+                    directory_entry = False
+                if not (linked_entry or directory_entry):
+                    # A plain loose object/pack file is not a link and is not a
+                    # directory. It does not consume the link/directory inventory
+                    # budget and does not need to be queued.
+                    continue
                 if remaining <= 0:
                     exhausted = True
                     break
@@ -2435,6 +2452,35 @@ def _scan_pointer_tree(
     def _excluded(path: Path) -> bool:
         return any(path == item or item in path.parents for item in excluded)
 
+    pending: list[tuple[Path, Path]] = []
+    visited: set[str] = set()
+    budget = [MAX_POINTER_ENTRIES]
+
+    def _queue_directory(path: Path, *, linked: bool) -> None:
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError) as exc:
+            hits.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"linked pointer directory could not be resolved "
+                        f"({exc.__class__.__name__}); NOT audited"
+                        if linked
+                        else f"pointer directory could not be resolved "
+                        f"({exc.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            return
+        key = str(resolved)
+        if key in visited:
+            return
+        visited.add(key)
+        pending.append((resolved, resolved))
+
     root_info, root_error = _lstat_or_none(root)
     if root_error is not None:
         return [
@@ -2452,14 +2498,52 @@ def _scan_pointer_tree(
         return hits
     if stat.S_ISLNK(root_info.st_mode):
         hits.extend(_link_hits(root, needle))
+        target_info, target_error = _stat_or_none(root)
+        if target_error is not None:
+            hits.append(
+                {
+                    "file": str(root),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"linked pointer directory target could not be examined "
+                        f"({target_error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            return hits
+        if target_info is None:
+            hits.append(
+                {
+                    "file": str(root),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        "linked pointer directory target does not exist; NOT audited"
+                    ),
+                }
+            )
+            return hits
+        if not stat.S_ISDIR(target_info.st_mode):
+            hits.append(
+                {
+                    "file": str(root),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        "linked pointer directory target is not a directory; NOT audited"
+                    ),
+                }
+            )
+            return hits
+        _queue_directory(root, linked=True)
+    elif not stat.S_ISDIR(root_info.st_mode):
         return hits
-    if not stat.S_ISDIR(root_info.st_mode):
-        return hits
-    pending = [root]
-    budget = [MAX_POINTER_ENTRIES]
+    else:
+        _queue_directory(root, linked=False)
     while pending:
-        current = pending.pop()
-        if _excluded(current):
+        current, resolved_current = pending.pop()
+        if _excluded(current) or _excluded(resolved_current):
             continue
         try:
             entries = sorted(current.iterdir())
@@ -2521,33 +2605,52 @@ def _scan_pointer_tree(
                 budget[0] -= 1
             if stat.S_ISLNK(info.st_mode):
                 hits.extend(_link_hits(entry, needle))
-                if _is_pointer_filename(entry.name):
-                    target_info, target_error = _stat_or_none(entry)
-                    if target_error is not None:
-                        hits.append(
-                            {
-                                "file": str(entry),
-                                "line": 0,
-                                "status": True,
-                                "text": (
-                                    f"pointer file target could not be examined "
-                                    f"({target_error.__class__.__name__}); NOT audited"
-                                ),
-                            }
-                        )
-                        continue
-                    if target_info is not None and stat.S_ISREG(target_info.st_mode):
-                        hits.extend(
-                            _scan_pointer_file(
-                                entry,
-                                needle,
-                                check_links=False,
-                                home_root=home_root,
+                target_info, target_error = _stat_or_none(entry)
+                is_pointer_file = _is_pointer_filename(entry.name)
+                if target_error is not None:
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                "pointer file target could not be examined "
+                                if is_pointer_file
+                                else "linked pointer entry could not be examined "
                             )
+                            + f"({target_error.__class__.__name__}); NOT audited",
+                        }
+                    )
+                    continue
+                if target_info is None:
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                "linked pointer entry target does not exist; NOT audited"
+                            ),
+                        }
+                    )
+                    continue
+                if stat.S_ISDIR(target_info.st_mode):
+                    # A symlinked child directory (for example venvs/gpu) still holds
+                    # pointer metadata; follow it with loop protection and the shared budget.
+                    _queue_directory(entry, linked=True)
+                    continue
+                if is_pointer_file and stat.S_ISREG(target_info.st_mode):
+                    hits.extend(
+                        _scan_pointer_file(
+                            entry,
+                            needle,
+                            check_links=False,
+                            home_root=home_root,
                         )
+                    )
                 continue
             if stat.S_ISDIR(info.st_mode):
-                pending.append(entry)
+                _queue_directory(entry, linked=False)
             elif _is_pointer_filename(entry.name):
                 hits.extend(
                     _scan_pointer_file(
@@ -2767,7 +2870,55 @@ def _scan_repo_pointers(
                 )
             )
         elif stat.S_ISLNK(info.st_mode):
-            hits.extend(_link_hits(entry, needle))
+            if is_pointer_dir_name:
+                hits.extend(
+                    _scan_pointer_tree(
+                        entry,
+                        needle,
+                        excluded,
+                        home_root=home_root,
+                    )
+                )
+                continue
+            target_info, target_error = _stat_or_none(entry)
+            if (
+                target_error is None
+                and target_info is not None
+                and stat.S_ISDIR(target_info.st_mode)
+            ):
+                hits.extend(
+                    _scan_pointer_tree(
+                        entry,
+                        needle,
+                        excluded,
+                        home_root=home_root,
+                    )
+                )
+            else:
+                hits.extend(_link_hits(entry, needle))
+                if target_error is not None:
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                "linked pointer entry target could not be examined "
+                                f"({target_error.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+                elif target_info is None:
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                "linked pointer entry target does not exist; NOT audited"
+                            ),
+                        }
+                    )
     return hits
 
 
@@ -4361,9 +4512,19 @@ def scan_tree(
                 unreadable_dirs.append(str(candidate))
                 continue
             if candidate_info is not None and stat.S_ISLNK(candidate_info.st_mode):
-                if name not in SKIP_DIR_NAMES:
-                    linked_dirs.append(str(candidate))
-                hits.extend(_link_hits(candidate, needle))
+                if name in POINTER_DIR_NAMES:
+                    hits.extend(
+                        _scan_pointer_tree(
+                            candidate,
+                            needle,
+                            exclude_paths,
+                            home_root=home_root,
+                        )
+                    )
+                else:
+                    if name not in SKIP_DIR_NAMES:
+                        linked_dirs.append(str(candidate))
+                    hits.extend(_link_hits(candidate, needle))
             elif (
                 candidate_info is not None
                 and stat.S_ISDIR(candidate_info.st_mode)
@@ -4387,6 +4548,20 @@ def scan_tree(
             continue
         for name in filenames:
             file_path = current / name
+            if not cron_semantics and name in POINTER_DIR_NAMES:
+                # os.walk puts a dangling or non-directory symlink in filenames, so a
+                # broken .venv/venvs pointer entry never reaches the symlink branch above.
+                info, _error = _lstat_or_none(file_path)
+                if info is not None and stat.S_ISLNK(info.st_mode):
+                    hits.extend(
+                        _scan_pointer_tree(
+                            file_path,
+                            needle,
+                            exclude_paths,
+                            home_root=home_root,
+                        )
+                    )
+                    continue
             if not cron_semantics and _is_pointer_filename(name):
                 hits.extend(
                     _scan_pointer_file(

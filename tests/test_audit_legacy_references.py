@@ -3734,8 +3734,10 @@ def test_the_object_store_inventory_streams_lazily(tmp_path, monkeypatch):
     """A directory with millions of loose objects must not be materialised before the budget bites."""
     store = tmp_path / "objects"
     big = store / "big"
+    target = _write(tmp_path / "outside-object", "x")
     for index in range(30):
-        _write(big / f"object-{index:02d}", "x")
+        big.mkdir(parents=True, exist_ok=True)
+        (big / f"object-{index:02d}").symlink_to(target)
     monkeypatch.setattr(audit, "MAX_OBJECT_ENTRIES", 5)
 
     real_scandir = os.scandir
@@ -6352,3 +6354,166 @@ def test_configured_hooks_tree_skips_vendors_and_budget_is_bounded(
         hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
         for hit in overflow_hits
     ), overflow_hits
+
+
+def test_symlinked_pointer_directories_follow_external_pth_references(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    external_venv = tmp_path / "external-venv"
+    site = external_venv / "lib" / "python3.14" / "site-packages"
+    pth = _write(site / "editable.pth", f"{old}/src\n")
+
+    home = tmp_path / "home"
+    project = home / "proj"
+    project.mkdir(parents=True)
+    (project / ".venv").symlink_to(external_venv, target_is_directory=True)
+    home_hits = audit.scan_tree(home, str(old))
+    assert any(
+        not hit.get("status") and hit["file"] == str(pth)
+        for hit in home_hits
+    ), home_hits
+
+    child_home = tmp_path / "child-home"
+    (child_home / "venvs").mkdir(parents=True)
+    (child_home / "venvs" / "gpu").symlink_to(
+        external_venv, target_is_directory=True
+    )
+    child_hits = audit.scan_tree(child_home, str(old))
+    assert any(
+        not hit.get("status") and hit["file"] == str(pth)
+        for hit in child_hits
+    ), child_hits
+
+    root_home = tmp_path / "root-home"
+    root_home.mkdir()
+    external_venvs = tmp_path / "external-venvs"
+    root_pth = _write(
+        external_venvs / "gpu" / "lib" / "python3.14" / "site-packages" / "editable.pth",
+        f"{old}/src\n",
+    )
+    (root_home / "venvs").symlink_to(external_venvs, target_is_directory=True)
+    root_hits = audit.scan_tree(root_home, str(old))
+    assert any(
+        not hit.get("status") and hit["file"] == str(root_pth)
+        for hit in root_hits
+    ), root_hits
+
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "consumer")
+    (repo / ".venv").symlink_to(external_venv, target_is_directory=True)
+    repo_hits = audit.scan_repos(repos, str(old))
+    assert any(
+        not hit.get("status") and hit["file"] == str(pth)
+        for hit in repo_hits
+    ), repo_hits
+
+
+def test_unreadable_symlinked_pointer_targets_are_reported(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    home = tmp_path / "home"
+    project = home / "proj"
+    project.mkdir(parents=True)
+    (project / ".venv").symlink_to(
+        tmp_path / "missing-venv", target_is_directory=True
+    )
+    repo = _repo_with_commit(tmp_path / "repos" / "consumer")
+    (repo / ".venv").symlink_to(
+        tmp_path / "missing-repo-venv", target_is_directory=True
+    )
+
+    home_hits = audit.scan_tree(home, str(old))
+    assert any(
+        hit.get("status") and "NOT audited" in str(hit.get("text", ""))
+        for hit in home_hits
+    ), home_hits
+    repo_hits = audit.scan_repos(tmp_path / "repos", str(old))
+    assert any(
+        hit.get("status") and "NOT audited" in str(hit.get("text", ""))
+        for hit in repo_hits
+    ), repo_hits
+
+    if os.geteuid() == 0:
+        return
+    blocked = tmp_path / "blocked-venv"
+    blocked.mkdir()
+    (blocked / "site-packages").mkdir()
+    blocked_home = tmp_path / "blocked-home"
+    (blocked_home / "proj").mkdir(parents=True)
+    (blocked_home / "proj" / ".venv").symlink_to(
+        blocked, target_is_directory=True
+    )
+    blocked_repo = _repo_with_commit(tmp_path / "blocked-repos" / "consumer")
+    (blocked_repo / ".venv").symlink_to(blocked, target_is_directory=True)
+    blocked.chmod(0o000)
+    try:
+        unreadable_home_hits = audit.scan_tree(blocked_home, str(old))
+        unreadable_repo_hits = audit.scan_repos(tmp_path / "blocked-repos", str(old))
+    finally:
+        blocked.chmod(0o700)
+    for hits in (unreadable_home_hits, unreadable_repo_hits):
+        assert any(
+            hit.get("status") and "NOT audited" in str(hit.get("text", ""))
+            for hit in hits
+        ), hits
+
+
+def test_symlinked_pointer_directory_loop_is_bounded(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    home = tmp_path / "home"
+    venvs = home / "venvs"
+    venvs.mkdir(parents=True)
+    (venvs / "loop").symlink_to(venvs, target_is_directory=True)
+
+    hits = audit.scan_tree(home, str(old))
+
+    assert not any(
+        hit.get("status") and "pointer directory could not be listed" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+
+
+def test_many_loose_object_files_do_not_exhaust_the_object_budget(
+    tmp_path, monkeypatch
+):
+    store = tmp_path / "objects"
+    loose = store / "ab"
+    loose.mkdir(parents=True)
+    for index in range(30):
+        _write(loose / f"object-{index:02d}", "x")
+    monkeypatch.setattr(audit, "MAX_OBJECT_ENTRIES", 5)
+
+    hits = audit._scan_object_subtrees(store, NEEDLE)
+
+    assert not hits, hits
+
+
+def test_object_store_directory_and_link_budget_overflow_is_reported(
+    tmp_path, monkeypatch
+):
+    store = tmp_path / "objects"
+    loose = store / "ab"
+    loose.mkdir(parents=True)
+    for index in range(10):
+        (loose / f"link-{index:02d}").symlink_to(tmp_path / "inside-target")
+    monkeypatch.setattr(audit, "MAX_OBJECT_ENTRIES", 5)
+
+    hits = audit._scan_object_subtrees(store, NEEDLE)
+
+    assert any(
+        hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+
+    dirs_store = tmp_path / "dirs-objects"
+    dirs_loose = dirs_store / "cd"
+    dirs_loose.mkdir(parents=True)
+    for index in range(10):
+        (dirs_loose / f"dir-{index:02d}").mkdir()
+    dir_hits = audit._scan_object_subtrees(dirs_store, NEEDLE)
+
+    assert any(
+        hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
+        for hit in dir_hits
+    ), dir_hits
