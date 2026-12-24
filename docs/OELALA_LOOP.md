@@ -110,9 +110,9 @@ handoffs and host restrictions.
 
 - read every issue, PR, review thread and CI result in this repo;
 - create branches, commit, push branches, open and update PRs;
-- handle PR review findings (fix or evidence-backed reply on the thread) and request review
-  with a PR comment whose body is exactly `/review` from the committer account after the last
-  commit;
+- handle PR review findings (fix, or an evidence-backed reply in the finding's inline review
+  thread followed by resolving that thread from the committer account) and request review with a
+  PR comment whose body is exactly `/review` from the committer account after the last commit;
 - open issues that describe verified defects or the next roadmap step;
 - close issues whose verdict is done, refuted or no longer reproducible, with the evidence
   comment on the issue (closing is allowed; deleting issues or branches is not);
@@ -273,13 +273,39 @@ PR-Piet is wired through `.github/workflows/pr-piet.yml` → reusable
 and on a `/review` comment from the committer account; suggestions arrive as review bodies and
 `suggestion` fences on inline threads.
 
+**Dismissing a PR-Piet finding (verified 2026-12-24).** PR-Piet reads a dismissed finding from a
+resolved inline review thread whose root comment carries the
+`<!-- pr-agent-key-issue-location: … -->` marker added by `m0nklabs/pr-piet` #31 (merged
+2026-12-24 18:29 UTC); the fork `m0nklabs/pr-agent` #2 (merged 20:27 UTC) passes the thread's last
+reply into the next review as a dismissed finding, and the reviewer will not report it again
+unless the current code makes it worse. This is the only way an un-fixed finding stops repeating:
+
+- Reply **in its inline review thread** with a self-contained evidence summary (file:line, test
+  output, the covering commit, or a follow-up issue link), then **resolve that thread from your
+  own account** (`m0nk111`), not via PR-Piet's `resolve_threads` job.
+- Only the **last** reply is read. A PR conversation comment is never read. A thread resolved by
+  `github-actions[bot]` does not count.
+- A thread whose root comment lacks the location marker (including threads created before the
+  marker rollout) is never read as dismissed. Test the marker itself, not the thread's creation
+  time: a PR-Piet run started before the rollout can still post a markerless thread afterwards, and
+  a pinned workflow ref can delay the effective rollout. On such a PR, first request a fresh
+  `/review`; any finding still present gets a new marker-bearing thread, so answer and resolve
+  **that** thread. Old markerless threads must still be answered and resolved to satisfy the
+  ruleset's thread-resolution requirement, but they do not count as a dismissal.
+- A finding fixed in code disappears from the diff analysis; do not also dismiss it.
+
 For every finding in the latest PR-Piet or Copilot review at the current head SHA:
 
 1. Treat it as a hypothesis — verify against the code, docs and tests.
 2. Correct and in scope → fix it in the same batch as the other findings for that head.
-3. Wrong, already fixed, or out of scope → reply on the thread with the evidence
-   (file:line, test output, or the commit that already covers it). Never resolve a thread that
-   still has an unanswered finding.
+3. Wrong, already fixed, or out of scope → reply **in the finding's inline review thread** with
+   the evidence (file:line, test output, or the commit that already covers it), then resolve that
+   thread from your own account (`m0nk111`). Never resolve a thread that still has an unanswered
+   finding. Resolving an answered **marker-bearing PR-Piet** thread is what makes the next review
+   read it as dismissed. On a Copilot thread or a PR-Piet thread whose root comment lacks the
+   location marker, resolving is still required for the ruleset's thread-resolution rule but does
+   not register a dismissal; for a markerless PR-Piet finding, request a fresh `/review` and
+   answer its new marker-bearing thread as described above.
 
 Then one coherent batch per PR:
 
