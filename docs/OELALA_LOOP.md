@@ -299,7 +299,11 @@ For every finding in the latest PR-Piet or Copilot review at the current head SH
 3. Wrong, already fixed, or out of scope → reply **in the finding's inline review thread** with
    the evidence (file:line, test output, or the commit that already covers it), then resolve that
    thread from your own account (`m0nk111`). Never resolve a thread that still has an unanswered
-   finding; resolving an answered thread is required so the next review reads it as dismissed.
+   finding. Resolving an answered **marker-bearing PR-Piet** thread is what makes the next review
+   read it as dismissed. On a Copilot thread or a markerless PR-Piet thread (created before
+   2026-12-24 18:29 UTC), resolving is still required for the ruleset's thread-resolution rule but
+   does not register a dismissal; for a markerless PR-Piet finding, request a fresh `/review` and
+   answer its new marker-bearing thread as described above.
 
 Then one coherent batch per PR:
 
