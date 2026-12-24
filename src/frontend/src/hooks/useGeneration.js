@@ -136,7 +136,10 @@ export default function useGeneration() {
       if (mountedRef.current) {
         setError(err.message)
       }
-      return null
+      // Re-throw so the calling tool's catch block can show the API error to
+      // the user. Swallowing it here made failed submissions look like a button
+      // that did nothing (e.g. a 400 from an unavailable cloud adapter).
+      throw err
     } finally {
       if (mountedRef.current) {
         setIsLoading(false)
