@@ -523,6 +523,14 @@ def _is_generated_catalog(path: Path) -> bool:
     return path.name in GENERATED_CATALOG_NAMES
 
 
+def _warn_unreadable_reference_file(path: Path, exc: OSError) -> None:
+    print(
+        f"warning: cannot read {path} ({exc.__class__.__name__}); references in it are NOT "
+        "counted, so more weights will look unreferenced than really are",
+        file=sys.stderr,
+    )
+
+
 def _read_text(path: Path) -> str:
     """The file's text plus decoded JSON/Python strings, or "" when unreadable — with a warning.
 
@@ -534,11 +542,7 @@ def _read_text(path: Path) -> str:
     try:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError as exc:
-        print(
-            f"warning: cannot read {path} ({exc.__class__.__name__}); references in it are NOT "
-            "counted, so more weights will look unreferenced than really are",
-            file=sys.stderr,
-        )
+        _warn_unreadable_reference_file(path, exc)
         return ""
     suffix = path.suffix.lower()
     if suffix == ".json":
@@ -552,34 +556,47 @@ def _read_text(path: Path) -> str:
     return "\n".join([text, *strings])
 
 
-def _python_model_pack_names(code_root: Path) -> set[str]:
-    """String-literal ``name=`` keyword values in Python code (e.g. ``FaceAnalysis(name="buffalo_l")``)."""
-    names: set[str] = set()
+def _scan_python_code(code_root: Path, candidates) -> tuple[set[str], set[str]]:
+    """One walk/read/AST-parse of Python code: weight references and ``name=`` pack literals.
+
+    ``collect_references`` and ``_python_model_pack_names`` used to walk and AST-parse the whole
+    code root separately: every ``.py`` file was read and parsed twice, and an unreadable file
+    warned twice. One pass returns both sets.
+    """
+    referenced: set[str] = set()
+    pack_names: set[str] = set()
     for path in iter_texts(code_root, ("*.py",)):
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError as exc:
-            print(
-                f"warning: cannot read {path} ({exc.__class__.__name__}); references in it are "
-                "NOT counted, so more weights will look unreferenced than really are",
-                file=sys.stderr,
-            )
+            _warn_unreadable_reference_file(path, exc)
             continue
+        tree = None
         try:
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError):
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            for keyword in node.keywords:
-                if (
-                    keyword.arg == "name"
-                    and isinstance(keyword.value, ast.Constant)
-                    and isinstance(keyword.value.value, str)
-                ):
-                    names.add(keyword.value.value)
-    return names
+            pass
+        strings: list[str] = []
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    strings.append(node.value)
+                elif isinstance(node, ast.Call):
+                    for keyword in node.keywords:
+                        if (
+                            keyword.arg == "name"
+                            and isinstance(keyword.value, ast.Constant)
+                            and isinstance(keyword.value.value, str)
+                        ):
+                            pack_names.add(keyword.value.value)
+        searchable = "\n".join([text, *strings]) if strings else text
+        referenced |= {name for name in candidates if name in searchable}
+    return referenced, pack_names
+
+
+def _python_model_pack_names(code_root: Path) -> set[str]:
+    """String-literal ``name=`` keyword values in Python code (e.g. ``FaceAnalysis(name="buffalo_l")``)."""
+    return _scan_python_code(code_root, set())[1]
 
 
 def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> set[str]:
@@ -1064,10 +1081,8 @@ def main(argv=None) -> int:
         alias for alias, _target in aliases
     }
     by_workflow = collect_references(workflows_root, ("*.json",), candidates)
-    by_code = collect_references(code_root, ("*.py",), candidates)
-    by_code |= _model_pack_weight_names(
-        inventory, _python_model_pack_names(code_root), model_roots
-    )
+    by_code, pack_names = _scan_python_code(code_root, candidates)
+    by_code |= _model_pack_weight_names(inventory, pack_names, model_roots)
     for registry in registry_roots:
         try:
             registry_is_dir = registry.is_dir()

@@ -1726,3 +1726,92 @@ def test_tree_size_warns_for_an_unsearchable_subdirectory(tmp_path, capsys):
     assert size == 0
     assert "cannot traverse" in captured.err
     assert str(hidden) in captured.err
+
+
+def test_main_reads_each_python_code_file_once(tmp_path, monkeypatch, capsys):
+    """One pass over --code-root feeds both weight references and name= pack literals."""
+    models = tmp_path / "models"
+    _write(models / "buffalo_l" / "w600k_r50.onnx", "x" * 20)
+    _write(models / "orphan.safetensors", "y" * 30)
+    code = tmp_path / "code"
+    source = _write(
+        code / "face.py",
+        'FaceAnalysis(name="buffalo_l")\nMODEL = "orphan.safetensors"\n',
+    )
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    real_read_text = Path.read_text
+    reads = 0
+
+    def counting_read_text(self, *args, **kwargs):
+        nonlocal reads
+        if self == source:
+            reads += 1
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+
+    status = report.main(
+        [
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+            "--json",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert status == 0
+    assert reads == 1
+    payload = json.loads(captured.out)
+    assert sorted(Path(e["path"]).name for e in payload["by_code"]) == [
+        "orphan.safetensors",
+        "w600k_r50.onnx",
+    ]
+    assert payload["unreferenced"] == []
+
+
+def test_main_warns_once_for_an_unreadable_python_source(tmp_path, monkeypatch, capsys):
+    """An unreadable .py file warns once, not once per old pass."""
+    models = tmp_path / "models"
+    models.mkdir()
+    code = tmp_path / "code"
+    source = _write(code / "loader.py", 'FaceAnalysis(name="buffalo_l")\n')
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    real_read_text = Path.read_text
+
+    def failing_read_text(self, *args, **kwargs):
+        if self == source:
+            raise PermissionError(13, "Permission denied", str(source))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", failing_read_text)
+
+    status = report.main(
+        [
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+            "--json",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert status == 0
+    assert captured.err.count("cannot read") == 1
+    assert json.loads(captured.out)["by_code"] == []
