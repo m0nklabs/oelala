@@ -191,10 +191,13 @@ class TestMediaServiceUpload:
         assert record.user_id == "user-abc"
         assert record.media_type == "video"
         mock_storage.put.assert_called_once()
-
+        post = mock_http.post.call_args
+        assert post.kwargs["params"] is None
+        assert post.kwargs["json"]["storage_path"] == record.storage_path
+        assert post.kwargs["json"]["media_type"] == "video"
 
     @pytest.mark.asyncio
-    async def test_upload_idempotency_key_reuses_path_and_row(self):
+    async def test_upload_idempotency_key_upserts_and_reuses_row(self):
         service = MediaService(
             supabase_url="https://test.supabase.co",
             supabase_key="test-key",
@@ -212,12 +215,13 @@ class TestMediaServiceUpload:
         mock_http = AsyncMock()
         tier_resp = MagicMock(status_code=200)
         tier_resp.json.return_value = [{"tier": "free"}]
-        existing_resp = MagicMock(status_code=200)
-        existing_resp.json.return_value = [
+        # PostgREST returns 200 when the upsert merged an existing row.
+        merged_resp = MagicMock(status_code=200)
+        merged_resp.json.return_value = [
             {"id": "record-existing", "created_at": "2026-01-01T00:00:00Z"}
         ]
-        mock_http.get = AsyncMock(side_effect=[tier_resp, existing_resp])
-        mock_http.post = AsyncMock()
+        mock_http.get = AsyncMock(return_value=tier_resp)
+        mock_http.post = AsyncMock(return_value=merged_resp)
         service._http_client = mock_http
 
         record = await service.upload(
@@ -236,10 +240,17 @@ class TestMediaServiceUpload:
             "users/user-abc",
             "videos/prompt-123.mp4",
         )
-        mock_http.post.assert_not_awaited()
+        post = mock_http.post.call_args
+        assert post.kwargs["params"] == {"on_conflict": "user_id,storage_path"}
+        assert "resolution=merge-duplicates" in post.kwargs["headers"]["Prefer"]
+        assert "return=representation" in post.kwargs["headers"]["Prefer"]
+        assert post.kwargs["json"]["storage_path"] == (
+            "users/user-abc/videos/prompt-123.mp4"
+        )
+        assert post.kwargs["json"]["workflow_id"] == "prompt-123"
 
     @pytest.mark.asyncio
-    async def test_upload_idempotency_key_creates_row_when_missing(self):
+    async def test_upload_idempotency_key_upserts_new_row(self):
         service = MediaService(
             supabase_url="https://test.supabase.co",
             supabase_key="test-key",
@@ -257,13 +268,11 @@ class TestMediaServiceUpload:
         mock_http = AsyncMock()
         tier_resp = MagicMock(status_code=200)
         tier_resp.json.return_value = [{"tier": "free"}]
-        empty_resp = MagicMock(status_code=200)
-        empty_resp.json.return_value = []
         insert_resp = MagicMock(status_code=201)
         insert_resp.json.return_value = [
             {"id": "record-new", "created_at": "2026-01-01T00:00:00Z"}
         ]
-        mock_http.get = AsyncMock(side_effect=[tier_resp, empty_resp])
+        mock_http.get = AsyncMock(return_value=tier_resp)
         mock_http.post = AsyncMock(return_value=insert_resp)
         service._http_client = mock_http
 
@@ -278,7 +287,61 @@ class TestMediaServiceUpload:
 
         assert record.storage_path == "users/user-abc/videos/prompt-456.mp4"
         assert record.id == "record-new"
-        mock_http.post.assert_awaited_once()
+        post = mock_http.post.call_args
+        assert post.kwargs["params"] == {"on_conflict": "user_id,storage_path"}
+        assert post.kwargs["json"]["storage_path"] == (
+            "users/user-abc/videos/prompt-456.mp4"
+        )
+
+    @pytest.mark.asyncio
+    async def test_upload_idempotency_path_stable_across_retry_filenames(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_storage = MagicMock()
+        mock_storage.put.return_value = {"hash": "abc123"}
+        service._storage_client = mock_storage
+
+        mock_http = AsyncMock()
+        tier_resp = MagicMock(status_code=200)
+        tier_resp.json.return_value = [{"tier": "free"}]
+        insert_resp = MagicMock(status_code=201)
+        insert_resp.json.return_value = [{"id": "record-1"}]
+        mock_http.get = AsyncMock(return_value=tier_resp)
+        mock_http.post = AsyncMock(return_value=insert_resp)
+        service._http_client = mock_http
+
+        first = await service.upload(
+            user_id="user-abc",
+            file_data=b"video bytes",
+            filename="output.mp4",
+            mime_type="video/mp4",
+            idempotency_key="prompt-789",
+        )
+        second = await service.upload(
+            user_id="user-abc",
+            file_data=b"video bytes",
+            filename="retried-output.webm",
+            mime_type="video/mp4",
+            idempotency_key="prompt-789",
+        )
+
+        assert first.storage_path == "users/user-abc/videos/prompt-789.mp4"
+        assert second.storage_path == first.storage_path
+
+    def test_generate_storage_path_sanitizes_adversarial_key(self):
+        service = MediaService(supabase_url=None, supabase_key=None)
+        path = service._generate_storage_path(
+            "user-abc",
+            "clip.mp4",
+            "video",
+            idempotency_key="../../other-user/x",
+        )
+        assert path.startswith("users/user-abc/videos/")
+        assert ".." not in path
+        assert "/other-user/" not in path
+        assert path.endswith(".mp4")
 
 
 class TestMediaServiceDelete:

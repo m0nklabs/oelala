@@ -377,8 +377,18 @@ class MediaService:
             mime_type = guessed_type or "application/octet-stream"
 
         media_type = self._detect_media_type(mime_type)
+        path_filename = filename
+        if idempotency_key:
+            # Prefer the MIME-derived extension over the retry filename's suffix
+            # so the deterministic path does not depend on how the caller
+            # spells the filename on a later attempt.
+            ext = None
+            if mime_type and mime_type != "application/octet-stream":
+                ext = mimetypes.guess_extension(mime_type)
+            ext = ext or Path(filename).suffix
+            path_filename = f"{Path(filename).stem or 'media'}{ext}"
         storage_path = self._generate_storage_path(
-            user_id, filename, media_type, idempotency_key=idempotency_key
+            user_id, path_filename, media_type, idempotency_key=idempotency_key
         )
 
         # Get user tier for retention policy if not provided
@@ -437,56 +447,44 @@ class MediaService:
         created_at: Optional[str] = None
 
         if self.supabase_url and self.supabase_key:
-            existing_record = None
+            record_data = {
+                "user_id": user_id,
+                "storage_path": storage_path,
+                "media_type": media_type,
+                "workflow_id": workflow_id,
+                "metadata": metadata,
+                "is_nsfw": is_nsfw,
+                "is_published": False,
+            }
+            headers = self._supabase_headers()
+            params = None
             if idempotency_key:
-                # A retried upload must reuse the row for this deterministic
-                # storage_path rather than inserting a duplicate.
-                existing_resp = await self.http_client.get(
-                    f"{self.supabase_url}/rest/v1/user_media",
-                    params={
-                        "user_id": f"eq.{user_id}",
-                        "storage_path": f"eq.{storage_path}",
-                        "select": "id,created_at",
-                        "limit": "1",
-                    },
-                    headers=self._supabase_headers(),
-                )
-                if existing_resp.status_code == 200:
-                    existing = existing_resp.json()
-                    if isinstance(existing, list) and existing:
-                        existing_record = existing[0]
-
-            if existing_record:
-                record_id = existing_record.get("id")
-                created_at = existing_record.get("created_at")
-                logger.info(f"✅ Reusing idempotent Supabase record: {record_id}")
-            else:
-                record_data = {
-                    "user_id": user_id,
-                    "storage_path": storage_path,
-                    "media_type": media_type,
-                    "workflow_id": workflow_id,
-                    "metadata": metadata,
-                    "is_nsfw": is_nsfw,
-                    "is_published": False,
+                # Atomic upsert on the schema's UNIQUE (user_id, storage_path):
+                # concurrent retries both get the same row instead of racing a
+                # check-then-insert into a duplicate/conflict.
+                params = {"on_conflict": "user_id,storage_path"}
+                headers = {
+                    **headers,
+                    "Prefer": "resolution=merge-duplicates,return=representation",
                 }
 
-                supabase_resp = await self.http_client.post(
-                    f"{self.supabase_url}/rest/v1/user_media",
-                    json=record_data,
-                    headers=self._supabase_headers(),
-                )
+            supabase_resp = await self.http_client.post(
+                f"{self.supabase_url}/rest/v1/user_media",
+                params=params,
+                json=record_data,
+                headers=headers,
+            )
 
-                if supabase_resp.status_code == 201:
-                    result = supabase_resp.json()
-                    if isinstance(result, list) and result:
-                        result = result[0]
-                    if isinstance(result, dict):
-                        record_id = result.get("id")
-                        created_at = result.get("created_at")
-                    logger.info(f"✅ Supabase record created: {record_id}")
-                else:
-                    logger.error(f"❌ Supabase insert failed: {supabase_resp.text}")
+            if supabase_resp.status_code in (200, 201):
+                result = supabase_resp.json()
+                if isinstance(result, list) and result:
+                    result = result[0]
+                if isinstance(result, dict):
+                    record_id = result.get("id")
+                    created_at = result.get("created_at")
+                logger.info(f"✅ Supabase record upserted: {record_id}")
+            else:
+                logger.error(f"❌ Supabase insert failed: {supabase_resp.text}")
         else:
             # No Supabase, generate local ID
             record_id = (
