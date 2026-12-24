@@ -5202,18 +5202,32 @@ async def runpod_submit_workflow(
 
 
 def _parse_mtime(val) -> float:
-    """Convert modified_at (ISO string or datetime) to unix timestamp for sorting."""
+    """Convert modified_at (ISO string or datetime) to unix timestamp for sorting.
+
+    Uses stdlib parsing only: python-dateutil is not a declared dependency and is
+    absent from the backend service interpreter, so importing it here made every
+    media item's mtime parse as 0.0 and broke date sorting in the UI.
+    """
     if val is None:
         return 0.0
-    if hasattr(val, "timestamp"):
-        return val.timestamp()
-    if isinstance(val, str) and val:
+    if isinstance(val, datetime):
         try:
-            from dateutil.parser import isoparse
-
-            return isoparse(val).timestamp()
-        except Exception:
-            pass
+            return val.timestamp()
+        except (OverflowError, OSError, ValueError):
+            return 0.0
+    if isinstance(val, str):
+        text = val.strip()
+        if not text:
+            return 0.0
+        # Normalize the ISO-8601 UTC designator to an explicit offset.
+        if text[-1] in ("Z", "z"):
+            text = text[:-1] + "+00:00"
+        try:
+            # Naive datetimes are interpreted as local time by timestamp(),
+            # preserving the previous datetime/dateutil behavior.
+            return datetime.fromisoformat(text).timestamp()
+        except (OverflowError, OSError, ValueError):
+            return 0.0
     return 0.0
 
 
