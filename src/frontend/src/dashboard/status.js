@@ -1,6 +1,6 @@
 export function describeHealth(health) {
   const backendConnected = health?.status === 'healthy'
-  const comfyuiAvailable = health?.comfyui_available === true
+  const comfyuiAvailable = backendConnected && health?.comfyui_available === true
   return {
     backendConnected,
     backendLabel: backendConnected ? 'Connected' : 'Disconnected',

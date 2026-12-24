@@ -22,6 +22,14 @@ describe('dashboard health status', () => {
     expect(status.comfyuiLabel).toBe('ComfyUI')
   })
 
+  it('does not show a connected ComfyUI dot when the backend is not healthy', () => {
+    const status = describeHealth({ status: 'degraded', comfyui_available: true })
+    expect(status.backendConnected).toBe(false)
+    expect(status.comfyuiAvailable).toBe(false)
+    expect(status.comfyuiLabel).toBe('ComfyUI unknown')
+    expect(status.comfyuiTitle).toContain('backend unreachable')
+  })
+
   it('shows disconnected only when no health response arrived', () => {
     const status = describeHealth(null)
     expect(status.backendConnected).toBe(false)
