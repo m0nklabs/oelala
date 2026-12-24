@@ -164,6 +164,35 @@ class MediaRecord:
         }
 
 
+# Fixed extension map for idempotent upload paths. Python's mimetypes table
+# (and /etc/mime.types) varies across hosts/images (e.g. .jpg vs .jpe), so the
+# deterministic path must not depend on it; unknown types fall back to the
+# caller's filename suffix.
+_IDEMPOTENT_MIME_EXTENSIONS = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-matroska": ".mkv",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "audio/mpeg": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+}
+
+
+def _idempotent_extension(mime_type: Optional[str]) -> Optional[str]:
+    """Return a fixed extension for a known MIME type (parameters ignored)."""
+    base = (mime_type or "").split(";", 1)[0].strip().lower()
+    return _IDEMPOTENT_MIME_EXTENSIONS.get(base)
+
+
 class MediaService:
     """
     Unified media service that syncs MinIO storage with Supabase metadata.
@@ -379,13 +408,10 @@ class MediaService:
         media_type = self._detect_media_type(mime_type)
         path_filename = filename
         if idempotency_key:
-            # Prefer the MIME-derived extension over the retry filename's suffix
-            # so the deterministic path does not depend on how the caller
-            # spells the filename on a later attempt.
-            ext = None
-            if mime_type and mime_type != "application/octet-stream":
-                ext = mimetypes.guess_extension(mime_type)
-            ext = ext or Path(filename).suffix
+            # Prefer the fixed MIME-derived extension over the retry filename's
+            # suffix so the deterministic path does not depend on how the caller
+            # spells the filename or on the host's mimetypes table.
+            ext = _idempotent_extension(mime_type) or Path(filename).suffix
             path_filename = f"{Path(filename).stem or 'media'}{ext}"
         storage_path = self._generate_storage_path(
             user_id, path_filename, media_type, idempotency_key=idempotency_key

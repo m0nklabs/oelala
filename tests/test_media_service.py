@@ -13,7 +13,12 @@ import sys
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src" / "backend"))
 
-from media_service import MediaService, MediaRecord, TIER_RETENTION_DAYS
+from media_service import (
+    MediaService,
+    MediaRecord,
+    TIER_RETENTION_DAYS,
+    _idempotent_extension,
+)
 
 
 class TestMediaRecord:
@@ -323,7 +328,7 @@ class TestMediaServiceUpload:
             user_id="user-abc",
             file_data=b"video bytes",
             filename="retried-output.webm",
-            mime_type="video/mp4",
+            mime_type="video/mp4; codecs=avc1",
             idempotency_key="prompt-789",
         )
 
@@ -342,6 +347,61 @@ class TestMediaServiceUpload:
         assert ".." not in path
         assert "/other-user/" not in path
         assert path.endswith(".mp4")
+
+    def test_idempotent_extension_mapping_is_fixed(self):
+        assert _idempotent_extension("image/jpeg") == ".jpg"
+        assert _idempotent_extension("VIDEO/MP4") == ".mp4"
+        assert _idempotent_extension("video/mp4; codecs=avc1") == ".mp4"
+        assert _idempotent_extension("application/octet-stream") is None
+        assert _idempotent_extension(None) is None
+
+    @pytest.mark.asyncio
+    async def test_comfyui_on_job_complete_async_uses_idempotent_storage_path(
+        self, tmp_path, monkeypatch
+    ):
+        import comfyui_client
+
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_storage = MagicMock()
+        mock_storage.put.return_value = {"hash": "abc123"}
+        service._storage_client = mock_storage
+
+        mock_http = AsyncMock()
+        tier_resp = MagicMock(status_code=200)
+        tier_resp.json.return_value = [{"tier": "free"}]
+        insert_resp = MagicMock(status_code=201)
+        insert_resp.json.return_value = [{"id": "record-caller"}]
+        mock_http.get = AsyncMock(return_value=tier_resp)
+        mock_http.post = AsyncMock(return_value=insert_resp)
+        service._http_client = mock_http
+
+        monkeypatch.setattr(comfyui_client, "get_media_service", lambda: service)
+        client = comfyui_client.ComfyUIClient(host="127.0.0.1", port=8188)
+        client.register_job(
+            "prompt-caller",
+            "user-abc",
+            prompt="a test clip",
+            settings={"job_type": "t2v", "model_name": "h3"},
+        )
+        output = tmp_path / "cloud-output.mp4"
+        output.write_bytes(b"video bytes")
+
+        storage_path = await client.on_job_complete_async(
+            "prompt-caller", str(output), "video"
+        )
+
+        assert storage_path == "users/user-abc/videos/prompt-caller.mp4"
+        assert storage_path.startswith("users/user-abc/")
+        assert mock_http.post.call_args.kwargs["params"] == {
+            "on_conflict": "user_id,storage_path"
+        }
+        assert mock_http.post.call_args.kwargs["json"]["workflow_id"] == (
+            "prompt-caller"
+        )
+        assert not output.exists()
 
 
 class TestMediaServiceDelete:
