@@ -205,11 +205,9 @@ class TestAutoUpload:
 
 async def test_on_job_complete_async_normalises_sync_fallback_path(monkeypatch):
     """Async fallback returns the full user path, not the legacy short path."""
-    import comfyui_client
-
     client = ComfyUIClient()
     client.register_job("fallback-prompt", "user-abc", "test", {})
-    monkeypatch.setattr(comfyui_client, "get_media_service", None)
+    monkeypatch.setattr("comfyui_client.get_media_service", None)
     monkeypatch.setattr(
         client,
         "on_job_complete",
@@ -227,7 +225,6 @@ async def test_on_job_complete_async_normalises_exception_fallback_path(
     monkeypatch, tmp_path
 ):
     """A MediaService failure falls back to sync and still returns the full path."""
-    import comfyui_client
 
     class _BrokenService:
         async def upload(self, **kwargs):
@@ -237,7 +234,7 @@ async def test_on_job_complete_async_normalises_exception_fallback_path(
     output = tmp_path / "clip.mp4"
     output.write_bytes(b"video bytes")
     client.register_job("boom-prompt", "user-abc", "test", {})
-    monkeypatch.setattr(comfyui_client, "get_media_service", lambda: _BrokenService())
+    monkeypatch.setattr("comfyui_client.get_media_service", lambda: _BrokenService())
     monkeypatch.setattr(
         client,
         "on_job_complete",
