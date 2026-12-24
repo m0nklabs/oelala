@@ -6,6 +6,7 @@ media API were fine.  The backend must stay healthy and answer quickly, with
 ComfyUI exposed as a separate component flag.
 """
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -114,11 +115,14 @@ async def test_health_survives_failing_runpod_probe(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_health_bounds_hanging_runpod_probe(monkeypatch):
+    import threading
     import time
+
+    release = threading.Event()
 
     class _HangingRunpod:
         def is_available(self) -> bool:
-            time.sleep(1.0)
+            release.wait(timeout=1.0)
             return True
 
     monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.3)
@@ -138,6 +142,45 @@ async def test_health_bounds_hanging_runpod_probe(monkeypatch):
     assert body["runpod_available"] is False
     assert body["degraded"] is True
     assert elapsed < 0.6
+
+    release.set()
+    deadline = time.monotonic() + 1.0
+    while app_module._runpod_probe_lock.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not app_module._runpod_probe_lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_health_limits_inflight_runpod_probes(monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    calls = []
+
+    class _HangingRunpod:
+        def is_available(self) -> bool:
+            calls.append(1)
+            release.wait(timeout=1.0)
+            return True
+
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
+    monkeypatch.setattr(app_module, "_runpod", _HangingRunpod())
+
+    first, second = await asyncio.gather(
+        app_module.health_check(), app_module.health_check()
+    )
+
+    assert len(calls) == 1
+    assert first["runpod_available"] is False
+    assert second["runpod_available"] is False
+
+    release.set()
+    deadline = time.monotonic() + 1.0
+    while app_module._runpod_probe_lock.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not app_module._runpod_probe_lock.locked()
 
 
 @pytest.mark.asyncio
@@ -173,6 +216,11 @@ async def test_health_bounds_both_probes_concurrently(monkeypatch):
     assert body["degraded"] is True
     # Sequential probes would take ~2 * timeout (0.6s); concurrent ~0.3s.
     assert elapsed < app_module.HEALTH_COMFYUI_TIMEOUT_SECONDS * 1.7
+
+    deadline = time.monotonic() + 1.0
+    while app_module._runpod_probe_lock.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not app_module._runpod_probe_lock.locked()
 
 
 @pytest.mark.parametrize(

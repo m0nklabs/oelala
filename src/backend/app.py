@@ -4940,6 +4940,17 @@ def _positive_float_env(name: str, default: float) -> float:
 
 
 HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
+_runpod_probe_lock = threading.Lock()
+
+
+def _runpod_probe_once() -> bool:
+    """Single-flight RunPod probe: skip while a previous probe is still stuck."""
+    if not _runpod or not _runpod_probe_lock.acquire(blocking=False):
+        return False
+    try:
+        return bool(_runpod.is_available())
+    finally:
+        _runpod_probe_lock.release()
 
 
 @app.get("/health")
@@ -4970,15 +4981,14 @@ async def health_check():
             return False
 
     async def _probe_runpod() -> bool:
-        if not _runpod:
-            return False
         try:
             # RunPodClient.is_available() only checks configuration booleans
             # (no network call), but keep the wall-clock bound for any future
-            # blocking implementation.
+            # blocking implementation. _runpod_probe_once() is single-flight so
+            # a stuck probe cannot pile up one executor thread per /health poll.
             return bool(
                 await asyncio.wait_for(
-                    asyncio.to_thread(_runpod.is_available),
+                    asyncio.to_thread(_runpod_probe_once),
                     timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS,
                 )
             )
