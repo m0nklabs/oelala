@@ -96,20 +96,9 @@ class ImageUpscaleAdapter(GenerationAdapter):
 
         client = self._get_comfyui()
 
-        # Upload the input image to ComfyUI and get a filename back.
-        # Falls back to raw value if upload method is not available
-        # (e.g. when the image is already a filename on disk).
+        # ComfyUIClient has no upload_image_from_b64 helper: the router
+        # pre-uploads the input, so this value is already a filename.
         image_name = req.input_images[0]
-        if hasattr(client, "upload_image_from_b64"):
-            image_name = await asyncio.to_thread(
-                client.upload_image_from_b64, req.input_images[0]
-            )
-        else:
-            logger.warning(
-                "⚠️ ComfyUI client has no upload_image_from_b64 — "
-                "assuming input_images[0] is already a filename"
-            )
-
         self._uploaded_image_name = image_name
         workflow = self.build_workflow(req)
         prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)

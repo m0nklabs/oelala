@@ -119,30 +119,10 @@ class LipSyncAdapter(GenerationAdapter):
 
         client = self._get_comfyui()
 
-        # Upload video/audio to ComfyUI input folder and get filenames back.
-        # Falls back to raw value if upload methods are not available
-        # (e.g. when the inputs are already filenames on disk).
+        # ComfyUIClient has no *_from_b64 helpers: the router pre-uploads the
+        # inputs, so these values are already filenames on the ComfyUI server.
         video_name = req.input_video
-        if hasattr(client, "upload_video_from_b64"):
-            video_name = await asyncio.to_thread(
-                client.upload_video_from_b64, req.input_video
-            )
-        else:
-            logger.warning(
-                "⚠️ ComfyUI client has no upload_video_from_b64 — "
-                "assuming input_video is already a filename"
-            )
-
         audio_name = req.input_audio
-        if hasattr(client, "upload_audio_from_b64"):
-            audio_name = await asyncio.to_thread(
-                client.upload_audio_from_b64, req.input_audio
-            )
-        else:
-            logger.warning(
-                "⚠️ ComfyUI client has no upload_audio_from_b64 — "
-                "assuming input_audio is already a filename"
-            )
 
         self._uploaded_video_name = video_name
         self._uploaded_audio_name = audio_name
