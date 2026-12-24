@@ -1,0 +1,11 @@
+### Fixed
+
+- Cron jobs resolve `~`/`$HOME` against the passwd home of the crontab owner (per-user spool
+  filename) or the username field of a system crontab (`/etc/crontab`, `/etc/cron.d/*`) instead
+  of the auditor's shell home. An unresolvable owner home is reported as unaudited rather than
+  silently checked against `$HOME`.
+- `~user` paths consult the passwd database for the real home before falling back to synthetic
+  `/home/<user>` and `/Users/<user>` candidates, so users with nonstandard homes are found.
+- While `~/.local` stays pruned as vendor/cache policy, regular files under `~/.local/bin` and
+  `~/.local/share/applications` are content-scanned for scripts and desktop entries that name
+  live paths.

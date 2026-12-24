@@ -5715,6 +5715,38 @@ def test_editable_install_pointer_files_in_pruned_dirs_are_inspected(tmp_path):
     ), linked_hits
 
 
+def test_local_user_scripts_and_desktop_entries_are_content_scanned(tmp_path):
+    """`~/.local/bin` scripts and `~/.local/share/applications` entries name live paths."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    home = tmp_path / "home"
+    script = _write(
+        home / ".local" / "bin" / "start", f"#!/bin/sh\nexec {old}/bin/app\n"
+    )
+    desktop = _write(
+        home / ".local" / "share" / "applications" / "app.desktop",
+        f"[Desktop Entry]\nExec={old}/bin/app\n",
+    )
+    _write(
+        home / ".local" / "lib" / "python3.14" / "site-packages" / "pkg" / "data.txt",
+        f"{old}/data\n",
+    )
+
+    hits = audit.scan_tree(home, str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(script) and hit["line"] == 2
+        for hit in hits
+    ), hits
+    assert any(
+        not hit.get("status") and hit["file"] == str(desktop) and hit["line"] == 2
+        for hit in hits
+    ), hits
+    assert not any(
+        str(hit.get("file", "")).endswith("site-packages/pkg/data.txt") for hit in hits
+    ), hits
+
+
 def test_repo_venv_pointer_files_are_inspected(tmp_path):
     old = tmp_path / "old-checkout"
     media = old / "media"
@@ -5774,6 +5806,95 @@ def test_a_per_user_cron_spool_file_is_scanned(tmp_path):
 
     assert any(
         not hit.get("status") and hit["file"] == str(job) for hit in hits
+    ), hits
+
+
+def _fake_passwd_home(monkeypatch, home, user):
+    """Make ``_safe_expanduser("~user")`` return ``home`` like a passwd lookup would."""
+    real_safe_expanduser = audit._safe_expanduser
+
+    def fake_expanduser(value):
+        if str(value) == "~" + user:
+            return home, None
+        return real_safe_expanduser(value)
+
+    monkeypatch.setattr(audit, "_safe_expanduser", fake_expanduser)
+
+
+def test_a_per_user_cron_spool_resolves_tilde_against_the_owner_home(
+    tmp_path, monkeypatch
+):
+    """`~` in www-data's spool is www-data's home, not the auditor's `$HOME`."""
+    home = tmp_path / "var" / "www"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    _fake_passwd_home(monkeypatch, home, "www-data")
+    spool = tmp_path / "spool" / "cron" / "crontabs"
+    job = _write(spool / "www-data", "0 4 * * * ~/oelala/run.sh\n")
+
+    hits = audit.scan_cron([str(spool)], [], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(job) and hit["line"] == 1
+        for hit in hits
+    ), hits
+
+
+def test_a_system_crontab_username_resolves_tilde_against_that_users_home(
+    tmp_path, monkeypatch
+):
+    """`0 4 * * * www-data ~/oelala/run.sh` uses www-data's passwd home."""
+    home = tmp_path / "var" / "www"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    _fake_passwd_home(monkeypatch, home, "www-data")
+    cron_d = tmp_path / "etc" / "cron.d"
+    job = _write(cron_d / "app", "0 4 * * * www-data ~/oelala/run.sh\n")
+
+    hits = audit.scan_cron([str(cron_d)], [], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(job) and hit["line"] == 1
+        for hit in hits
+    ), hits
+
+
+def test_an_unresolvable_cron_owner_home_is_reported_unaudited(
+    tmp_path, monkeypatch
+):
+    """A known spool owner without a passwd home must not resolve `~` against the auditor's."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    spool = tmp_path / "spool" / "cron" / "crontabs"
+    job = _write(spool / "ghost", "0 4 * * * ~/oelala/run.sh\n")
+
+    hits = audit.scan_cron([str(spool)], [], str(old))
+
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(job)
+        and "NOT audited" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+
+
+def test_tilde_user_home_uses_the_passwd_database(tmp_path, monkeypatch):
+    """`~www-data/...` resolves via passwd, not only synthetic `/home/<user>` paths."""
+    home = tmp_path / "var" / "www"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    _fake_passwd_home(monkeypatch, home, "www-data")
+
+    resolved = audit._resolve_tilde_path("~www-data/oelala/run.sh", ())
+
+    assert str(old / "run.sh") in resolved, resolved
+    hits = audit.scan_cron([], ["0 4 * * * ~www-data/oelala/run.sh"], str(old))
+    assert any(
+        not hit.get("status") and hit["file"] == "crontab" for hit in hits
     ), hits
 
 

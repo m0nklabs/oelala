@@ -304,6 +304,9 @@ REPO_VENDOR_DIR_NAMES = frozenset(REPO_SEARCH_SKIP - {".git"})
 POINTER_DIR_NAMES = frozenset({".venv", "venv", "venvs", "site-packages", ".local"})
 #: Editable-install / venv pointer files inside those trees.
 POINTER_FILE_NAMES = frozenset({"pyvenv.cfg", "direct_url.json"})
+#: Subdirectories of a pruned ``.local`` tree whose regular files are user scripts and desktop
+#: entries that routinely name live paths outside the home; they are content-scanned anyway.
+LOCAL_USER_CONTENT_SUBDIRS = (("bin",), ("share", "applications"))
 MAX_POINTER_ENTRIES = 20000
 MAX_POINTER_DIRECTORIES = 20000
 
@@ -512,14 +515,25 @@ def _resolve_home_variable(value: str, homes: tuple[str, ...]) -> list[str]:
     return resolved
 
 
+def _passwd_home(user: str) -> str:
+    """The home directory the passwd database records for ``user``, or ``""``."""
+    expanded, _error = _safe_expanduser("~" + user)
+    if expanded is None:
+        return ""
+    text = str(expanded)
+    if text.startswith("~") or not text.startswith("/"):
+        return ""
+    return _collapse_leading_slashes(os.path.normpath(text))
+
+
 def _resolve_tilde_path(value: str, homes: tuple[str, ...]) -> list[str]:
     """Expand a leading ``~`` against every audited home root.
 
     ``~/rest`` uses each known home root (including the explicit ``--home``); ``~user/rest``
-    additionally keeps the standard ``/home``/``/Users`` layout fallback for users without a
-    known audited root. The process ``$HOME`` is intentionally not the only source: a root audit
-    with ``HOME=/root`` and ``--home /home/flip`` must inspect ``~/active`` against
-    ``/home/flip``.
+    resolves the real home from the passwd database first and additionally keeps the standard
+    ``/home``/``/Users`` layout fallback for users without a known audited root. The process
+    ``$HOME`` is intentionally not the only source: a root audit with ``HOME=/root`` and
+    ``--home /home/flip`` must inspect ``~/active`` against ``/home/flip``.
     """
     if not value.startswith("~"):
         return []
@@ -535,6 +549,11 @@ def _resolve_tilde_path(value: str, homes: tuple[str, ...]) -> list[str]:
     if not user_part or user_part.startswith("."):
         return []
     resolved = []
+    passwd_home = _passwd_home(user_part)
+    if passwd_home:
+        candidate = passwd_home if not rest else passwd_home.rstrip("/") + "/" + rest
+        if candidate not in resolved:
+            resolved.append(candidate)
     for home in homes:
         if Path(home).name == user_part:
             candidate = home if not rest else home.rstrip("/") + "/" + rest
@@ -4358,6 +4377,56 @@ def _cron_command_paths(line: str) -> list[str]:
     return paths
 
 
+def _cron_file_owner(path: Path) -> str:
+    """The user whose crontab a per-user spool file holds, or ``""``."""
+    parts = path.parts
+    if len(parts) < 2:
+        return ""
+    if parts[-2] in {"crontabs", "tabs"}:
+        return parts[-1]
+    if parts[-2] == "cron" and "spool" in parts[:-2]:
+        return parts[-1]
+    return ""
+
+
+def _cron_system_crontab(path: Path) -> bool:
+    """True for system crontab files whose job lines carry a username field."""
+    return path.name == "crontab" or path.parent.name == "cron.d"
+
+
+def _cron_job_user(line: str, system_user_field: bool) -> str:
+    """The username from a system-crontab job line, or ``""`` when absent or malformed."""
+    if not system_user_field:
+        return ""
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or CRON_ENV_ASSIGNMENT.match(stripped):
+        return ""
+    if stripped[0] == "@":
+        fields = stripped.split(None, 3)
+        if len(fields) < 3 or fields[0].lower() not in CRON_MACROS:
+            return ""
+        if len(fields) >= 4 and fields[1].isdigit():
+            return ""  # anacron macro line: no username field
+        user = fields[1]
+    else:
+        anacron_fields = stripped.split(None, 3)
+        if (
+            len(anacron_fields) >= 4
+            and anacron_fields[0].isdigit()
+            and anacron_fields[1].isdigit()
+        ):
+            cron_fields = stripped.split(None, 5)
+            if len(cron_fields) < 6 or not _looks_like_cron_schedule(cron_fields[:5]):
+                return ""  # anacron numeric line: no username field
+        fields = stripped.split(None, 6)
+        if len(fields) < 6:
+            return ""
+        user = fields[5]
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", user):
+        return ""
+    return user
+
+
 def _cron_line_hits(
     line: str,
     number: int,
@@ -4365,13 +4434,25 @@ def _cron_line_hits(
     needle: str,
     seen_exec: set[str],
     home_root=None,
+    cron_user: str | None = None,
+    system_user_field: bool = False,
 ) -> list[dict]:
     """Inspect execution paths of one cron job line that did not match the needle literally."""
     hits: list[dict] = []
     line_matched_literally = _matches(line, needle)
+    user = cron_user or (
+        _cron_job_user(line, system_user_field) if system_user_field else ""
+    )
+    owner_home = _passwd_home(user) if user else ""
+    if user:
+        # A job owned by a known user expands `~`/`$HOME` against that user's passwd home,
+        # never against the auditor's shell home; an unresolvable owner home is unaudited.
+        homes: tuple[str, ...] = (owner_home,) if owner_home else ()
+    else:
+        homes = _home_roots(home_root)
     for value in _cron_command_paths(line):
         if _is_home_variable_path(value):
-            resolved_homes = _resolve_home_variable(value, _home_roots(home_root))
+            resolved_homes = _resolve_home_variable(value, homes)
             if not resolved_homes:
                 if not line_matched_literally:
                     hits.append(
@@ -4391,7 +4472,7 @@ def _cron_line_hits(
         else:
             if value.startswith("~"):
                 resolved_tilde = _resolve_tilde_path(
-                    value, _home_roots(home_root)
+                    value, homes
                 )
                 if not resolved_tilde:
                     if not line_matched_literally:
@@ -4617,6 +4698,8 @@ def scan_file(
             )
     if cron_semantics:
         cron_seen = seen_cron if seen_cron is not None else set()
+        cron_user = _cron_file_owner(path)
+        system_user_field = _cron_system_crontab(path)
         for number, line in enumerate(text.splitlines(), start=1):
             if _matches(line, needle):
                 continue  # the literal line scan already reports this line
@@ -4628,7 +4711,103 @@ def scan_file(
                     needle,
                     cron_seen,
                     home_root=home_root,
+                    cron_user=cron_user,
+                    system_user_field=system_user_field,
                 )
+            )
+    return hits
+
+
+def _scan_local_user_files(
+    local_root: Path,
+    needle: str,
+    exclude_paths: list[Path],
+    *,
+    home_root=None,
+) -> list[dict]:
+    """Content-scan regular files under ``.local/bin`` and ``.local/share/applications``.
+
+    ``.local`` stays pruned as vendor/cache policy, but scripts in ``bin`` and desktop entries in
+    ``share/applications`` routinely reference paths outside the home. Symlinks are already
+    inspected by ``_scan_pointer_tree``; this scans the regular files it does not read.
+    """
+    hits: list[dict] = []
+
+    def excluded(path: Path) -> bool:
+        return any(path == item or item in path.parents for item in exclude_paths)
+
+    for subdirs in LOCAL_USER_CONTENT_SUBDIRS:
+        start = local_root.joinpath(*subdirs)
+        if excluded(start):
+            continue
+        info, error = _stat_or_none(start)
+        if error is not None:
+            hits.append(
+                {
+                    "file": str(start),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"user application directory could not be examined "
+                        f"({error.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+            continue
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            continue
+        unreadable: list[str] = []
+
+        def on_error(err: OSError) -> None:
+            unreadable.append(str(getattr(err, "filename", "?")))
+
+        for dirpath, dirnames, filenames in os.walk(start, onerror=on_error):
+            current = Path(dirpath)
+            if excluded(current):
+                dirnames[:] = []
+                continue
+            dirnames[:] = [name for name in dirnames if not excluded(current / name)]
+            for name in filenames:
+                path = current / name
+                if excluded(path):
+                    continue
+                file_info, file_error = _lstat_or_none(path)
+                if file_error is not None:
+                    hits.append(
+                        {
+                            "file": str(path),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"user application file could not be examined "
+                                f"({file_error.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+                    continue
+                if file_info is None or not stat.S_ISREG(file_info.st_mode):
+                    # Symlinks were inspected by _scan_pointer_tree; sockets/FIFOs are not files.
+                    continue
+                hits.extend(
+                    scan_file(
+                        path,
+                        needle,
+                        check_links=False,
+                        unit_semantics=False,
+                        home_root=home_root,
+                    )
+                )
+        if unreadable:
+            hits.append(
+                {
+                    "file": f"{start}/<{len(unreadable)} unreadable directories>",
+                    "status": True,
+                    "line": 0,
+                    "text": (
+                        "user application directories could not be listed: "
+                        + ", ".join(unreadable[:5])
+                    ),
+                }
             )
     return hits
 
@@ -4733,6 +4912,15 @@ def scan_tree(
                             home_root=home_root,
                         )
                     )
+                    if name == ".local":
+                        hits.extend(
+                            _scan_local_user_files(
+                                candidate,
+                                needle,
+                                exclude_paths,
+                                home_root=home_root,
+                            )
+                        )
                 else:
                     if name not in SKIP_DIR_NAMES:
                         linked_dirs.append(str(candidate))
@@ -4752,6 +4940,15 @@ def scan_tree(
                         home_root=home_root,
                     )
                 )
+                if name == ".local":
+                    hits.extend(
+                        _scan_local_user_files(
+                            candidate,
+                            needle,
+                            exclude_paths,
+                            home_root=home_root,
+                        )
+                    )
         skipped_dirs += sum(1 for d in dirnames if d in SKIP_DIR_NAMES)
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIR_NAMES]
         current = Path(dirpath)
