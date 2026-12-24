@@ -125,7 +125,9 @@ async def test_health_bounds_hanging_runpod_probe(monkeypatch):
             release.wait(timeout=1.0)
             return True
 
-    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.3)
+    # Lowering HEALTH_COMFYUI_TIMEOUT must not shrink the RunPod probe bound.
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 5.0)
+    monkeypatch.setattr(app_module, "HEALTH_RUNPOD_TIMEOUT_SECONDS", 0.3)
     monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
     monkeypatch.setattr(app_module, "_runpod", _HangingRunpod())
 
@@ -164,7 +166,7 @@ async def test_health_limits_inflight_runpod_probes(monkeypatch):
             release.wait(timeout=1.0)
             return True
 
-    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(app_module, "HEALTH_RUNPOD_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
     monkeypatch.setattr(app_module, "_runpod", _HangingRunpod())
 
@@ -198,6 +200,7 @@ async def test_health_bounds_both_probes_concurrently(monkeypatch):
             return True
 
     monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(app_module, "HEALTH_RUNPOD_TIMEOUT_SECONDS", 0.3)
     monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _SlowComfy())
     monkeypatch.setattr(app_module, "_runpod", _SlowRunpod())
 
@@ -221,6 +224,10 @@ async def test_health_bounds_both_probes_concurrently(monkeypatch):
     while app_module._runpod_probe_lock.locked() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not app_module._runpod_probe_lock.locked()
+    with app_module._comfyui_probe_cond:
+        assert app_module._comfyui_probe_cond.wait_for(
+            lambda: not app_module._comfyui_probe_inflight, timeout=1.0
+        )
 
 
 @pytest.mark.asyncio
@@ -397,6 +404,28 @@ async def test_health_comfyui_probe_grace_keeps_near_limit_result(monkeypatch):
 
     assert body["comfyui_available"] is True
     assert body["degraded"] is False
+
+
+def test_comfyui_probe_resets_state_after_base_exception(monkeypatch):
+    class _ExitingComfy:
+        def is_available(self, timeout: float = 5) -> bool:
+            raise SystemExit("probe aborted")
+
+    calls = []
+
+    class _HealthyComfy:
+        def is_available(self, timeout: float = 5) -> bool:
+            calls.append(timeout)
+            return True
+
+    clients = iter([_ExitingComfy(), _HealthyComfy()])
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: next(clients))
+
+    with pytest.raises(SystemExit):
+        app_module._comfyui_probe_once()
+    assert not app_module._comfyui_probe_inflight
+    assert app_module._comfyui_probe_once() is True
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(

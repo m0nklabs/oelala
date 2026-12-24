@@ -4942,6 +4942,7 @@ def _positive_float_env(name: str, default: float) -> float:
 
 
 HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
+HEALTH_RUNPOD_TIMEOUT_SECONDS = _positive_float_env("HEALTH_RUNPOD_TIMEOUT", 1.0)
 # Scheduling headroom for the outer wait_for so a probe that finishes close to
 # the client timeout is not discarded while the worker thread is still returning.
 HEALTH_PROBE_GRACE_SECONDS = 0.1
@@ -4976,6 +4977,7 @@ def _comfyui_probe_once() -> bool:
                 return False
             return _comfyui_probe_result
         _comfyui_probe_inflight = True
+    result = False
     try:
         factory = get_comfyui_client
         client = factory() if factory else None
@@ -4984,10 +4986,11 @@ def _comfyui_probe_once() -> bool:
         )
     except Exception:
         result = False
-    with _comfyui_probe_cond:
-        _comfyui_probe_result = result
-        _comfyui_probe_inflight = False
-        _comfyui_probe_cond.notify_all()
+    finally:
+        with _comfyui_probe_cond:
+            _comfyui_probe_result = result
+            _comfyui_probe_inflight = False
+            _comfyui_probe_cond.notify_all()
     return result
 
 
@@ -5024,7 +5027,7 @@ async def health_check():
             return bool(
                 await asyncio.wait_for(
                     asyncio.to_thread(_runpod_probe_once),
-                    timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS,
+                    timeout=HEALTH_RUNPOD_TIMEOUT_SECONDS,
                 )
             )
         except Exception:
