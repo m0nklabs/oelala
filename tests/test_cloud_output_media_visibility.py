@@ -79,6 +79,25 @@ def _completed_runpod_job():
     )
 
 
+def _completed_runpod_image_job():
+    """Minimal completed RunPod job returning an image."""
+    return SimpleNamespace(
+        status="COMPLETED",
+        output={
+            "files": [
+                {
+                    "data": base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"x" * 32).decode(),
+                    "filename": "cloud_out.png",
+                    "type": "image/png",
+                }
+            ],
+            "logs": "worker finished",
+        },
+        error=None,
+        execution_time_s=4.2,
+    )
+
+
 @pytest.fixture
 def cloud_env(monkeypatch):
     """Isolate the handler from storage, ComfyUI, persistence and websockets."""
@@ -108,7 +127,9 @@ def cloud_env(monkeypatch):
     monkeypatch.setattr(backend, "_persist_cloud_jobs", lambda: None)
     monkeypatch.setattr(backend, "record_generation_complete", lambda *a, **k: None)
     monkeypatch.setattr(backend, "_save_cloud_logs", lambda *a, **k: None)
-    monkeypatch.setattr(backend, "ws_manager", None)
+    ws_manager = MagicMock()
+    ws_manager.broadcast_to_user = AsyncMock()
+    monkeypatch.setattr(backend, "ws_manager", ws_manager)
     monkeypatch.setattr(backend, "_cloud_completed_cache", {})
     monkeypatch.setattr(backend, "active_jobs", {prompt_id: {"status": "running"}})
     monkeypatch.setattr(backend, "_runpod", runpod)
@@ -119,11 +140,12 @@ def cloud_env(monkeypatch):
         storage=storage,
         comfyui=comfyui,
         runpod=runpod,
+        ws_manager=ws_manager,
     )
 
 
 async def test_completed_cloud_job_uploads_to_authenticated_user(cloud_env):
-    """The finished output is uploaded for the job's user, not a placeholder."""
+    """The finished output advertises its durable user-storage URL, not staging."""
     result = await backend._handle_cloud_job_status(
         cloud_env.prompt_id, cloud_env.job_info
     )
@@ -131,6 +153,12 @@ async def test_completed_cloud_job_uploads_to_authenticated_user(cloud_env):
     assert result["status"] == "completed"
     assert result["storage_path"] == USER_STORAGE_PATH
     assert result["signed_url"] == f"https://signed.test/{USER_STORAGE_PATH}"
+
+    expected_url = "/user/media/videos/cloud_out.mp4"
+    assert result["output_video"] == expected_url
+    assert result["output_image"] is None
+    assert result["url"] == expected_url
+    assert "/media/generated/" not in result["output_video"]
 
     # The authenticated user id is what the upload is scoped to.
     register_kwargs = cloud_env.comfyui.register_job.call_args.kwargs
@@ -144,6 +172,129 @@ async def test_completed_cloud_job_uploads_to_authenticated_user(cloud_env):
     # Staging copy is written first, then removed once user storage has it.
     assert cloud_env.storage.put.call_args.args[0] == "generated"
     assert cloud_env.storage.delete.call_count == 1
+
+    # The WebSocket push carries the same reachable URL as the stored result.
+    cloud_env.ws_manager.broadcast_to_user.assert_awaited_once()
+    user_id, event, payload = cloud_env.ws_manager.broadcast_to_user.call_args.args
+    assert user_id == USER_ID
+    assert event == "job_complete"
+    assert payload["output_video"] == expected_url
+    assert payload["output_image"] is None
+    assert payload["url"] == expected_url
+    assert payload["storage_path"] == USER_STORAGE_PATH
+
+
+async def test_completed_cloud_image_job_uses_image_media_url(cloud_env):
+    """Image outputs use the plural storage segment the route serves."""
+    cloud_env.runpod.get_job_status = AsyncMock(
+        return_value=_completed_runpod_image_job()
+    )
+    image_path = f"users/{USER_ID}/images/cloud_out.png"
+    cloud_env.comfyui.on_job_complete_async = AsyncMock(return_value=image_path)
+
+    result = await backend._handle_cloud_job_status(
+        cloud_env.prompt_id, cloud_env.job_info
+    )
+
+    assert result["status"] == "completed"
+    assert result["storage_path"] == image_path
+    assert result["output_image"] == "/user/media/images/cloud_out.png"
+    assert result["output_video"] is None
+    assert result["url"] == "/user/media/images/cloud_out.png"
+    upload_args = cloud_env.comfyui.on_job_complete_async.call_args.args
+    assert upload_args[2] == "image"
+    cloud_env.storage.delete.assert_called_once()
+
+
+async def test_completed_cloud_job_handles_sync_fallback_storage_path(cloud_env):
+    """The legacy sync uploader returns ``<type>/<file>``; still map it."""
+    legacy_path = "videos/legacy_cloud.mp4"
+    cloud_env.comfyui.on_job_complete_async = AsyncMock(return_value=legacy_path)
+
+    result = await backend._handle_cloud_job_status(
+        cloud_env.prompt_id, cloud_env.job_info
+    )
+
+    assert result["status"] == "completed"
+    assert result["storage_path"] == legacy_path
+    assert result["output_video"] == "/user/media/videos/legacy_cloud.mp4"
+    assert result["url"] == "/user/media/videos/legacy_cloud.mp4"
+    cloud_env.storage.delete.assert_called_once()
+
+
+async def test_completed_cloud_job_survives_signed_url_failure(cloud_env, monkeypatch):
+    """A signing failure must not hide the already-uploaded stable URL."""
+
+    def _fail_signing(path, expires_in=0):
+        raise RuntimeError("storage signing unavailable")
+
+    monkeypatch.setattr(backend, "get_signed_media_url", _fail_signing)
+
+    result = await backend._handle_cloud_job_status(
+        cloud_env.prompt_id, cloud_env.job_info
+    )
+
+    assert result["status"] == "completed"
+    assert result["signed_url"] is None
+    assert result["output_video"] == "/user/media/videos/cloud_out.mp4"
+    assert result["url"] == "/user/media/videos/cloud_out.mp4"
+    cloud_env.storage.delete.assert_called_once()
+
+
+async def test_cloud_job_keeps_staging_when_stable_url_is_unknown(cloud_env):
+    """Never delete the file the advertised fallback URL still points to."""
+    unmapped_path = "generated/mystery/output.mp4"
+    cloud_env.comfyui.on_job_complete_async = AsyncMock(return_value=unmapped_path)
+
+    result = await backend._handle_cloud_job_status(
+        cloud_env.prompt_id, cloud_env.job_info
+    )
+
+    assert result["status"] == "completed"
+    assert result["storage_path"] == unmapped_path
+    assert result["output_video"].startswith("/media/generated/cloud-minimaxh3/")
+    cloud_env.storage.delete.assert_not_called()
+
+
+async def test_cloud_job_keeps_staging_for_foreign_owner_storage_path(cloud_env):
+    """Only a storage path owned by the job's user may replace the staging URL."""
+    foreign_path = "users/another-user/videos/cloud_out.mp4"
+    cloud_env.comfyui.on_job_complete_async = AsyncMock(return_value=foreign_path)
+
+    result = await backend._handle_cloud_job_status(
+        cloud_env.prompt_id, cloud_env.job_info
+    )
+
+    assert result["status"] == "completed"
+    assert result["storage_path"] == foreign_path
+    assert result["output_video"].startswith("/media/generated/cloud-minimaxh3/")
+    cloud_env.storage.delete.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("storage_path", "expected"),
+    [
+        (f"users/{USER_ID}/videos/clip.mp4", "/user/media/videos/clip.mp4"),
+        ("videos/clip.mp4", "/user/media/videos/clip.mp4"),
+        (f"users/{USER_ID}/images/clip.png", "/user/media/images/clip.png"),
+        ("users/None/videos/clip.mp4", None),
+        ("users/null/images/clip.png", None),
+        ("audios/clip.mp3", None),
+        ("generated/cloud-minimaxh3/clip.mp4", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_user_media_url_from_storage_path(storage_path, expected):
+    assert backend._user_media_url_from_storage_path(storage_path) == expected
+
+
+def test_user_media_url_from_storage_path_checks_expected_owner():
+    path = f"users/{USER_ID}/videos/clip.mp4"
+    assert backend._user_media_url_from_storage_path(path, USER_ID) == (
+        "/user/media/videos/clip.mp4"
+    )
+    assert backend._user_media_url_from_storage_path(path, "other-user") is None
 
 
 async def test_cloud_job_stays_running_when_user_upload_fails(cloud_env):

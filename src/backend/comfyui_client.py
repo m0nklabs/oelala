@@ -2297,7 +2297,15 @@ class ComfyUIClient:
         """
         if get_media_service is None:
             logger.warning("⚠️ MediaService not available, falling back to sync upload")
-            return self.on_job_complete(prompt_id, output_path, output_type)
+            metadata = self.get_job_metadata(prompt_id) or {}
+            owner_id = metadata.get("user_id")
+            storage_path = self.on_job_complete(prompt_id, output_path, output_type)
+            if storage_path and owner_id and not storage_path.startswith("users/"):
+                # on_job_complete returns "{media_type}/{filename}"; normalise
+                # it to the full storage path this async API promises so
+                # signed-URL generation resolves the user bucket correctly.
+                storage_path = f"users/{owner_id}/{storage_path}"
+            return storage_path
 
         # Get job metadata
         metadata = self.get_job_metadata(prompt_id)
@@ -2402,7 +2410,10 @@ class ComfyUIClient:
             logger.error(f"❌ Async upload failed for {prompt_id}: {e}")
             # Fallback to sync upload
             logger.info("🔄 Falling back to sync upload...")
-            return self.on_job_complete(prompt_id, output_path, output_type)
+            storage_path = self.on_job_complete(prompt_id, output_path, output_type)
+            if storage_path and user_id and not storage_path.startswith("users/"):
+                storage_path = f"users/{user_id}/{storage_path}"
+            return storage_path
 
     def wait_for_completion(
         self,
