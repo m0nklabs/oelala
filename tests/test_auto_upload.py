@@ -203,5 +203,53 @@ class TestAutoUpload:
             Path(test_file).unlink(missing_ok=True)
 
 
+async def test_on_job_complete_async_normalises_sync_fallback_path(monkeypatch):
+    """Async fallback returns the full user path, not the legacy short path."""
+    import comfyui_client
+
+    client = ComfyUIClient()
+    client.register_job("fallback-prompt", "user-abc", "test", {})
+    monkeypatch.setattr(comfyui_client, "get_media_service", None)
+    monkeypatch.setattr(
+        client,
+        "on_job_complete",
+        lambda prompt_id, output_path, output_type="video": "videos/legacy.mp4",
+    )
+
+    storage_path = await client.on_job_complete_async(
+        "fallback-prompt", "/tmp/whatever.mp4", "video"
+    )
+
+    assert storage_path == "users/user-abc/videos/legacy.mp4"
+
+
+async def test_on_job_complete_async_normalises_exception_fallback_path(
+    monkeypatch, tmp_path
+):
+    """A MediaService failure falls back to sync and still returns the full path."""
+    import comfyui_client
+
+    class _BrokenService:
+        async def upload(self, **kwargs):
+            raise RuntimeError("upload failed")
+
+    client = ComfyUIClient()
+    output = tmp_path / "clip.mp4"
+    output.write_bytes(b"video bytes")
+    client.register_job("boom-prompt", "user-abc", "test", {})
+    monkeypatch.setattr(comfyui_client, "get_media_service", lambda: _BrokenService())
+    monkeypatch.setattr(
+        client,
+        "on_job_complete",
+        lambda prompt_id, output_path, output_type="video": "videos/legacy.mp4",
+    )
+
+    storage_path = await client.on_job_complete_async(
+        "boom-prompt", str(output), "video"
+    )
+
+    assert storage_path == "users/user-abc/videos/legacy.mp4"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

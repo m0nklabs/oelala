@@ -1264,6 +1264,33 @@ def get_signed_media_url(storage_path: str, expires_in: int = 3600) -> str:
     return media_service.generate_signed_url(storage_path, expires_in)
 
 
+def _user_media_url_from_storage_path(storage_path: Optional[str]) -> Optional[str]:
+    """Map a stored user file to the stable authenticated ``/user/media`` URL.
+
+    MediaService uploads live at ``users/{user_id}/{media_type}/{filename}``;
+    the legacy sync uploader returns ``{media_type}/{filename}`` for the same
+    object. ``GET /user/media/{media_type}/{filename}`` serves bucket
+    ``users/{user.id}`` under key ``{media_type}/{filename}``, so the URL must
+    keep the plural storage segment (``videos``/``images``) instead of the
+    singular generation type.
+
+    Returns ``None`` for an unrecognised path so callers can avoid deleting the
+    file that the advertised URL still points to.
+    """
+    if not storage_path:
+        return None
+    parts = [part for part in str(storage_path).replace("\\", "/").split("/") if part]
+    if len(parts) == 4 and parts[0] == "users":
+        media_type = parts[2]
+    elif len(parts) == 2:
+        media_type = parts[0]
+    else:
+        return None
+    if media_type not in ALLOWED_USER_MEDIA_TYPES:
+        return None
+    return f"/user/media/{media_type}/{parts[-1]}"
+
+
 # =============================================================================
 # API Endpoints
 # =============================================================================
@@ -3759,6 +3786,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
     output_video = None
     output_image = None
     saved_path = None
+    saved_output_type = None
 
     for i, f in enumerate(files):
         b64_data = f.get("data")
@@ -3790,9 +3818,11 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
             if "video" in mime:
                 output_video = f"/media/generated/cloud-{family}/{save_name}"
                 saved_path = f"generated/cloud-{family}/{save_name}"
+                saved_output_type = "video"
             elif "image" in mime:
                 output_image = f"/media/generated/cloud-{family}/{save_name}"
                 saved_path = f"generated/cloud-{family}/{save_name}"
+                saved_output_type = "image"
         except Exception as e:
             logger.error(f"☁️ Failed to save cloud output file {i}: {e}")
 
@@ -3833,24 +3863,46 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
                     },
                 )
 
-            output_type = "video" if output_video else "image"
+            output_type = saved_output_type or ("video" if output_video else "image")
+            staging_url = f"/media/{saved_path}"
             storage_path = await comfyui.on_job_complete_async(
                 prompt_id, str(saved_path), output_type
             )
             if storage_path:
                 logger.info(f"☁️ Auto-uploaded cloud output: {storage_path}")
-                signed_url = get_signed_media_url(storage_path, expires_in=86400)
                 upload_ok = True
-                # Remove staging copy — the file now lives in user storage
                 try:
-                    storage = get_storage_client()
-                    parts = saved_path.replace("\\", "/").split("/", 1)
-                    if len(parts) == 2:
-                        storage.delete(parts[0], parts[1])
-                        logger.info(f"🗑️ Removed staging copy: {saved_path}")
-                except Exception as cleanup_err:
+                    signed_url = get_signed_media_url(storage_path, expires_in=86400)
+                except Exception as sign_err:
                     logger.warning(
-                        f"⚠️ Failed to remove staging copy {saved_path}: {cleanup_err}"
+                        f"⚠️ Failed to sign uploaded cloud output {storage_path}: {sign_err}"
+                    )
+
+                stable_url = _user_media_url_from_storage_path(storage_path)
+                if stable_url:
+                    # Advertise the durable authenticated route; the staging
+                    # copy is removed below.
+                    if output_video == staging_url:
+                        output_video = stable_url
+                    elif output_image == staging_url:
+                        output_image = stable_url
+                    # Remove staging copy — the file now lives in user storage
+                    try:
+                        storage = get_storage_client()
+                        parts = saved_path.replace("\\", "/").split("/", 1)
+                        if len(parts) == 2:
+                            storage.delete(parts[0], parts[1])
+                            logger.info(f"🗑️ Removed staging copy: {saved_path}")
+                    except Exception as cleanup_err:
+                        logger.warning(
+                            f"⚠️ Failed to remove staging copy {saved_path}: {cleanup_err}"
+                        )
+                else:
+                    # Never advertise a URL we are about to delete. Keeping the
+                    # staging copy leaves the fallback URL reachable.
+                    logger.warning(
+                        f"⚠️ Keeping staging copy {saved_path}: storage path "
+                        f"{storage_path!r} has no stable /user/media URL"
                     )
     except Exception as e:
         logger.warning(f"☁️ Storage upload failed — will retry next poll cycle: {e}")
@@ -3877,12 +3929,13 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
     active_jobs[prompt_id]["_cloud_completed"] = True
     _persist_cloud_jobs()
 
+    output_url = output_video or output_image or signed_url
     result = {
         "prompt_id": prompt_id,
         "status": "completed",
         "output_video": output_video,
         "output_image": output_image,
-        "url": signed_url or output_video or output_image,
+        "url": output_url,
         "signed_url": signed_url,
         "storage_path": storage_path,
         "compute_target": "cloud",
@@ -3904,7 +3957,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
                     "prompt_id": prompt_id,
                     "output_video": output_video,
                     "output_image": output_image,
-                    "url": signed_url or output_video or output_image,
+                    "url": output_url,
                     "signed_url": signed_url,
                     "storage_path": storage_path,
                     "compute_target": "cloud",
