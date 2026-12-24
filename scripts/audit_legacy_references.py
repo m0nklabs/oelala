@@ -5120,7 +5120,7 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
             },
         ]
     for entry in entries:
-        if not entry.name.isdigit() or entry.name in {str(p) for p in SELF_PIDS}:
+        if not entry.name.isdecimal() or entry.name in {str(p) for p in SELF_PIDS}:
             continue
         cwd = ""
         try:

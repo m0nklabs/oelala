@@ -153,6 +153,16 @@ def test_a_fifo_cmdline_does_not_block_the_audit(tmp_path):
     assert completed.returncode == 0, completed.stderr
 
 
+def test_a_non_decimal_proc_entry_does_not_crash_the_scan(tmp_path):
+    """A Unicode non-decimal digit directory name is skipped, not fed to int()."""
+    proc = tmp_path / "proc"
+    weird = proc / "\u00b2"
+    weird.mkdir(parents=True)
+    (weird / "cmdline").write_bytes(b"sleep 1\x00")
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
 def test_an_oversized_cmdline_is_reported_not_slurped(tmp_path, monkeypatch):
     """A cmdline over the metadata bound must be bounded and reported, not read whole."""
     proc = tmp_path / "proc"
