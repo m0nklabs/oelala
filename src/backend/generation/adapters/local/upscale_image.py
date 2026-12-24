@@ -5,6 +5,7 @@ Supports multiple upscale models with optional face enhancement.
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 from typing import Any
@@ -100,7 +101,7 @@ class ImageUpscaleAdapter(GenerationAdapter):
         # (e.g. when the image is already a filename on disk).
         image_name = req.input_images[0]
         if hasattr(client, "upload_image_from_b64"):
-            image_name = client.upload_image_from_b64(req.input_images[0])
+            image_name = await asyncio.to_thread(client.upload_image_from_b64, req.input_images[0])
         else:
             logger.warning(
                 "⚠️ ComfyUI client has no upload_image_from_b64 — "
@@ -109,7 +110,7 @@ class ImageUpscaleAdapter(GenerationAdapter):
 
         self._uploaded_image_name = image_name
         workflow = self.build_workflow(req)
-        prompt_id = client.queue_prompt(workflow)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
 
         if not prompt_id:
             raise RuntimeError("Failed to queue upscale workflow")

@@ -5,6 +5,7 @@ Multiple preset modes: fast (lanczos), balanced (RealESRGAN), quality (SeedVR2).
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 import uuid
@@ -154,7 +155,7 @@ class VideoUpscaleAdapter(GenerationAdapter):
         model = self._resolve_model(req)
 
         workflow = self.build_workflow(req)
-        prompt_id = client.queue_prompt(workflow)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
         if not prompt_id:
             raise RuntimeError("Failed to queue video upscale workflow")
 

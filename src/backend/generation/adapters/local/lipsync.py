@@ -6,6 +6,7 @@ Uses VHS_LoadVideo + LoadAudio + LatentSyncNode pipeline.
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 from typing import Any
@@ -123,7 +124,7 @@ class LipSyncAdapter(GenerationAdapter):
         # (e.g. when the inputs are already filenames on disk).
         video_name = req.input_video
         if hasattr(client, "upload_video_from_b64"):
-            video_name = client.upload_video_from_b64(req.input_video)
+            video_name = await asyncio.to_thread(client.upload_video_from_b64, req.input_video)
         else:
             logger.warning(
                 "⚠️ ComfyUI client has no upload_video_from_b64 — "
@@ -132,7 +133,7 @@ class LipSyncAdapter(GenerationAdapter):
 
         audio_name = req.input_audio
         if hasattr(client, "upload_audio_from_b64"):
-            audio_name = client.upload_audio_from_b64(req.input_audio)
+            audio_name = await asyncio.to_thread(client.upload_audio_from_b64, req.input_audio)
         else:
             logger.warning(
                 "⚠️ ComfyUI client has no upload_audio_from_b64 — "
@@ -142,7 +143,7 @@ class LipSyncAdapter(GenerationAdapter):
         self._uploaded_video_name = video_name
         self._uploaded_audio_name = audio_name
         workflow = self.build_workflow(req)
-        prompt_id = client.queue_prompt(workflow)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
 
         if not prompt_id:
             raise RuntimeError("Failed to queue lip sync workflow")

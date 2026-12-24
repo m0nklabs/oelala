@@ -1,0 +1,2 @@
+### Fixed
+- Local generation adapters now offload synchronous `ComfyUIClient` calls (`queue_prompt`, base64 uploads) with `asyncio.to_thread()`, and `queue_prompt`/upload HTTP requests carry a bounded `COMFYUI_QUEUE_TIMEOUT_SECONDS` timeout (default 30s; invalid/empty/non-positive values fall back). A stalled caretaker wake proxy can no longer freeze the single uvicorn worker (observed 2026-12-24 12:15 UTC during a Krea2 request).
