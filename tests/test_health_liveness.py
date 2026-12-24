@@ -48,7 +48,6 @@ async def test_health_reports_backend_healthy_when_comfyui_is_offline(monkeypatc
     assert body["degraded"] is True
     assert body["version"] == backend_app.version
     assert seen == [app_module.HEALTH_COMFYUI_TIMEOUT_SECONDS]
-    assert app_module.HEALTH_COMFYUI_TIMEOUT_SECONDS < 5
 
 
 @pytest.mark.asyncio

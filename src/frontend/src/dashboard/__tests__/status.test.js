@@ -27,6 +27,7 @@ describe('dashboard health status', () => {
     expect(status.backendConnected).toBe(false)
     expect(status.backendLabel).toBe('Disconnected')
     expect(status.comfyuiAvailable).toBe(false)
+    expect(status.comfyuiLabel).toBe('ComfyUI unknown')
     expect(status.comfyuiTitle).not.toContain('still available')
     expect(status.comfyuiTitle).toContain('unavailable')
   })
