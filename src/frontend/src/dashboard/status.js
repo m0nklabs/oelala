@@ -11,8 +11,10 @@ export function describeHealth(health) {
         : 'Backend unreachable',
     comfyuiAvailable,
     comfyuiLabel: comfyuiAvailable ? 'ComfyUI' : 'ComfyUI offline',
-    comfyuiTitle: comfyuiAvailable
-      ? 'ComfyUI available'
-      : 'ComfyUI offline; backend and media are still available',
+    comfyuiTitle: !backendConnected
+      ? 'ComfyUI status unavailable (backend unreachable)'
+      : comfyuiAvailable
+        ? 'ComfyUI available'
+        : 'ComfyUI offline; backend and media are still available',
   }
 }

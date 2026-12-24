@@ -66,3 +66,37 @@ async def test_health_keeps_comfyui_available_separate(monkeypatch):
     assert body["status"] == "healthy"
     assert body["comfyui_available"] is True
     assert body["degraded"] is False
+
+
+@pytest.mark.asyncio
+async def test_health_not_degraded_when_only_cloud_is_available(monkeypatch):
+    class _FakeRunpod:
+        def is_available(self) -> bool:
+            return True
+
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
+    monkeypatch.setattr(app_module, "_runpod", _FakeRunpod())
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=backend_app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["comfyui_available"] is False
+    assert body["runpod_available"] is True
+    assert body["degraded"] is False
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, 1.0), ("", 1.0), ("1s", 1.0), ("0", 1.0), ("-2", 1.0), ("2", 2.0), ("0.5", 0.5)],
+)
+def test_health_timeout_env_parsing_never_crashes(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("HEALTH_COMFYUI_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("HEALTH_COMFYUI_TIMEOUT", raw)
+    assert app_module._positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0) == expected

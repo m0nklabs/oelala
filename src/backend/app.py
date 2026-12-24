@@ -4926,7 +4926,19 @@ async def extract_metadata_from_url(request: ExtractMetadataURLRequest):
     return metadata
 
 
-HEALTH_COMFYUI_TIMEOUT_SECONDS = float(os.getenv("HEALTH_COMFYUI_TIMEOUT", "1"))
+def _positive_float_env(name: str, default: float) -> float:
+    """Read a positive float from the environment; bad/empty values use *default*."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
 
 
 @app.get("/health")
@@ -4956,12 +4968,14 @@ async def health_check():
 
     # The backend is alive when it can answer this route. Storage/media access
     # does not depend on ComfyUI, so a ComfyUI/caretaker outage is reported as
-    # a degraded component rather than as a dead backend.
+    # a separate component rather than as a dead backend. ``degraded`` means no
+    # generation backend at all is reachable (local ComfyUI and cloud RunPod
+    # both unavailable).
     return {
         "status": "healthy",
         "timestamp": datetime.now().isoformat(),
         "version": app.version,
-        "degraded": not comfyui_available,
+        "degraded": not (comfyui_available or runpod_available),
         "comfyui_available": comfyui_available,
         "runpod_available": runpod_available,
         "upload_dir": str(UPLOAD_DIR),
