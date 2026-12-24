@@ -35,15 +35,21 @@ import fnmatch
 import functools
 import json
 import re
+import select
 import shlex
+import signal
 import os
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.45"
+VERSION = "1.1.46"
+
+#: Marker appended to stderr when a bounded subprocess is killed at its read deadline.
+CAPTURE_TIMEOUT_NOTE = "command timed out; NOT fully audited"
 
 #: Home root selected by ``collect()`` for the duration of a CLI audit. It lets explicit
 #: ``--home`` resolve shell ``$HOME`` spellings without changing the public scan signatures.
@@ -660,6 +666,24 @@ def _scandir_paths(path: Path):
     return _iterate()
 
 
+def _expand_audited_roots(value, home_root=None) -> tuple[list[Path], str | None]:
+    """Expand ``~/...`` roots against audited homes; keep guarded ``~user`` fallback."""
+    text = str(value)
+    if text == "~" or text.startswith("~/"):
+        resolved = _resolve_tilde_path(text, _home_roots(home_root))
+        if resolved:
+            roots: list[Path] = []
+            for item in resolved:
+                path = Path(item)
+                if path not in roots:
+                    roots.append(path)
+            return roots, None
+    path, error = _safe_expanduser(value)
+    if path is None:
+        return [], error
+    return [path], None
+
+
 def _exclude_path_variants(root: Path, exclude: Path | None) -> list[Path]:
     """Lexical and resolved excluded paths, plus the spelling under a resolved scan root."""
     if exclude is None:
@@ -1230,7 +1254,11 @@ def scan_git_config_semantics(
                 "file": str(config_file),
                 "line": 0,
                 "status": True,
-                "text": f"git config output exceeded {MAX_GIT_CONFIG_OUTPUT} bytes; NOT fully audited",
+                "text": (
+                    "git config command timed out; NOT fully audited"
+                    if _capture_timed_out(stderr_text)
+                    else f"git config output exceeded {MAX_GIT_CONFIG_OUTPUT} bytes; NOT fully audited"
+                ),
             }
         )
     if returncode != 0 and not truncated:
@@ -2835,7 +2863,10 @@ def _repo_pointer_paths(repo: Path) -> tuple[list[str] | None, list[dict]]:
                 "line": 0,
                 "status": True,
                 "text": (
-                    f"git ls-files pointer inventory exceeded "
+                    "git ls-files pointer inventory command timed out; "
+                    "pointer entries NOT fully audited"
+                    if _capture_timed_out(error)
+                    else f"git ls-files pointer inventory exceeded "
                     f"{MAX_INVENTORY_OUTPUT} bytes; pointer entries NOT fully audited"
                 ),
             }
@@ -3892,6 +3923,18 @@ def _unit_glob_hits(
     matches, intermediates, incomplete = _expand_unit_glob(pattern, remaining)
     seen: set[tuple[str, str]] = set()
     for path in [*intermediates, *matches]:
+        if _matches(str(path), needle):
+            key = (str(path), "glob-match")
+            if key not in seen:
+                seen.add(key)
+                found.append(
+                    _directive_hit(
+                        unit,
+                        number,
+                        line,
+                        {"text": f"glob expands to the audited path: {path}"},
+                    )
+                )
         for hit in _link_hits(path, needle):
             key = (str(path), hit.get("text", ""))
             if key in seen:
@@ -4942,9 +4985,10 @@ def scan_cron(
             {"file": "<user crontab>", "status": True, "line": 0, "text": crontab_note}
         )
     seen_exec: set[str] = set()
+    roots: list[Path] = []
     for entry in dirs:
-        path, expansion_error = _safe_expanduser(entry)
-        if path is None:
+        expanded, expansion_error = _expand_audited_roots(entry, home_root)
+        if not expanded and expansion_error is not None:
             hits.append(
                 {
                     "file": str(entry),
@@ -4957,6 +5001,8 @@ def scan_cron(
                 }
             )
             continue
+        roots.extend(expanded)
+    for path in roots:
         path_info, path_error = _stat_or_none(path)
         if path_error is not None:
             hits.append(
@@ -5242,13 +5288,31 @@ def _run_capture_bounded(
     ``(returncode, stdout, stderr, truncated)``. ``errors`` is the stdout decode handler; filename
     inventories pass ``surrogateescape`` so a non-UTF-8 byte survives the round trip to the filesystem.
     """
-    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    timer = threading.Timer(timeout, process.kill)
-    timer.start()
+    popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    process = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **popen_kwargs,
+    )
     chunks: list[bytes] = []
     stderr_chunks: list[bytes] = []
     total = 0
     truncated = False
+    timed_out = False
+
+    def terminate() -> None:
+        pid = getattr(process, "pid", None)
+        if pid and hasattr(os, "killpg"):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+                return
+            except (OSError, ValueError):
+                pass
+        try:
+            process.kill()
+        except (OSError, AttributeError, ValueError):
+            pass
 
     def drain_stderr() -> None:
         kept = 0
@@ -5266,33 +5330,88 @@ def _run_capture_bounded(
 
     reader = threading.Thread(target=drain_stderr, daemon=True)
     reader.start()
+    deadline = time.monotonic() + max(0.0, timeout)
+    stdout = process.stdout
+    stdout_fd: int | None = None
+    try:
+        stdout_fd = stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        stdout_fd = None
     try:
         while True:
-            chunk = process.stdout.read1(65536)
+            chunk = b""
+            if stdout_fd is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                try:
+                    ready, _, _ = select.select([stdout_fd], [], [], remaining)
+                except (OSError, ValueError):
+                    timed_out = True
+                    break
+                else:
+                    if not ready:
+                        timed_out = True
+                        break
+                    try:
+                        chunk = os.read(stdout_fd, 65536)
+                    except OSError:
+                        chunk = b""
+            if stdout_fd is None:
+                try:
+                    read1 = getattr(stdout, "read1", None)
+                    chunk = (
+                        read1(65536) if read1 is not None else stdout.read(65536)
+                    )
+                except (OSError, TypeError, ValueError):
+                    chunk = b""
             if not chunk:
                 break
             if total + len(chunk) > limit:
                 chunks.append(chunk[: limit - total])
                 truncated = True
-                process.kill()
                 break
             chunks.append(chunk)
             total += len(chunk)
+        if timed_out or truncated:
+            terminate()
         reader.join(timeout=5)
-        returncode = process.wait()
+        try:
+            returncode = process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            terminate()
+            try:
+                returncode = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                returncode = -9
     finally:
-        timer.cancel()
+        if timed_out or truncated:
+            terminate()
         for stream in (process.stdout, process.stderr):
             try:
                 stream.close()
             except (OSError, ValueError):
                 pass
+    stdout_text = b"".join(chunks).decode("utf-8", errors)
+    stderr_text = b"".join(stderr_chunks).decode("utf-8", "replace")
+    if timed_out:
+        truncated = True
+        stderr_text = (
+            f"{stderr_text}\n{CAPTURE_TIMEOUT_NOTE}"
+            if stderr_text
+            else CAPTURE_TIMEOUT_NOTE
+        )
     return (
         returncode,
-        b"".join(chunks).decode("utf-8", errors),
-        b"".join(stderr_chunks).decode("utf-8", "replace"),
+        stdout_text,
+        stderr_text,
         truncated,
     )
+
+
+def _capture_timed_out(stderr: str) -> bool:
+    return CAPTURE_TIMEOUT_NOTE in stderr
 
 
 def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[int, str, str, bool]:
@@ -5416,7 +5535,7 @@ def scan_repos(
         # every line was scanned in full, and unbounded capture buffered it — an OOM, not a note.
         oversized: list[str] = []
         try:
-            inventory_code, inventory_text, _inventory_err, inventory_truncated = _run_capture_bounded(
+            inventory_code, inventory_text, inventory_err, inventory_truncated = _run_capture_bounded(
                 ["git", "-C", str(candidate), "ls-files", "-z", "--cached", "--others", *pathspec],
                 limit=MAX_INVENTORY_OUTPUT,
                 errors="surrogateescape",
@@ -5440,8 +5559,14 @@ def scan_repos(
                         "file": f"{candidate}/<unaudited content>",
                         "status": True,
                         "line": 0,
-                        "text": f"git ls-files inventory exceeded {MAX_INVENTORY_OUTPUT} bytes; "
-                        "file list NOT fully inventoried",
+                        "text": (
+                            "git ls-files inventory command timed out; "
+                            "file list NOT fully inventoried"
+                            if _capture_timed_out(inventory_err)
+                            else f"git ls-files inventory exceeded "
+                            f"{MAX_INVENTORY_OUTPUT} bytes; "
+                            "file list NOT fully inventoried"
+                        ),
                     }
                 )
             elif inventory_code != 0:
@@ -5548,8 +5673,12 @@ def scan_repos(
                     "file": f"{candidate}/<unaudited content>",
                     "status": True,
                     "line": 0,
-                    "text": f"git grep output exceeded {MAX_GREP_OUTPUT} bytes; "
-                    "repository NOT fully audited",
+                    "text": (
+                        "git grep command timed out; repository NOT fully audited"
+                        if _capture_timed_out(err_text)
+                        else f"git grep output exceeded {MAX_GREP_OUTPUT} bytes; "
+                        "repository NOT fully audited"
+                    ),
                 }
             )
             continue
@@ -5557,7 +5686,7 @@ def scan_repos(
         # files), then scan each link's target and content. A failed inventory is not a clean repo.
         entry_excludes = _exclude_path_variants(Path(candidate), exclude)
         try:
-            links_code, links_text, _links_err, links_truncated = _run_capture_bounded(
+            links_code, links_text, links_err, links_truncated = _run_capture_bounded(
                 ["git", "-C", str(candidate), "ls-files", "--cached", "--others", "-z", *pathspec],
                 limit=MAX_INVENTORY_OUTPUT,
                 errors="surrogateescape",
@@ -5580,8 +5709,14 @@ def scan_repos(
                         "file": f"{candidate}/<unaudited symlinks>",
                         "line": 0,
                         "status": True,
-                        "text": f"git ls-files inventory exceeded {MAX_INVENTORY_OUTPUT} bytes; "
-                        "symlinks NOT fully audited",
+                        "text": (
+                            "git ls-files inventory command timed out; "
+                            "symlinks NOT fully audited"
+                            if _capture_timed_out(links_err)
+                            else f"git ls-files inventory exceeded "
+                            f"{MAX_INVENTORY_OUTPUT} bytes; "
+                            "symlinks NOT fully audited"
+                        ),
                     }
                 )
             elif links_code != 0:
@@ -5769,12 +5904,14 @@ def collect(args) -> dict:
     cron = [entry for entry in args.cron_dir if str(entry).strip()]
     proc_root = args.proc_root if str(args.proc_root).strip() else ""
     repos_root = args.repos_root if args.repos_root and str(args.repos_root).strip() else None
-    proc_path, proc_error = (
-        _safe_expanduser(proc_root) if proc_root else (None, None)
-    )
-    repos_path, repos_error = (
-        _safe_expanduser(repos_root) if repos_root else (None, None)
-    )
+    proc_paths: list[Path] = []
+    proc_error: str | None = None
+    if proc_root:
+        proc_paths, proc_error = _expand_audited_roots(proc_root, home)
+    repos_paths: list[Path] = []
+    repos_error: str | None = None
+    if repos_root:
+        repos_paths, repos_error = _expand_audited_roots(repos_root, home)
     home_path, home_error = _safe_expanduser(home) if home else (None, None)
 
     def expansion_status(label: str, raw: str, error: str | None) -> list[dict]:
@@ -5796,15 +5933,21 @@ def collect(args) -> dict:
         processes = (
             expansion_status("process", proc_root, proc_error)
             if proc_error
-            else scan_processes(proc_path, needles)
-            if proc_path is not None
-            else []
+            else [
+                hit
+                for path in proc_paths
+                for hit in scan_processes(path, needles)
+            ]
         )
         repos = (
             expansion_status("repository", repos_root, repos_error)
             if repos_error
-            else scan_repos(repos_path, needles, exclude=root)
-            if repos_path is not None
+            else [
+                hit
+                for path in repos_paths
+                for hit in scan_repos(path, needles, exclude=root)
+            ]
+            if repos_paths
             else None
         )
         dotfiles = (

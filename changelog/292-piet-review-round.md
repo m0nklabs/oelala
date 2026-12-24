@@ -206,3 +206,14 @@
 - **Pointer tree walks have a directory bound.** `MAX_POINTER_DIRECTORIES` (capped by
   `MAX_POINTER_ENTRIES`) bounds queued pointer subdirectories with a `NOT fully audited` status,
   prioritises pointer-named directories, and preserves pointer discovery in ordinary venvs.
+- **Glob matches are checked against the audited path itself.** `_unit_glob_hits()` compares every
+  expanded match and intermediate path with `_matches()` before link inspection, so
+  `PathExistsGlob=`, `ConditionPathExistsGlob=` and `EnvironmentFile=` globs that expand directly
+  to the audited path report a reference instead of exiting clean.
+- **Subprocess capture has a stdout deadline.** `_run_capture_bounded()` reads stdout with
+  `select` and a deadline, kills the child process group when a descendant keeps the pipe open,
+  and surfaces a timeout/incomplete-audit status through the existing truncation path while normal
+  git captures keep working.
+- **Quoted `~/` roots resolve against audited homes.** `_expand_audited_roots()` is shared by
+  `scan_cron()` and `collect()` for `--cron-dir`, `--repos-root` and `--proc-root`, expanding
+  `~/...` against every audited home (including `--home`) and iterating all resolved roots.

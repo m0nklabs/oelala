@@ -6826,3 +6826,134 @@ def test_pointer_tree_directory_budget_reports_incomplete_and_keeps_pointer(
         hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
         for hit in hits
     ), hits
+
+
+def test_glob_matches_direct_audited_path_for_three_directives(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    _write(old / "app.env", "X=1\n")
+    other = tmp_path / "other"
+    other.mkdir()
+    _write(other / "keep.env", "X=1\n")
+    units = tmp_path / "units"
+    path_unit = _write(
+        units / "path.service",
+        f"[Path]\nPathExistsGlob={tmp_path}/*\n",
+    )
+    cond_unit = _write(
+        units / "cond.service",
+        f"[Unit]\nConditionPathExistsGlob={tmp_path}/*\n",
+    )
+    env_unit = _write(
+        units / "env.service",
+        f"[Service]\nEnvironmentFile={tmp_path}/*/app.env\n",
+    )
+    nonmatching_unit = _write(
+        units / "none.service",
+        f"[Path]\nPathExistsGlob={tmp_path}/old-checkout-loop/*\n",
+    )
+    sibling = tmp_path / "old-checkout-loop"
+    sibling.mkdir()
+    _write(sibling / "file.conf", f"{old}\n")
+
+    hits = audit.scan_units([units], str(old))
+
+    for unit, line in ((path_unit, 2), (cond_unit, 2), (env_unit, 2)):
+        assert any(
+            not hit.get("status") and hit["file"] == str(unit) and hit["line"] == line
+            for hit in hits
+        ), (unit, hits)
+    assert not any(
+        hit["file"] == str(nonmatching_unit) and not hit.get("status")
+        for hit in hits
+    ), hits
+
+
+def test_bounded_capture_times_out_when_descendant_holds_stdout():
+    import time
+
+    started = time.monotonic()
+    _code, _out, err, truncated = audit._run_capture_bounded(
+        ["/bin/sh", "-c", "sleep 30 & printf partial"], limit=1024, timeout=0.5
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5, elapsed
+    assert truncated
+    assert audit._capture_timed_out(err), err
+
+
+def test_timed_out_capture_reports_incomplete_status(tmp_path, monkeypatch):
+    import time
+
+    repo = _repo_with_commit(tmp_path / "repo")
+    fake_bin = tmp_path / "bin"
+    fake_git = _write(fake_bin / "git", "#!/bin/sh\nsleep 30 &\nprintf 'fake'\n")
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    real_bounded = audit._run_capture_bounded
+
+    def short(argv, limit, timeout=120.0, errors="replace"):
+        return real_bounded(argv, limit, min(timeout, 0.5), errors)
+
+    monkeypatch.setattr(audit, "_run_capture_bounded", short)
+    started = time.monotonic()
+    hits = audit.scan_git_config_semantics(repo, NEEDLE)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5, elapsed
+    assert any(
+        hit.get("status") and "timed out" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits
+
+
+def test_quoted_tilde_roots_use_audited_home_for_cron_repos_proc(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", "/root")
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    active = home / "active"
+    active.symlink_to(old, target_is_directory=True)
+    cron = home / "cron"
+    job = _write(cron / "job", f"0 4 * * * {active}/run\n")
+    repos = home / "repos"
+    repo = _repo_with_commit(repos / "consumer")
+    note = _write(repo / "notes.txt", f"source {old}/app\n")
+    _git(repo, "add", "notes.txt")
+    proc = home / "proc"
+    pid_dir = proc / "12345"
+    pid_dir.mkdir(parents=True)
+    (pid_dir / "cwd").symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--home", str(home),
+        "--units-dir", str(empty), "--cron-dir", "~/cron",
+        "--repos-root", "~/repos", "--proc-root", "~/proc",
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(job)
+        for hit in report["cron"]
+    ), report
+    assert any(
+        not hit.get("status") and str(hit.get("file", "")).endswith("notes.txt")
+        for hit in report["repos"]
+    ), report
+    assert any(
+        not hit.get("status") and str(hit.get("file", "")).endswith("12345/cwd")
+        for hit in report["processes"]
+    ), report
+    direct = audit.scan_cron(["~/cron"], [], str(old), home_root=home)
+    assert any(
+        not hit.get("status") and hit["file"] == str(job)
+        for hit in direct
+    ), direct
+    assert note.exists()
