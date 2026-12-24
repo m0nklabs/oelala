@@ -256,12 +256,29 @@ async def test_cloud_job_keeps_staging_when_stable_url_is_unknown(cloud_env):
     cloud_env.storage.delete.assert_not_called()
 
 
+async def test_cloud_job_keeps_staging_for_foreign_owner_storage_path(cloud_env):
+    """Only a storage path owned by the job's user may replace the staging URL."""
+    foreign_path = "users/another-user/videos/cloud_out.mp4"
+    cloud_env.comfyui.on_job_complete_async = AsyncMock(return_value=foreign_path)
+
+    result = await backend._handle_cloud_job_status(
+        cloud_env.prompt_id, cloud_env.job_info
+    )
+
+    assert result["status"] == "completed"
+    assert result["storage_path"] == foreign_path
+    assert result["output_video"].startswith("/media/generated/cloud-minimaxh3/")
+    cloud_env.storage.delete.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("storage_path", "expected"),
     [
         (f"users/{USER_ID}/videos/clip.mp4", "/user/media/videos/clip.mp4"),
         ("videos/clip.mp4", "/user/media/videos/clip.mp4"),
         (f"users/{USER_ID}/images/clip.png", "/user/media/images/clip.png"),
+        ("users/None/videos/clip.mp4", None),
+        ("users/null/images/clip.png", None),
         ("audios/clip.mp3", None),
         ("generated/cloud-minimaxh3/clip.mp4", None),
         ("", None),
@@ -270,6 +287,14 @@ async def test_cloud_job_keeps_staging_when_stable_url_is_unknown(cloud_env):
 )
 def test_user_media_url_from_storage_path(storage_path, expected):
     assert backend._user_media_url_from_storage_path(storage_path) == expected
+
+
+def test_user_media_url_from_storage_path_checks_expected_owner():
+    path = f"users/{USER_ID}/videos/clip.mp4"
+    assert backend._user_media_url_from_storage_path(path, USER_ID) == (
+        "/user/media/videos/clip.mp4"
+    )
+    assert backend._user_media_url_from_storage_path(path, "other-user") is None
 
 
 async def test_cloud_job_stays_running_when_user_upload_fails(cloud_env):

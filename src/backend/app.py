@@ -1264,7 +1264,10 @@ def get_signed_media_url(storage_path: str, expires_in: int = 3600) -> str:
     return media_service.generate_signed_url(storage_path, expires_in)
 
 
-def _user_media_url_from_storage_path(storage_path: Optional[str]) -> Optional[str]:
+def _user_media_url_from_storage_path(
+    storage_path: Optional[str],
+    expected_user_id: Optional[str] = None,
+) -> Optional[str]:
     """Map a stored user file to the stable authenticated ``/user/media`` URL.
 
     MediaService uploads live at ``users/{user_id}/{media_type}/{filename}``;
@@ -1281,6 +1284,11 @@ def _user_media_url_from_storage_path(storage_path: Optional[str]) -> Optional[s
         return None
     parts = [part for part in str(storage_path).replace("\\", "/").split("/") if part]
     if len(parts) == 4 and parts[0] == "users":
+        owner_id = parts[1]
+        if owner_id.lower() in {"none", "null", "undefined"} or (
+            expected_user_id is not None and owner_id != expected_user_id
+        ):
+            return None
         media_type = parts[2]
     elif len(parts) == 2:
         media_type = parts[0]
@@ -3878,7 +3886,9 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
                         f"⚠️ Failed to sign uploaded cloud output {storage_path}: {sign_err}"
                     )
 
-                stable_url = _user_media_url_from_storage_path(storage_path)
+                stable_url = _user_media_url_from_storage_path(
+                    storage_path, job_info.get("user_id")
+                )
                 if stable_url:
                     # Advertise the durable authenticated route; the staging
                     # copy is removed below.

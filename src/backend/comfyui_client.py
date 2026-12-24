@@ -2411,7 +2411,7 @@ class ComfyUIClient:
             # Fallback to sync upload
             logger.info("🔄 Falling back to sync upload...")
             storage_path = self.on_job_complete(prompt_id, output_path, output_type)
-            if storage_path and not storage_path.startswith("users/"):
+            if storage_path and user_id and not storage_path.startswith("users/"):
                 storage_path = f"users/{user_id}/{storage_path}"
             return storage_path
 

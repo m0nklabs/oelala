@@ -248,5 +248,25 @@ async def test_on_job_complete_async_normalises_exception_fallback_path(
     assert storage_path == "users/user-abc/videos/legacy.mp4"
 
 
+async def test_on_job_complete_async_requires_owner_before_fallback(monkeypatch):
+    """A falsy stored user_id stops before any upload or sync fallback."""
+    client = ComfyUIClient()
+    client.register_job("no-owner", "", "test", {})
+    monkeypatch.setattr("comfyui_client.get_media_service", lambda: object())
+    monkeypatch.setattr(
+        client,
+        "on_job_complete",
+        lambda *args, **kwargs: pytest.fail(
+            "sync fallback must not run without a user id"
+        ),
+    )
+
+    storage_path = await client.on_job_complete_async(
+        "no-owner", "/tmp/whatever.mp4", "video"
+    )
+
+    assert storage_path is None
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
