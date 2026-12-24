@@ -358,6 +358,70 @@ class TestMediaServiceUpload:
         assert _idempotent_extension("application/octet-stream") is None
         assert _idempotent_extension(None) is None
 
+    @pytest.mark.asyncio
+    async def test_upload_idempotent_normalizes_mime_case_and_params(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_storage = MagicMock()
+        mock_storage.put.return_value = {"hash": "abc123"}
+        service._storage_client = mock_storage
+        mock_http = AsyncMock()
+        tier_resp = MagicMock(status_code=200)
+        tier_resp.json.return_value = [{"tier": "free"}]
+        insert_resp = MagicMock(status_code=201)
+        insert_resp.json.return_value = [{"id": "record-case"}]
+        mock_http.get = AsyncMock(return_value=tier_resp)
+        mock_http.post = AsyncMock(return_value=insert_resp)
+        service._http_client = mock_http
+
+        record = await service.upload(
+            user_id="user-abc",
+            file_data=b"image bytes",
+            filename="image.png",
+            mime_type=" IMAGE/PNG ; charset=binary",
+            idempotency_key="k",
+        )
+
+        assert record.media_type == "image"
+        assert record.storage_path == "users/user-abc/images/k.png"
+        assert mock_http.post.call_args.kwargs["json"]["media_type"] == "image"
+
+    @pytest.mark.asyncio
+    async def test_upload_idempotent_autodetected_mime_is_retry_stable(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_storage = MagicMock()
+        mock_storage.put.return_value = {"hash": "abc123"}
+        service._storage_client = mock_storage
+        mock_http = AsyncMock()
+        tier_resp = MagicMock(status_code=200)
+        tier_resp.json.return_value = [{"tier": "free"}]
+        insert_resp = MagicMock(status_code=201)
+        insert_resp.json.return_value = [{"id": "record-auto"}]
+        mock_http.get = AsyncMock(return_value=tier_resp)
+        mock_http.post = AsyncMock(return_value=insert_resp)
+        service._http_client = mock_http
+
+        first = await service.upload(
+            user_id="user-abc",
+            file_data=b"video bytes",
+            filename="out.mp4",
+            idempotency_key="auto-key",
+        )
+        second = await service.upload(
+            user_id="user-abc",
+            file_data=b"video bytes",
+            filename="retry.webm",
+            idempotency_key="auto-key",
+        )
+
+        assert first.storage_path == "users/user-abc/videos/auto-key.mp4"
+        assert second.storage_path == first.storage_path
+
     def test_generate_storage_path_distinguishes_sanitised_keys(self):
         service = MediaService(supabase_url=None, supabase_key=None)
         slash = service._generate_storage_path(

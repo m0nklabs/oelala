@@ -186,6 +186,11 @@ _IDEMPOTENT_MIME_EXTENSIONS = {
     "audio/aac": ".aac",
 }
 
+# Deterministic default extension when the MIME type was guessed from the
+# retry filename (no explicit mime_type passed): the path must not depend on
+# the caller's filename spelling across attempts.
+_IDEMPOTENT_DEFAULT_EXTENSIONS = {"video": ".mp4", "image": ".png", "audio": ".mp3"}
+
 
 def _idempotent_extension(mime_type: Optional[str]) -> Optional[str]:
     """Return a fixed extension for a known MIME type (parameters ignored)."""
@@ -406,18 +411,24 @@ class MediaService:
         else:
             data = file_data
 
-        # Auto-detect MIME type
+        # Auto-detect MIME type, then normalise (case, parameters, spaces) so
+        # the media folder and extension always agree.
+        mime_autodetected = not mime_type
         if not mime_type:
             guessed_type, _ = mimetypes.guess_type(filename)
             mime_type = guessed_type or "application/octet-stream"
+        mime_type = mime_type.split(";", 1)[0].strip().lower()
 
         media_type = self._detect_media_type(mime_type)
         path_filename = filename
         if idempotency_key:
-            # Prefer the fixed MIME-derived extension over the retry filename's
-            # suffix so the deterministic path does not depend on how the caller
-            # spells the filename or on the host's mimetypes table.
-            ext = _idempotent_extension(mime_type) or Path(filename).suffix
+            if mime_autodetected:
+                # Do not let a retry filename's suffix choose the path.
+                ext = _IDEMPOTENT_DEFAULT_EXTENSIONS.get(
+                    media_type, Path(filename).suffix
+                )
+            else:
+                ext = _idempotent_extension(mime_type) or Path(filename).suffix
             path_filename = f"{Path(filename).stem or 'media'}{ext}"
         storage_path = self._generate_storage_path(
             user_id, path_filename, media_type, idempotency_key=idempotency_key
