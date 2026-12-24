@@ -4943,6 +4943,7 @@ def _positive_float_env(name: str, default: float) -> float:
 
 HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
 _runpod_probe_lock = threading.Lock()
+_comfyui_probe_lock = threading.Lock()
 
 
 def _runpod_probe_once() -> bool:
@@ -4955,6 +4956,19 @@ def _runpod_probe_once() -> bool:
         _runpod_probe_lock.release()
 
 
+def _comfyui_probe_once() -> bool:
+    """Single-flight ComfyUI probe: wait briefly, skip if a previous probe is stuck."""
+    if not get_comfyui_client or not _comfyui_probe_lock.acquire(timeout=0.05):
+        return False
+    try:
+        client = get_comfyui_client()
+        if not client:
+            return False
+        return bool(client.is_available(timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS))
+    finally:
+        _comfyui_probe_lock.release()
+
+
 @app.get("/health")
 async def health_check():
     """Backend liveness; ComfyUI availability is a separate component signal."""
@@ -4963,18 +4977,14 @@ async def health_check():
     # when a caretaker wake proxy is wedged and would otherwise hold this route
     # for the full five-second ComfyUI timeout.
     async def _probe_comfyui() -> bool:
-        if not get_comfyui_client:
-            return False
         try:
-            client = get_comfyui_client()
-            if not client:
-                return False
+            # The ComfyUI probe is the only one doing network I/O, and a
+            # requests timeout does not bound DNS resolution. _comfyui_probe_once()
+            # is single-flight like the RunPod probe so a stuck probe cannot
+            # accumulate one default-executor thread per /health poll.
             return bool(
                 await asyncio.wait_for(
-                    asyncio.to_thread(
-                        client.is_available,
-                        timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS,
-                    ),
+                    asyncio.to_thread(_comfyui_probe_once),
                     timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS,
                 )
             )
