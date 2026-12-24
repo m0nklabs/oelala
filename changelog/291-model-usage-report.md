@@ -88,7 +88,7 @@
   - Model-pack matching only considers directory components below a model root: unrelated
     `name="models"` / `name="home"` literals no longer mark every weight code-referenced. A
     `--models-root` that is itself a pack directory (`.../models/insightface/models/buffalo_l`)
-    still matches its own basename for direct child weights unless that basename is a generic
+    still matches its own basename for all descendant weights unless that basename is a generic
     container name (`models`, `checkpoints`, `loras`, `ComfyUI`, `home`). Generic container names
     never count as model-pack names at any depth, including nested `checkpoints/` directories.
   - A symlinked pack only protects weights under its resolved target when that target is inside
