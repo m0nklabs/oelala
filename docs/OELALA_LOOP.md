@@ -285,11 +285,13 @@ unless the current code makes it worse. This is the only way an un-fixed finding
   own account** (`m0nk111`), not via PR-Piet's `resolve_threads` job.
 - Only the **last** reply is read. A PR conversation comment is never read. A thread resolved by
   `github-actions[bot]` does not count.
-- Threads created before 2026-12-24 18:29 UTC carry no location marker and are never read as
-  dismissed. On such a PR, first request a fresh `/review`; any finding still present gets a new
-  marker-bearing thread, so answer and resolve **that** thread. Old markerless threads must still
-  be answered and resolved to satisfy the ruleset's thread-resolution requirement, but they do not
-  count as a dismissal.
+- A thread whose root comment lacks the location marker (including threads created before the
+  marker rollout) is never read as dismissed. Test the marker itself, not the thread's creation
+  time: a PR-Piet run started before the rollout can still post a markerless thread afterwards, and
+  a pinned workflow ref can delay the effective rollout. On such a PR, first request a fresh
+  `/review`; any finding still present gets a new marker-bearing thread, so answer and resolve
+  **that** thread. Old markerless threads must still be answered and resolved to satisfy the
+  ruleset's thread-resolution requirement, but they do not count as a dismissal.
 - A finding fixed in code disappears from the diff analysis; do not also dismiss it.
 
 For every finding in the latest PR-Piet or Copilot review at the current head SHA:
@@ -300,9 +302,9 @@ For every finding in the latest PR-Piet or Copilot review at the current head SH
    the evidence (file:line, test output, or the commit that already covers it), then resolve that
    thread from your own account (`m0nk111`). Never resolve a thread that still has an unanswered
    finding. Resolving an answered **marker-bearing PR-Piet** thread is what makes the next review
-   read it as dismissed. On a Copilot thread or a markerless PR-Piet thread (created before
-   2026-12-24 18:29 UTC), resolving is still required for the ruleset's thread-resolution rule but
-   does not register a dismissal; for a markerless PR-Piet finding, request a fresh `/review` and
+   read it as dismissed. On a Copilot thread or a PR-Piet thread whose root comment lacks the
+   location marker, resolving is still required for the ruleset's thread-resolution rule but does
+   not register a dismissal; for a markerless PR-Piet finding, request a fresh `/review` and
    answer its new marker-bearing thread as described above.
 
 Then one coherent batch per PR:
