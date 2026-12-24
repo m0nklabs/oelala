@@ -31,6 +31,64 @@ class _FakeComfy:
         return self.available
 
 
+async def _concurrent_health_checks_with_gated_comfyui(
+    monkeypatch, timeout: float, delay: float
+):
+    """Run two concurrent /health probes against a held-open ComfyUI probe.
+
+    The first worker is held on an event until the second poll has reached the
+    shared probe, so the result-sharing assertion does not depend on timing.
+    """
+    import threading
+    import time
+
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+    entries = 0
+
+    class _GatedComfy:
+        def is_available(self, timeout: float = 5) -> bool:
+            calls.append(timeout)
+            started.set()
+            release.wait(timeout=5.0)
+            if delay:
+                time.sleep(delay)
+            return True
+
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", timeout)
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _GatedComfy())
+    monkeypatch.setattr(app_module, "_runpod", None)
+
+    original_probe = app_module._comfyui_probe_once
+
+    def _counting_probe():
+        nonlocal entries
+        entries += 1
+        return original_probe()
+
+    monkeypatch.setattr(app_module, "_comfyui_probe_once", _counting_probe)
+
+    async def _wait_for(predicate, message):
+        deadline = time.monotonic() + 2.0
+        while not predicate() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert predicate(), message
+
+    first_task = asyncio.create_task(app_module.health_check())
+    second_task = None
+    try:
+        await _wait_for(started.is_set, "first ComfyUI probe never started")
+        second_task = asyncio.create_task(app_module.health_check())
+        await _wait_for(lambda: entries >= 2, "second poll never reached the probe")
+        # Give the second worker time to park on the in-flight probe.
+        await asyncio.sleep(0.05)
+    finally:
+        release.set()
+    first, second = await asyncio.gather(first_task, second_task)
+    return first, second, calls
+
+
 @pytest.mark.asyncio
 async def test_health_reports_backend_healthy_when_comfyui_is_offline(monkeypatch):
     seen: list[float] = []
@@ -146,16 +204,15 @@ async def test_health_bounds_hanging_runpod_probe(monkeypatch):
     assert elapsed < 0.6
 
     release.set()
-    deadline = time.monotonic() + 1.0
-    while app_module._runpod_probe_lock.locked() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not app_module._runpod_probe_lock.locked()
+    with app_module._runpod_probe_state.cond:
+        assert app_module._runpod_probe_state.cond.wait_for(
+            lambda: not app_module._runpod_probe_state.inflight, timeout=1.0
+        )
 
 
 @pytest.mark.asyncio
 async def test_health_limits_inflight_runpod_probes(monkeypatch):
     import threading
-    import time
 
     release = threading.Event()
     calls = []
@@ -179,10 +236,10 @@ async def test_health_limits_inflight_runpod_probes(monkeypatch):
     assert second["runpod_available"] is False
 
     release.set()
-    deadline = time.monotonic() + 1.0
-    while app_module._runpod_probe_lock.locked() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not app_module._runpod_probe_lock.locked()
+    with app_module._runpod_probe_state.cond:
+        assert app_module._runpod_probe_state.cond.wait_for(
+            lambda: not app_module._runpod_probe_state.inflight, timeout=1.0
+        )
 
 
 @pytest.mark.asyncio
@@ -220,13 +277,13 @@ async def test_health_bounds_both_probes_concurrently(monkeypatch):
     # Sequential probes would take ~2 * timeout (0.6s); concurrent ~0.3s.
     assert elapsed < app_module.HEALTH_COMFYUI_TIMEOUT_SECONDS * 1.7
 
-    deadline = time.monotonic() + 1.0
-    while app_module._runpod_probe_lock.locked() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not app_module._runpod_probe_lock.locked()
-    with app_module._comfyui_probe_cond:
-        assert app_module._comfyui_probe_cond.wait_for(
-            lambda: not app_module._comfyui_probe_inflight, timeout=1.0
+    with app_module._runpod_probe_state.cond:
+        assert app_module._runpod_probe_state.cond.wait_for(
+            lambda: not app_module._runpod_probe_state.inflight, timeout=1.0
+        )
+    with app_module._comfyui_probe_state.cond:
+        assert app_module._comfyui_probe_state.cond.wait_for(
+            lambda: not app_module._comfyui_probe_state.inflight, timeout=1.0
         )
 
 
@@ -280,9 +337,9 @@ async def test_health_limits_inflight_comfyui_probes(monkeypatch):
     assert second["degraded"] is True
 
     release.set()
-    with app_module._comfyui_probe_cond:
-        assert app_module._comfyui_probe_cond.wait_for(
-            lambda: not app_module._comfyui_probe_inflight, timeout=1.0
+    with app_module._comfyui_probe_state.cond:
+        assert app_module._comfyui_probe_state.cond.wait_for(
+            lambda: not app_module._comfyui_probe_state.inflight, timeout=1.0
         )
 
 
@@ -315,9 +372,9 @@ async def test_health_stuck_comfyui_probe_does_not_pile_up_threads(monkeypatch):
     assert elapsed < 2.0
 
     release.set()
-    with app_module._comfyui_probe_cond:
-        assert app_module._comfyui_probe_cond.wait_for(
-            lambda: not app_module._comfyui_probe_inflight, timeout=1.0
+    with app_module._comfyui_probe_state.cond:
+        assert app_module._comfyui_probe_state.cond.wait_for(
+            lambda: not app_module._comfyui_probe_state.inflight, timeout=1.0
         )
 
     recovered = await app_module.health_check()
@@ -329,60 +386,30 @@ async def test_health_stuck_comfyui_probe_does_not_pile_up_threads(monkeypatch):
 async def test_health_concurrent_fast_comfyui_probes_both_report_available(
     monkeypatch,
 ):
-    import time
-
-    calls = []
-
-    class _FastComfy:
-        def is_available(self, timeout: float = 5) -> bool:
-            calls.append(timeout)
-            time.sleep(0.01)
-            return True
-
-    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FastComfy())
-    monkeypatch.setattr(app_module, "_runpod", None)
-
-    first, second = await asyncio.gather(
-        app_module.health_check(), app_module.health_check()
+    first, second, calls = await _concurrent_health_checks_with_gated_comfyui(
+        monkeypatch, timeout=1.0, delay=0.0
     )
 
+    assert len(calls) == 1
     assert first["comfyui_available"] is True
     assert second["comfyui_available"] is True
     assert first["degraded"] is False
     assert second["degraded"] is False
-    assert len(calls) == 1
 
 
 @pytest.mark.asyncio
 async def test_health_concurrent_slow_healthy_comfyui_probe_reports_available(
     monkeypatch,
 ):
-    import time
-
-    calls = []
-
-    class _SlowHealthyComfy:
-        def is_available(self, timeout: float = 5) -> bool:
-            calls.append(timeout)
-            time.sleep(0.2)
-            return True
-
-    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 1.0)
-    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _SlowHealthyComfy())
-    monkeypatch.setattr(app_module, "_runpod", None)
-
-    started = time.monotonic()
-    first, second = await asyncio.gather(
-        app_module.health_check(), app_module.health_check()
+    first, second, calls = await _concurrent_health_checks_with_gated_comfyui(
+        monkeypatch, timeout=1.0, delay=0.2
     )
-    elapsed = time.monotonic() - started
 
     assert len(calls) == 1
     assert first["comfyui_available"] is True
     assert second["comfyui_available"] is True
     assert first["degraded"] is False
     assert second["degraded"] is False
-    assert elapsed < 1.0 + app_module.HEALTH_PROBE_GRACE_SECONDS
 
 
 @pytest.mark.asyncio
@@ -423,9 +450,56 @@ def test_comfyui_probe_resets_state_after_base_exception(monkeypatch):
 
     with pytest.raises(SystemExit):
         app_module._comfyui_probe_once()
-    assert not app_module._comfyui_probe_inflight
+    assert not app_module._comfyui_probe_state.inflight
     assert app_module._comfyui_probe_once() is True
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_health_stale_comfyui_probe_can_be_replaced(monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    calls = []
+
+    class _StuckThenHealthyComfy:
+        def is_available(self, timeout: float = 5) -> bool:
+            calls.append(1)
+            if len(calls) == 1:
+                release.wait(timeout=5.0)
+                return False
+            return True
+
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(app_module, "HEALTH_PROBE_STALE_SECONDS", 0.15)
+    monkeypatch.setattr(
+        app_module, "get_comfyui_client", lambda: _StuckThenHealthyComfy()
+    )
+    monkeypatch.setattr(app_module, "_runpod", None)
+
+    try:
+        first = await app_module.health_check()
+        assert first["comfyui_available"] is False
+        assert len(calls) == 1
+
+        # Wait past the stale cap while the first worker is still blocked.
+        time.sleep(0.25)
+
+        second = await app_module.health_check()
+        assert len(calls) == 2
+        assert second["comfyui_available"] is True
+        assert second["degraded"] is False
+    finally:
+        release.set()
+
+    with app_module._comfyui_probe_state.cond:
+        assert app_module._comfyui_probe_state.cond.wait_for(
+            lambda: not app_module._comfyui_probe_state.inflight, timeout=1.0
+        )
+    # The wedged worker's finally must not have cleared the fresh probe's state.
+    third = await app_module.health_check()
+    assert third["comfyui_available"] is True
 
 
 @pytest.mark.parametrize(

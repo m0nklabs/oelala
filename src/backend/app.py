@@ -4946,52 +4946,91 @@ HEALTH_RUNPOD_TIMEOUT_SECONDS = _positive_float_env("HEALTH_RUNPOD_TIMEOUT", 1.0
 # Scheduling headroom for the outer wait_for so a probe that finishes close to
 # the client timeout is not discarded while the worker thread is still returning.
 HEALTH_PROBE_GRACE_SECONDS = 0.1
-_runpod_probe_lock = threading.Lock()
-_comfyui_probe_cond = threading.Condition()
-_comfyui_probe_inflight = False
-_comfyui_probe_result = False
+#
+# A probe that has not returned after this long is treated as wedged so the
+# next poll may start a fresh probe. The generation guard keeps the old
+# worker's finally block from clearing the newer probe's state.
+HEALTH_PROBE_STALE_SECONDS = 5.0
 
 
-def _runpod_probe_once() -> bool:
-    """Single-flight RunPod probe: wait briefly, skip if a previous probe is stuck."""
-    if not _runpod or not _runpod_probe_lock.acquire(timeout=0.05):
-        return False
-    try:
-        return bool(_runpod.is_available())
-    finally:
-        _runpod_probe_lock.release()
+class _ProbeState:
+    """Single-flight probe state: share the in-flight result, expire stale probes."""
+
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.inflight = False
+        self.generation = 0
+        self.started_at = 0.0
+        self.result = False
+
+    def run(self, probe, wait_budget: float, stale_after: float) -> bool:
+        with self.cond:
+            now = time.monotonic()
+            if self.inflight and now - self.started_at < stale_after:
+                # Wait for the running probe instead of reporting a false
+                # negative for a healthy backend that is just slower.
+                self.cond.wait_for(
+                    lambda: not self.inflight,
+                    timeout=wait_budget,
+                )
+                if self.inflight:
+                    return False
+                return self.result
+            # No probe in flight, or the previous one is wedged past stale_after:
+            # start a fresh probe. The generation guard keeps the wedged
+            # worker's finally block from clearing this newer probe's state.
+            self.generation += 1
+            generation = self.generation
+            self.inflight = True
+            self.started_at = now
+        result = False
+        try:
+            result = bool(probe())
+        except Exception:
+            result = False
+        finally:
+            with self.cond:
+                if generation == self.generation:
+                    self.result = result
+                    self.inflight = False
+                    self.cond.notify_all()
+        return result
+
+
+_comfyui_probe_state = _ProbeState()
+_runpod_probe_state = _ProbeState()
 
 
 def _comfyui_probe_once() -> bool:
     """Single-flight ComfyUI probe: concurrent callers share the in-flight result."""
-    global _comfyui_probe_inflight, _comfyui_probe_result
-    with _comfyui_probe_cond:
-        if _comfyui_probe_inflight:
-            # Wait for the running probe instead of reporting a false negative
-            # for a healthy ComfyUI that merely takes longer than a lock poll.
-            _comfyui_probe_cond.wait_for(
-                lambda: not _comfyui_probe_inflight,
-                timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS,
-            )
-            if _comfyui_probe_inflight:
-                return False
-            return _comfyui_probe_result
-        _comfyui_probe_inflight = True
-    result = False
-    try:
+    wait_budget = HEALTH_COMFYUI_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS
+
+    def _probe() -> bool:
         factory = get_comfyui_client
         client = factory() if factory else None
-        result = bool(
+        return bool(
             client and client.is_available(timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS)
         )
-    except Exception:
-        result = False
-    finally:
-        with _comfyui_probe_cond:
-            _comfyui_probe_result = result
-            _comfyui_probe_inflight = False
-            _comfyui_probe_cond.notify_all()
-    return result
+
+    return _comfyui_probe_state.run(
+        _probe,
+        wait_budget=wait_budget,
+        stale_after=max(wait_budget, HEALTH_PROBE_STALE_SECONDS),
+    )
+
+
+def _runpod_probe_once() -> bool:
+    """Single-flight RunPod probe: concurrent callers share the in-flight result."""
+    wait_budget = HEALTH_RUNPOD_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS
+
+    def _probe() -> bool:
+        return bool(_runpod and _runpod.is_available())
+
+    return _runpod_probe_state.run(
+        _probe,
+        wait_budget=wait_budget,
+        stale_after=max(wait_budget, HEALTH_PROBE_STALE_SECONDS),
+    )
 
 
 @app.get("/health")
@@ -5027,7 +5066,7 @@ async def health_check():
             return bool(
                 await asyncio.wait_for(
                     asyncio.to_thread(_runpod_probe_once),
-                    timeout=HEALTH_RUNPOD_TIMEOUT_SECONDS,
+                    timeout=HEALTH_RUNPOD_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS,
                 )
             )
         except Exception:
