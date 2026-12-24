@@ -4043,46 +4043,22 @@ def _unit_path_hits(
                         }
                     )
                 continue
-            line_literal = _matches(line, needle)
-            matched_resolved = False
             for resolved in resolved_homes:
-                if _matches(resolved, needle):
-                    if not line_literal:
-                        found.append(
-                            {
-                                "file": str(unit),
-                                "line": number,
-                                "text": (
-                                    f"{shown_line.strip()[:120]} — resolves to "
-                                    f"{resolved}"
-                                ),
-                            }
-                        )
-                    matched_resolved = True
-                    break
-                normalized = os.path.abspath(resolved)
-                if normalized != resolved and _matches(normalized, needle):
-                    if not line_literal:
-                        found.append(
-                            {
-                                "file": str(unit),
-                                "line": number,
-                                "text": (
-                                    f"{shown_line.strip()[:120]} — normalizes to "
-                                    f"{normalized}"
-                                ),
-                            }
-                        )
-                    matched_resolved = True
-                    break
-            if not matched_resolved:
-                for resolved in resolved_homes:
-                    for hit in _link_hits(Path(resolved), needle):
-                        directive_hit = _directive_hit(
-                            unit, number, shown_line, hit
-                        )
-                        if directive_hit not in found:
-                            found.append(directive_hit)
+                found.extend(
+                    _resolved_unit_path_hits(
+                        unit,
+                        number,
+                        key,
+                        line,
+                        shown_line,
+                        resolved,
+                        needle,
+                        remaining,
+                        seen_env,
+                        seen_exec,
+                        match_label="resolves to",
+                    )
+                )
             continue
         if value.startswith("~"):
             if not value.startswith("~/"):
@@ -4117,107 +4093,41 @@ def _unit_path_hits(
                         }
                     )
                 continue
-            line_literal = _matches(line, needle)
-            matched_resolved = False
             for resolved in resolved_homes:
-                if _matches(resolved, needle):
-                    if not line_literal:
-                        found.append(
-                            {
-                                "file": str(unit),
-                                "line": number,
-                                "text": (
-                                    f"{shown_line.strip()[:120]} — resolves to "
-                                    f"{resolved}"
-                                ),
-                            }
-                        )
-                    matched_resolved = True
-                    break
-                normalized = os.path.abspath(resolved)
-                if normalized != resolved and _matches(normalized, needle):
-                    if not line_literal:
-                        found.append(
-                            {
-                                "file": str(unit),
-                                "line": number,
-                                "text": (
-                                    f"{shown_line.strip()[:120]} — normalizes to "
-                                    f"{normalized}"
-                                ),
-                            }
-                        )
-                    matched_resolved = True
-                    break
-            if not matched_resolved:
-                for resolved in resolved_homes:
-                    for hit in _link_hits(Path(resolved), needle):
-                        directive_hit = _directive_hit(
-                            unit, number, shown_line, hit
-                        )
-                        if directive_hit not in found:
-                            found.append(directive_hit)
+                found.extend(
+                    _resolved_unit_path_hits(
+                        unit,
+                        number,
+                        key,
+                        line,
+                        shown_line,
+                        resolved,
+                        needle,
+                        remaining,
+                        seen_env,
+                        seen_exec,
+                        match_label="resolves to",
+                    )
+                )
             continue
         value = value.replace("%%", "%")
         if not value.startswith("/"):
             continue
-        if _matches(value, needle):
-            if _matches(line, needle):
-                continue  # the literal line scan already reports this line
-            # The escaped spelling (`\x2d`) hides the needle from the literal scan; the decoded
-            # path is a reference even when no link is involved.
-            found.append(
-                {
-                    "file": str(unit),
-                    "line": number,
-                    "text": f"{shown_line.strip()[:120]} — decodes to {value}",
-                }
+        found.extend(
+            _resolved_unit_path_hits(
+                unit,
+                number,
+                key,
+                line,
+                shown_line,
+                value,
+                needle,
+                remaining,
+                seen_env,
+                seen_exec,
+                match_label="decodes to",
             )
-            continue
-        normalized = os.path.abspath(value)
-        if normalized != value and _matches(normalized, needle):
-            if _matches(line, needle):
-                continue  # the literal line scan already reports this line
-            # `/srv/x/../old` is `/srv/old` on the kernel: the literal needle is absent and
-            # _link_hits sees no link, so the normalised absolute spelling must be checked too.
-            # Keep `value` unchanged for the link-chain inspection below.
-            found.append(
-                {
-                    "file": str(unit),
-                    "line": number,
-                    "text": f"{shown_line.strip()[:120]} — normalizes to {normalized}",
-                }
-            )
-            continue
-        if key == "EnvironmentFile":
-            if UNIT_GLOB_MAGIC.search(value):
-                found.extend(
-                    _unit_glob_hits(
-                        unit,
-                        number,
-                        shown_line,
-                        value,
-                        needle,
-                        remaining,
-                        environment=True,
-                        seen_env=seen_env,
-                    )
-                )
-                continue
-            path = Path(value)
-            for hit in _link_hits(path, needle):
-                found.append(_directive_hit(unit, number, shown_line, hit))
-            found.extend(_environment_content_hits(path, needle, seen_env))
-            continue
-        if key in UNIT_GLOB_DIRECTIVES and UNIT_GLOB_MAGIC.search(value):
-            found.extend(_unit_glob_hits(unit, number, line, value, needle, remaining))
-            continue
-        for hit in _link_hits(Path(value), needle):
-            found.append(_directive_hit(unit, number, shown_line, hit))
-        if key in UNIT_EXEC_DIRECTIVES:
-            # The executable or an absolute script argument may itself be a script that names the
-            # audited tree, outside the unit file and outside the scanned roots.
-            found.extend(_execution_content_hits(Path(value), needle, seen_exec))
+        )
     if decoded_line_hit and not any(
         "decodes to" in str(hit.get("text", ""))
         or "normalizes to" in str(hit.get("text", ""))
@@ -4232,6 +4142,87 @@ def _unit_path_hits(
                 "text": f"{shown_line.strip()[:120]} — decodes to {decoded_line.strip()[:200]}",
             }
         )
+    return found
+
+
+def _resolved_unit_path_hits(
+    unit: Path,
+    number: int,
+    key: str,
+    line: str,
+    shown_line: str,
+    value: str,
+    needle: str,
+    remaining: list[int],
+    seen_env: set[str],
+    seen_exec: set[str],
+    *,
+    match_label: str,
+) -> list[dict]:
+    """Inspect one concrete absolute unit path value.
+
+    Shared by absolute, ``$HOME`` and tilde spellings: a home-relative value resolves to the same
+    kind of path at runtime, so it must receive the same glob expansion, link-chain inspection and
+    ``EnvironmentFile``/``Exec*`` content scan as the value written out absolutely. Returning only
+    the link hits for a home-relative spelling let an external script or environment file name the
+    audited tree while the gate exited clean.
+    """
+    found: list[dict] = []
+    if _matches(value, needle):
+        if _matches(line, needle):
+            return found  # the literal line scan already reports this line
+        found.append(
+            {
+                "file": str(unit),
+                "line": number,
+                "text": f"{shown_line.strip()[:120]} — {match_label} {value}",
+            }
+        )
+        return found
+    normalized = os.path.abspath(value)
+    if normalized != value and _matches(normalized, needle):
+        if _matches(line, needle):
+            return found  # the literal line scan already reports this line
+        # `/srv/x/../old` is `/srv/old` on the kernel: the literal needle is absent and
+        # _link_hits sees no link, so the normalised absolute spelling must be checked too.
+        # Keep `value` unchanged for the link-chain inspection below.
+        found.append(
+            {
+                "file": str(unit),
+                "line": number,
+                "text": f"{shown_line.strip()[:120]} — normalizes to {normalized}",
+            }
+        )
+        return found
+    if key == "EnvironmentFile":
+        if UNIT_GLOB_MAGIC.search(value):
+            found.extend(
+                _unit_glob_hits(
+                    unit,
+                    number,
+                    shown_line,
+                    value,
+                    needle,
+                    remaining,
+                    environment=True,
+                    seen_env=seen_env,
+                )
+            )
+            return found
+        path = Path(value)
+        for hit in _link_hits(path, needle):
+            found.append(_directive_hit(unit, number, shown_line, hit))
+        found.extend(_environment_content_hits(path, needle, seen_env))
+        return found
+    if key in UNIT_GLOB_DIRECTIVES and UNIT_GLOB_MAGIC.search(value):
+        found.extend(_unit_glob_hits(unit, number, line, value, needle, remaining))
+        return found
+    for hit in _link_hits(Path(value), needle):
+        found.append(_directive_hit(unit, number, shown_line, hit))
+    if key in UNIT_EXEC_DIRECTIVES:
+        # The executable or an absolute script argument may itself be a script that names the
+        # audited tree, outside the unit file and outside the scanned roots.
+        found.extend(_execution_content_hits(Path(value), needle, seen_exec))
     return found
 
 
@@ -5668,7 +5659,7 @@ def scan_repos(
         except (OSError, subprocess.SubprocessError) as exc:
             hits.append(
                 {
-                    "file": f"{candidate.name}/<unaudited>",
+                    "file": f"{candidate}/<unaudited>",
                     "status": True,
                     "line": 0,
                     "text": f"git grep failed ({exc.__class__.__name__}); repository not audited",
@@ -5790,7 +5781,7 @@ def scan_repos(
         if code not in (0, 1):
             hits.append(
                 {
-                    "file": f"{candidate.name}/<unaudited>",
+                    "file": f"{candidate}/<unaudited>",
                     "line": 0,
                     "status": True,
                     "text": f"git grep exited {code}; repository not audited",
@@ -5811,7 +5802,7 @@ def scan_repos(
                 continue
             hits.append(
                 {
-                    "file": f"{candidate.name}/{location}",
+                    "file": f"{candidate}/{location}",
                     "line": number,
                     "text": text.strip()[:200],
                 }

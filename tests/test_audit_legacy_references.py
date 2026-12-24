@@ -233,6 +233,37 @@ def test_scan_repos_uses_git_grep(tmp_path):
     assert "notes.md" in hits[0]["file"]
 
 
+def test_repository_hits_name_the_full_checkout_path(tmp_path):
+    """Two checkouts with the same basename must be tellable apart in the report."""
+    repos = tmp_path / "repos"
+    for relative in ("src/a/app", "work/b/app"):
+        repo = _repo_with_commit(repos / relative)
+        _write(repo / "notes.md", f"the old tree lives at {NEEDLE}\n")
+        _git(repo, "add", ".")
+    hits = audit.scan_repos(repos, NEEDLE)
+
+    files = {hit["file"] for hit in hits if not hit.get("status")}
+    assert files == {
+        str(repos / "src/a/app/notes.md"),
+        str(repos / "work/b/app/notes.md"),
+    }, hits
+
+
+def test_repository_grep_failure_notes_name_the_full_checkout_path(tmp_path, monkeypatch):
+    """A failure note points at the checkout, not its ambiguous basename."""
+    repo = _repo_with_commit(tmp_path / "work" / "b" / "app")
+
+    def fail(*args, **kwargs):
+        raise OSError("git unavailable")
+
+    monkeypatch.setattr(audit, "_run_git_grep", fail)
+    hits = audit.scan_repos(repo, NEEDLE)
+
+    assert any(
+        hit.get("status") and hit["file"] == f"{repo}/<unaudited>" for hit in hits
+    ), hits
+
+
 def _run_cli(*args):
     return subprocess.run(
         [sys.executable, str(SCRIPTS_DIR / "audit_legacy_references.py"), *args],
@@ -6079,6 +6110,117 @@ def test_tilde_git_config_and_include_use_audited_home_when_process_home_is_root
         and "hookspath" in str(hit.get("text", "")).lower()
         for hit in semantic_hits
     ), semantic_hits
+
+
+@pytest.mark.parametrize("spelling", ["$HOME/", "~/"])
+def test_home_shorthand_exec_script_is_content_scanned(tmp_path, monkeypatch, spelling):
+    """A $HOME/~/Exec script outside --home still names the tree in its content."""
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    script = _write(
+        tmp_path / "proc-home" / "run.sh", f"#!/bin/sh\nexec {old}/bin/app\n"
+    )
+    units = tmp_path / "units"
+    _write(
+        units / "app.service",
+        f"[Service]\nExecStart=/bin/sh -c '{spelling}run.sh'\n",
+    )
+
+    hits = audit.scan_units([units], str(old), home_root=home)
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(script) and hit["line"] == 2
+        for hit in hits
+    ), hits
+
+
+def test_home_variable_exec_script_exits_one_through_the_cli(
+    tmp_path, monkeypatch, capsys
+):
+    """The exact gate trigger: HOME outside --home, script content naming the tree."""
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    _write(tmp_path / "proc-home" / "run.sh", f"exec {old}/bin/app\n")
+    units = tmp_path / "units"
+    _write(units / "app.service", "[Service]\nExecStart=/bin/sh -c '$HOME/run.sh'\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--units-dir", str(units),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(tmp_path / "proc-home" / "run.sh")
+        for hit in report["units"]
+    ), report
+
+
+def test_a_tilde_environment_file_is_content_scanned(tmp_path, monkeypatch):
+    """`EnvironmentFile=~/app.env` gets the same content scan as an absolute path."""
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    env_file = _write(home / "app.env", f"MEDIA_ROOT={old}/media\n")
+    units = tmp_path / "units"
+    _write(units / "app.service", "[Service]\nEnvironmentFile=~/app.env\n")
+
+    hits = audit.scan_units([units], str(old), home_root=home)
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(env_file) and hit["line"] == 1
+        for hit in hits
+    ), hits
+
+
+def test_a_tilde_environment_file_glob_is_expanded_and_scanned(tmp_path, monkeypatch):
+    """A `$HOME`/`~` glob in EnvironmentFile expands instead of being treated literally."""
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    env_file = _write(home / "conf.d" / "app.env", f"MEDIA_ROOT={old}/media\n")
+    units = tmp_path / "units"
+    _write(
+        units / "app.service", "[Service]\nEnvironmentFile=~/conf.d/*.env\n"
+    )
+
+    hits = audit.scan_units([units], str(old), home_root=home)
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(env_file) and hit["line"] == 1
+        for hit in hits
+    ), hits
+
+
+def test_a_tilde_glob_path_is_expanded_against_the_audited_home(
+    tmp_path, monkeypatch
+):
+    """`PathExistsGlob=~/act*/data` watches a path under the link into the tree."""
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    home = tmp_path / "home"
+    old = home / "oelala"
+    (old / "active" / "data").mkdir(parents=True)
+    (home / "act1").symlink_to(old / "active", target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(units / "watch.path", "[Path]\nPathExistsGlob=~/act*/data\n")
+
+    hits = audit.scan_units([units], str(old), home_root=home)
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in hits
+    ), hits
 
 
 def test_skipped_symlinked_dirs_are_policy_not_unsearched(tmp_path):
