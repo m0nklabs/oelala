@@ -4944,8 +4944,8 @@ _runpod_probe_lock = threading.Lock()
 
 
 def _runpod_probe_once() -> bool:
-    """Single-flight RunPod probe: skip while a previous probe is still stuck."""
-    if not _runpod or not _runpod_probe_lock.acquire(blocking=False):
+    """Single-flight RunPod probe: wait briefly, skip if a previous probe is stuck."""
+    if not _runpod or not _runpod_probe_lock.acquire(timeout=0.05):
         return False
     try:
         return bool(_runpod.is_available())
@@ -5004,8 +5004,9 @@ async def health_check():
     # The backend is alive when it can answer this route. Storage/media access
     # does not depend on ComfyUI, so a ComfyUI/caretaker outage is reported as
     # a separate component rather than as a dead backend. ``degraded`` means no
-    # generation backend at all is reachable (local ComfyUI and cloud RunPod
-    # both unavailable).
+    # generation path is advertised: local ComfyUI is not reachable and RunPod
+    # is not configured. ``runpod_available`` mirrors RunPodClient.is_available()
+    # (API key configured), not a live RunPod service health probe.
     return {
         "status": "healthy",
         "timestamp": datetime.now().isoformat(),

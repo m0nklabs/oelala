@@ -223,6 +223,28 @@ async def test_health_bounds_both_probes_concurrently(monkeypatch):
     assert not app_module._runpod_probe_lock.locked()
 
 
+@pytest.mark.asyncio
+async def test_health_concurrent_fast_runpod_probes_both_report_available(monkeypatch):
+    import time
+
+    class _FastRunpod:
+        def is_available(self) -> bool:
+            time.sleep(0.01)
+            return True
+
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
+    monkeypatch.setattr(app_module, "_runpod", _FastRunpod())
+
+    first, second = await asyncio.gather(
+        app_module.health_check(), app_module.health_check()
+    )
+
+    assert first["runpod_available"] is True
+    assert second["runpod_available"] is True
+    assert first["degraded"] is False
+    assert second["degraded"] is False
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
