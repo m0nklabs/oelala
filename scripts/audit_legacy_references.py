@@ -257,7 +257,7 @@ def _ancestor_pids(depth: int = 6) -> set[int]:
             break
         chain.add(pid)
         try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
+            stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
         except OSError:
             break
         # field 4 after the comm field, which itself may contain spaces: split after the last ")"
@@ -3673,7 +3673,7 @@ def _expand_unit_glob(
     current directory. An unreadable directory or an exhausted budget marks coverage incomplete
     instead of returning a partial match list as if it were the whole set.
     """
-    parts = Path(pattern).parts
+    parts = Path(_collapse_leading_slashes(pattern)).parts
     if not parts or parts[0] != "/":
         return [], [], False
     roots = [Path("/")]
@@ -3734,7 +3734,7 @@ def _expand_unit_glob(
 
 
 def _environment_directory_hits(
-    directory: Path, needle: str, seen: set[str]
+    directory: Path, needle: str, seen: set[str], home_root=None
 ) -> list[dict]:
     """Content hits for a directory named by EnvironmentFile=.
 
@@ -3836,14 +3836,16 @@ def _environment_directory_hits(
                 if target_info is not None and stat.S_ISDIR(target_info.st_mode):
                     walk(entry, depth + 1)
                     continue
-            found.extend(_environment_content_hits(entry, needle, seen))
+            found.extend(
+                _environment_content_hits(entry, needle, seen, home_root=home_root)
+            )
 
     walk(directory, 0)
     return found
 
 
 def _environment_content_hits(
-    path: Path, needle: str, seen: set[str]
+    path: Path, needle: str, seen: set[str], home_root=None
 ) -> list[dict]:
     """Content hits for one EnvironmentFile path, bounded and deduplicated by resolved identity.
 
@@ -3880,17 +3882,20 @@ def _environment_content_hits(
             }
         ]
     if path_info is not None and stat.S_ISDIR(path_info.st_mode):
-        return _environment_directory_hits(path, needle, seen)
+        return _environment_directory_hits(path, needle, seen, home_root=home_root)
     return scan_file(
         path,
         needle,
         check_links=False,
         unit_semantics=False,
         environment_semantics=True,
+        home_root=home_root,
     )
 
 
-def _execution_content_hits(path: Path, needle: str, seen: set[str]) -> list[dict]:
+def _execution_content_hits(
+    path: Path, needle: str, seen: set[str], home_root=None
+) -> list[dict]:
     """Content hits for one execution path (the executable or an absolute script argument).
 
     ``scan_file(..., check_links=False, unit_semantics=False)`` contributes lines and the
@@ -3912,7 +3917,9 @@ def _execution_content_hits(path: Path, needle: str, seen: set[str]) -> list[dic
     if identity in seen:
         return []
     seen.add(identity)
-    return scan_file(path, needle, check_links=False, unit_semantics=False)
+    return scan_file(
+        path, needle, check_links=False, unit_semantics=False, home_root=home_root
+    )
 
 
 def _unit_glob_hits(
@@ -3925,6 +3932,7 @@ def _unit_glob_hits(
     *,
     environment: bool = False,
     seen_env: set[str] | None = None,
+    home_root=None,
 ) -> list[dict]:
     """Hits for a glob-valued directive whose expanded paths link into the audited tree."""
     found: list[dict] = []
@@ -3952,7 +3960,11 @@ def _unit_glob_hits(
     if environment:
         env_seen = seen_env if seen_env is not None else set()
         for path in matches:
-            found.extend(_environment_content_hits(path, needle, env_seen))
+            found.extend(
+                _environment_content_hits(
+                    path, needle, env_seen, home_root=home_root
+                )
+            )
     if incomplete:
         found.append(
             {
@@ -4045,19 +4057,20 @@ def _unit_path_hits(
                 continue
             for resolved in resolved_homes:
                 found.extend(
-                    _resolved_unit_path_hits(
-                        unit,
-                        number,
-                        key,
-                        line,
-                        shown_line,
-                        resolved,
-                        needle,
-                        remaining,
-                        seen_env,
-                        seen_exec,
-                        match_label="resolves to",
-                    )
+            _resolved_unit_path_hits(
+                unit,
+                number,
+                key,
+                line,
+                shown_line,
+                resolved,
+                needle,
+                remaining,
+                seen_env,
+                seen_exec,
+                match_label="resolves to",
+                home_root=home_root,
+            )
                 )
             continue
         if value.startswith("~"):
@@ -4095,38 +4108,40 @@ def _unit_path_hits(
                 continue
             for resolved in resolved_homes:
                 found.extend(
-                    _resolved_unit_path_hits(
-                        unit,
-                        number,
-                        key,
-                        line,
-                        shown_line,
-                        resolved,
-                        needle,
-                        remaining,
-                        seen_env,
-                        seen_exec,
-                        match_label="resolves to",
-                    )
-                )
-            continue
-        value = value.replace("%%", "%")
-        if not value.startswith("/"):
-            continue
-        found.extend(
             _resolved_unit_path_hits(
                 unit,
                 number,
                 key,
                 line,
                 shown_line,
-                value,
+                resolved,
                 needle,
                 remaining,
                 seen_env,
                 seen_exec,
-                match_label="decodes to",
+                match_label="resolves to",
+                home_root=home_root,
             )
+                )
+            continue
+        value = value.replace("%%", "%")
+        if not value.startswith("/"):
+            continue
+        found.extend(
+        _resolved_unit_path_hits(
+            unit,
+            number,
+            key,
+            line,
+            shown_line,
+            value,
+            needle,
+            remaining,
+            seen_env,
+            seen_exec,
+            match_label="decodes to",
+            home_root=home_root,
+        )
         )
     if decoded_line_hit and not any(
         "decodes to" in str(hit.get("text", ""))
@@ -4158,6 +4173,7 @@ def _resolved_unit_path_hits(
     seen_exec: set[str],
     *,
     match_label: str,
+    home_root=None,
 ) -> list[dict]:
     """Inspect one concrete absolute unit path value.
 
@@ -4206,23 +4222,34 @@ def _resolved_unit_path_hits(
                     remaining,
                     environment=True,
                     seen_env=seen_env,
+                    home_root=home_root,
                 )
             )
             return found
         path = Path(value)
         for hit in _link_hits(path, needle):
             found.append(_directive_hit(unit, number, shown_line, hit))
-        found.extend(_environment_content_hits(path, needle, seen_env))
+        found.extend(
+            _environment_content_hits(path, needle, seen_env, home_root=home_root)
+        )
         return found
     if key in UNIT_GLOB_DIRECTIVES and UNIT_GLOB_MAGIC.search(value):
-        found.extend(_unit_glob_hits(unit, number, line, value, needle, remaining))
+        found.extend(
+            _unit_glob_hits(
+                unit, number, line, value, needle, remaining, home_root=home_root
+            )
+        )
         return found
     for hit in _link_hits(Path(value), needle):
         found.append(_directive_hit(unit, number, shown_line, hit))
     if key in UNIT_EXEC_DIRECTIVES:
         # The executable or an absolute script argument may itself be a script that names the
         # audited tree, outside the unit file and outside the scanned roots.
-        found.extend(_execution_content_hits(Path(value), needle, seen_exec))
+        found.extend(
+            _execution_content_hits(
+                Path(value), needle, seen_exec, home_root=home_root
+            )
+        )
     return found
 
 
@@ -4418,7 +4445,9 @@ def _cron_line_hits(
                 hits.append(hit)
             # A cron command naming an external script can invoke the audited tree without
             # spelling it in the crontab line; scan the file's content like an ExecStart path.
-            hits.extend(_execution_content_hits(path, needle, seen_exec))
+            hits.extend(
+                _execution_content_hits(path, needle, seen_exec, home_root=home_root)
+            )
     return hits
 
 

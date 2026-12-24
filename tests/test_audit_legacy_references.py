@@ -2785,7 +2785,7 @@ def test_a_global_configuration_file_linked_into_the_tree_is_a_reference(tmp_pat
     home.mkdir()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    clone = _repo_with_commit(workspace / "survivor")
+    _repo_with_commit(workspace / "survivor")
     inside = _write(tmp_path / "old-checkout" / "gitconfig", "[core]\n\tquiet = true\n")
     (home / ".gitconfig").symlink_to(inside)
 
@@ -5046,6 +5046,21 @@ def test_pid_1_is_part_of_the_ancestor_walk(monkeypatch):
     assert reads == ["/proc/1/stat"]
 
 
+def test_ancestor_stat_tolerates_undecodable_comm(monkeypatch):
+    """A non-UTF-8 process name must not abort the import-time ancestor walk."""
+    monkeypatch.setattr(audit.os, "getppid", lambda: 1)
+    raw = b"1 (bad\xffname) S 0 1 1 0 0 0"
+
+    def fake_read_text(self, *args, **kwargs):
+        if str(self) != "/proc/1/stat":
+            raise AssertionError(f"unexpected read: {self}")
+        return raw.decode("utf-8", errors=kwargs.get("errors", "strict"))
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+
+    assert audit._ancestor_pids() == {1}
+
+
 def test_structured_directives_handle_the_inverse_symlink_spelling(tmp_path):
     real = tmp_path / "var" / "home"
     old = real / "old-checkout"
@@ -6183,6 +6198,48 @@ def test_a_tilde_environment_file_is_content_scanned(tmp_path, monkeypatch):
     ), hits
 
 
+@pytest.mark.parametrize("spelling", ["~/", "$HOME/"])
+def test_tilde_content_inside_environment_file_uses_the_audited_home(
+    tmp_path, monkeypatch, spelling
+):
+    """Direct API callers get audited-home expansion inside EnvironmentFile content too."""
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    env_file = _write(home / "app.env", f"MEDIA_ROOT={spelling}oelala/media\n")
+    units = tmp_path / "units"
+    _write(units / "app.service", "[Service]\nEnvironmentFile=~/app.env\n")
+
+    hits = audit.scan_units([units], str(old), home_root=home)
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(env_file) and hit["line"] == 1
+        for hit in hits
+    ), hits
+
+
+@pytest.mark.parametrize("spelling", ["~/", "$HOME/"])
+def test_tilde_content_inside_exec_script_uses_the_audited_home(
+    tmp_path, monkeypatch, spelling
+):
+    """Direct API callers get audited-home expansion inside ExecStart script content too."""
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    script = _write(home / "run.sh", f"exec {spelling}oelala/bin/app\n")
+    units = tmp_path / "units"
+    _write(units / "app.service", "[Service]\nExecStart=~/run.sh\n")
+
+    hits = audit.scan_units([units], str(old), home_root=home)
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(script) and hit["line"] == 1
+        for hit in hits
+    ), hits
+
+
 def test_a_tilde_environment_file_glob_is_expanded_and_scanned(tmp_path, monkeypatch):
     """A `$HOME`/`~` glob in EnvironmentFile expands instead of being treated literally."""
     monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
@@ -6216,6 +6273,27 @@ def test_a_tilde_glob_path_is_expanded_against_the_audited_home(
     unit = _write(units / "watch.path", "[Path]\nPathExistsGlob=~/act*/data\n")
 
     hits = audit.scan_units([units], str(old), home_root=home)
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
+        for hit in hits
+    ), hits
+
+
+def test_a_doubled_slash_glob_path_is_expanded(tmp_path):
+    """`PathExistsGlob=//opt/act*/data` is expanded instead of silently dropped."""
+    old = tmp_path / "old" / "oelala"
+    (old / "active" / "data").mkdir(parents=True)
+    opt = tmp_path / "opt"
+    opt.mkdir()
+    (opt / "active").symlink_to(old / "active", target_is_directory=True)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "watch.path",
+        f"[Path]\nPathExistsGlob=//{str(opt).lstrip('/')}/act*/data\n",
+    )
+
+    hits = audit.scan_units([units], str(old))
 
     assert any(
         not hit.get("status") and hit["file"] == str(unit) and hit["line"] == 2
