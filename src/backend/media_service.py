@@ -35,6 +35,7 @@ Usage:
 import os
 import logging
 import hashlib
+import re
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any, Union
 from pathlib import Path
@@ -299,14 +300,29 @@ class MediaService:
         return "video"  # Default to video for unknown
 
     def _generate_storage_path(
-        self, user_id: str, filename: str, media_type: str
+        self,
+        user_id: str,
+        filename: str,
+        media_type: str,
+        idempotency_key: Optional[str] = None,
     ) -> str:
-        """Generate storage path for a file."""
+        """Generate storage path for a file.
+
+        With an idempotency key the path is deterministic per job, so a retried
+        upload overwrites the same object instead of creating timestamped
+        duplicates.
+        """
+        type_folder = f"{media_type}s"  # videos, images, audios
+        if idempotency_key:
+            safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", str(idempotency_key))[:64]
+            if safe_key:
+                suffix = Path(filename).suffix
+                return f"users/{user_id}/{type_folder}/{safe_key}{suffix}"
+
         timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
         safe_filename = Path(filename).name.replace(" ", "_")
 
         # Structure: users/{user_id}/{media_type}s/{timestamp}_{filename}
-        type_folder = f"{media_type}s"  # videos, images, audios
         return f"users/{user_id}/{type_folder}/{timestamp}_{safe_filename}"
 
     async def upload(
@@ -324,6 +340,7 @@ class MediaService:
         duration_seconds: Optional[float] = None,
         is_nsfw: bool = False,
         user_tier: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> MediaRecord:
         """
         Upload a file to storage and create Supabase metadata record.
@@ -342,6 +359,8 @@ class MediaService:
             duration_seconds: Duration for video/audio
             is_nsfw: Whether content is NSFW
             user_tier: User tier for retention policy (auto-fetched if not provided)
+            idempotency_key: Optional stable job key; makes the storage path
+                deterministic and reuses an existing metadata row on retry
 
         Returns:
             MediaRecord with full metadata
@@ -358,7 +377,9 @@ class MediaService:
             mime_type = guessed_type or "application/octet-stream"
 
         media_type = self._detect_media_type(mime_type)
-        storage_path = self._generate_storage_path(user_id, filename, media_type)
+        storage_path = self._generate_storage_path(
+            user_id, filename, media_type, idempotency_key=idempotency_key
+        )
 
         # Get user tier for retention policy if not provided
         if user_tier is None:
@@ -416,32 +437,56 @@ class MediaService:
         created_at: Optional[str] = None
 
         if self.supabase_url and self.supabase_key:
-            record_data = {
-                "user_id": user_id,
-                "storage_path": storage_path,
-                "media_type": media_type,
-                "workflow_id": workflow_id,
-                "metadata": metadata,
-                "is_nsfw": is_nsfw,
-                "is_published": False,
-            }
+            existing_record = None
+            if idempotency_key:
+                # A retried upload must reuse the row for this deterministic
+                # storage_path rather than inserting a duplicate.
+                existing_resp = await self.http_client.get(
+                    f"{self.supabase_url}/rest/v1/user_media",
+                    params={
+                        "user_id": f"eq.{user_id}",
+                        "storage_path": f"eq.{storage_path}",
+                        "select": "id,created_at",
+                        "limit": "1",
+                    },
+                    headers=self._supabase_headers(),
+                )
+                if existing_resp.status_code == 200:
+                    existing = existing_resp.json()
+                    if isinstance(existing, list) and existing:
+                        existing_record = existing[0]
 
-            supabase_resp = await self.http_client.post(
-                f"{self.supabase_url}/rest/v1/user_media",
-                json=record_data,
-                headers=self._supabase_headers(),
-            )
-
-            if supabase_resp.status_code == 201:
-                result = supabase_resp.json()
-                if isinstance(result, list) and result:
-                    result = result[0]
-                if isinstance(result, dict):
-                    record_id = result.get("id")
-                    created_at = result.get("created_at")
-                logger.info(f"✅ Supabase record created: {record_id}")
+            if existing_record:
+                record_id = existing_record.get("id")
+                created_at = existing_record.get("created_at")
+                logger.info(f"✅ Reusing idempotent Supabase record: {record_id}")
             else:
-                logger.error(f"❌ Supabase insert failed: {supabase_resp.text}")
+                record_data = {
+                    "user_id": user_id,
+                    "storage_path": storage_path,
+                    "media_type": media_type,
+                    "workflow_id": workflow_id,
+                    "metadata": metadata,
+                    "is_nsfw": is_nsfw,
+                    "is_published": False,
+                }
+
+                supabase_resp = await self.http_client.post(
+                    f"{self.supabase_url}/rest/v1/user_media",
+                    json=record_data,
+                    headers=self._supabase_headers(),
+                )
+
+                if supabase_resp.status_code == 201:
+                    result = supabase_resp.json()
+                    if isinstance(result, list) and result:
+                        result = result[0]
+                    if isinstance(result, dict):
+                        record_id = result.get("id")
+                        created_at = result.get("created_at")
+                    logger.info(f"✅ Supabase record created: {record_id}")
+                else:
+                    logger.error(f"❌ Supabase insert failed: {supabase_resp.text}")
         else:
             # No Supabase, generate local ID
             record_id = (

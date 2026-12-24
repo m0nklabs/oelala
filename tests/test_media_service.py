@@ -193,6 +193,94 @@ class TestMediaServiceUpload:
         mock_storage.put.assert_called_once()
 
 
+    @pytest.mark.asyncio
+    async def test_upload_idempotency_key_reuses_path_and_row(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_storage = MagicMock()
+        mock_storage.put.return_value = {
+            "bucket": "users/user-abc",
+            "key": "videos/prompt-123.mp4",
+            "size": 1000,
+            "hash": "abc123",
+            "content_type": "video/mp4",
+        }
+        service._storage_client = mock_storage
+
+        mock_http = AsyncMock()
+        tier_resp = MagicMock(status_code=200)
+        tier_resp.json.return_value = [{"tier": "free"}]
+        existing_resp = MagicMock(status_code=200)
+        existing_resp.json.return_value = [
+            {"id": "record-existing", "created_at": "2026-01-01T00:00:00Z"}
+        ]
+        mock_http.get = AsyncMock(side_effect=[tier_resp, existing_resp])
+        mock_http.post = AsyncMock()
+        service._http_client = mock_http
+
+        record = await service.upload(
+            user_id="user-abc",
+            file_data=b"video bytes",
+            filename="generated-at-retry-time.mp4",
+            mime_type="video/mp4",
+            workflow_id="prompt-123",
+            idempotency_key="prompt-123",
+        )
+
+        assert record.storage_path == "users/user-abc/videos/prompt-123.mp4"
+        assert record.id == "record-existing"
+        mock_storage.put.assert_called_once()
+        assert mock_storage.put.call_args.args[:2] == (
+            "users/user-abc",
+            "videos/prompt-123.mp4",
+        )
+        mock_http.post.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_upload_idempotency_key_creates_row_when_missing(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_storage = MagicMock()
+        mock_storage.put.return_value = {
+            "bucket": "users/user-abc",
+            "key": "videos/prompt-456.mp4",
+            "size": 1000,
+            "hash": "abc123",
+            "content_type": "video/mp4",
+        }
+        service._storage_client = mock_storage
+
+        mock_http = AsyncMock()
+        tier_resp = MagicMock(status_code=200)
+        tier_resp.json.return_value = [{"tier": "free"}]
+        empty_resp = MagicMock(status_code=200)
+        empty_resp.json.return_value = []
+        insert_resp = MagicMock(status_code=201)
+        insert_resp.json.return_value = [
+            {"id": "record-new", "created_at": "2026-01-01T00:00:00Z"}
+        ]
+        mock_http.get = AsyncMock(side_effect=[tier_resp, empty_resp])
+        mock_http.post = AsyncMock(return_value=insert_resp)
+        service._http_client = mock_http
+
+        record = await service.upload(
+            user_id="user-abc",
+            file_data=b"video bytes",
+            filename="retry-name.mp4",
+            mime_type="video/mp4",
+            workflow_id="prompt-456",
+            idempotency_key="prompt-456",
+        )
+
+        assert record.storage_path == "users/user-abc/videos/prompt-456.mp4"
+        assert record.id == "record-new"
+        mock_http.post.assert_awaited_once()
+
+
 class TestMediaServiceDelete:
     """Test delete with MinIO storage client."""
 
