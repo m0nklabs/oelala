@@ -5,6 +5,7 @@ Uses KSampler + mask-based latent noise to regenerate selected areas.
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 from typing import Any
@@ -152,7 +153,7 @@ class InpaintAdapter(GenerationAdapter):
 
         client = self._get_comfyui()
         workflow = self.build_workflow(req)
-        prompt_id = client.queue_prompt(workflow)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
 
         if not prompt_id:
             raise RuntimeError("Failed to queue inpaint workflow")

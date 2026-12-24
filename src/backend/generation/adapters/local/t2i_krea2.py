@@ -25,6 +25,7 @@ Notes:
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 import random
@@ -209,7 +210,7 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
         client = self._get_comfyui()
 
         workflow = self.build_workflow(req)
-        prompt_id = client.queue_prompt(workflow)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
 
         if not prompt_id:
             raise RuntimeError("Failed to queue Krea 2 workflow to ComfyUI")

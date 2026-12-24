@@ -5,6 +5,7 @@ Uses F5TTSAudio node with various model variants (F5v1, F5-DE, E2, etc.).
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 from typing import Any
@@ -93,7 +94,7 @@ class VoiceCloneAdapter(GenerationAdapter):
 
         client = self._get_comfyui()
         workflow = self.build_workflow(req)
-        prompt_id = client.queue_prompt(workflow)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
 
         if not prompt_id:
             raise RuntimeError("Failed to queue voice clone workflow")

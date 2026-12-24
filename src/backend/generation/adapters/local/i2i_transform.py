@@ -6,6 +6,7 @@ Builds ComfyUI workflow inline.
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 from typing import Any
@@ -338,7 +339,7 @@ class I2ITransformAdapter(GenerationAdapter):
             face_id_weight=req.face_id_weight or 0.85,
         )
 
-        prompt_id = client.queue_prompt(workflow)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
         if not prompt_id:
             raise RuntimeError("Failed to queue I2I workflow")
 

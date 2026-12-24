@@ -5,6 +5,7 @@ Supports two modes: fps (increase to target FPS) and slowmo (multiply frames).
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 from typing import Any
@@ -112,20 +113,12 @@ class InterpolateAdapter(GenerationAdapter):
 
         client = self._get_comfyui()
 
-        # Upload video to ComfyUI input folder and get filename back.
-        # Falls back to raw value if upload method is not available
-        # (e.g. when the input is already a filename on disk).
+        # ComfyUIClient has no upload_video_from_b64 helper: the router
+        # pre-uploads the input, so this value is already a filename.
         video_name = req.input_video
-        if hasattr(client, "upload_video_from_b64"):
-            video_name = client.upload_video_from_b64(req.input_video)
-        else:
-            logger.warning(
-                "⚠️ ComfyUI client has no upload_video_from_b64 — "
-                "assuming input_video is already a filename"
-            )
-
         self._uploaded_video_name = video_name
-        prompt_id = client.queue_prompt(self.build_workflow(req))
+        workflow = self.build_workflow(req)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
 
         if not prompt_id:
             raise RuntimeError("Failed to queue interpolation workflow")
