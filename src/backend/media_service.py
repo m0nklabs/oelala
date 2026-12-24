@@ -35,6 +35,7 @@ Usage:
 import os
 import logging
 import hashlib
+import re
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any, Union
 from pathlib import Path
@@ -161,6 +162,40 @@ class MediaRecord:
             "duration_seconds": self.duration_seconds,
             "size_bytes": self.size_bytes,
         }
+
+
+# Fixed extension map for idempotent upload paths. Python's mimetypes table
+# (and /etc/mime.types) varies across hosts/images (e.g. .jpg vs .jpe), so the
+# deterministic path must not depend on it; unknown types fall back to the
+# caller's filename suffix.
+_IDEMPOTENT_MIME_EXTENSIONS = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-matroska": ".mkv",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "audio/mpeg": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+}
+
+# Deterministic default extension when the MIME type was guessed from the
+# retry filename (no explicit mime_type passed): the path must not depend on
+# the caller's filename spelling across attempts.
+_IDEMPOTENT_DEFAULT_EXTENSIONS = {"video": ".mp4", "image": ".png", "audio": ".mp3"}
+
+
+def _idempotent_extension(mime_type: Optional[str]) -> Optional[str]:
+    """Return a fixed extension for a known MIME type (parameters ignored)."""
+    base = (mime_type or "").split(";", 1)[0].strip().lower()
+    return _IDEMPOTENT_MIME_EXTENSIONS.get(base)
 
 
 class MediaService:
@@ -299,14 +334,35 @@ class MediaService:
         return "video"  # Default to video for unknown
 
     def _generate_storage_path(
-        self, user_id: str, filename: str, media_type: str
+        self,
+        user_id: str,
+        filename: str,
+        media_type: str,
+        idempotency_key: Optional[str] = None,
     ) -> str:
-        """Generate storage path for a file."""
+        """Generate storage path for a file.
+
+        With an idempotency key the path is deterministic per job, so a retried
+        upload overwrites the same object instead of creating timestamped
+        duplicates.
+        """
+        type_folder = f"{media_type}s"  # videos, images, audios
+        if idempotency_key:
+            raw_key = str(idempotency_key)
+            safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", raw_key)[:64]
+            if safe_key:
+                if safe_key != raw_key:
+                    # Sanitising or truncating can map distinct keys to the
+                    # same name; append a short digest of the raw key.
+                    digest = hashlib.sha256(raw_key.encode()).hexdigest()[:8]
+                    safe_key = f"{safe_key[:55]}_{digest}"
+                suffix = Path(filename).suffix
+                return f"users/{user_id}/{type_folder}/{safe_key}{suffix}"
+
         timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
         safe_filename = Path(filename).name.replace(" ", "_")
 
         # Structure: users/{user_id}/{media_type}s/{timestamp}_{filename}
-        type_folder = f"{media_type}s"  # videos, images, audios
         return f"users/{user_id}/{type_folder}/{timestamp}_{safe_filename}"
 
     async def upload(
@@ -324,6 +380,7 @@ class MediaService:
         duration_seconds: Optional[float] = None,
         is_nsfw: bool = False,
         user_tier: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> MediaRecord:
         """
         Upload a file to storage and create Supabase metadata record.
@@ -342,6 +399,8 @@ class MediaService:
             duration_seconds: Duration for video/audio
             is_nsfw: Whether content is NSFW
             user_tier: User tier for retention policy (auto-fetched if not provided)
+            idempotency_key: Optional stable job key; makes the storage path
+                deterministic and reuses an existing metadata row on retry
 
         Returns:
             MediaRecord with full metadata
@@ -352,13 +411,32 @@ class MediaService:
         else:
             data = file_data
 
-        # Auto-detect MIME type
+        # Auto-detect MIME type, then normalise (case, parameters, spaces) so
+        # the media folder and extension always agree.
+        mime_autodetected = not mime_type
         if not mime_type:
             guessed_type, _ = mimetypes.guess_type(filename)
             mime_type = guessed_type or "application/octet-stream"
+        mime_type = mime_type.split(";", 1)[0].strip().lower()
 
         media_type = self._detect_media_type(mime_type)
-        storage_path = self._generate_storage_path(user_id, filename, media_type)
+        path_filename = filename
+        if idempotency_key:
+            if mime_autodetected:
+                # Do not let a retry filename's suffix choose the path.
+                ext = _IDEMPOTENT_DEFAULT_EXTENSIONS.get(
+                    media_type, Path(filename).suffix
+                )
+            else:
+                ext = _idempotent_extension(mime_type) or (
+                    _IDEMPOTENT_DEFAULT_EXTENSIONS.get(
+                        media_type, Path(filename).suffix
+                    )
+                )
+            path_filename = f"{Path(filename).stem or 'media'}{ext}"
+        storage_path = self._generate_storage_path(
+            user_id, path_filename, media_type, idempotency_key=idempotency_key
+        )
 
         # Get user tier for retention policy if not provided
         if user_tier is None:
@@ -425,21 +503,39 @@ class MediaService:
                 "is_nsfw": is_nsfw,
                 "is_published": False,
             }
+            headers = self._supabase_headers()
+            params = None
+            if idempotency_key:
+                # Atomic upsert on the schema's UNIQUE (user_id, storage_path)
+                # from migrations/006_user_media.sql:21. Concurrent retries
+                # both get the same row instead of racing check-then-insert.
+                # Omit is_published from the payload so a merge keeps an
+                # existing row's publish state; new rows use the column default
+                # (is_published BOOLEAN DEFAULT false in 006_user_media.sql).
+                params = {"on_conflict": "user_id,storage_path"}
+                headers = {
+                    **headers,
+                    "Prefer": "resolution=merge-duplicates,return=representation",
+                }
+                record_data = {
+                    k: v for k, v in record_data.items() if k != "is_published"
+                }
 
             supabase_resp = await self.http_client.post(
                 f"{self.supabase_url}/rest/v1/user_media",
+                params=params,
                 json=record_data,
-                headers=self._supabase_headers(),
+                headers=headers,
             )
 
-            if supabase_resp.status_code == 201:
+            if supabase_resp.status_code in (200, 201):
                 result = supabase_resp.json()
                 if isinstance(result, list) and result:
                     result = result[0]
                 if isinstance(result, dict):
                     record_id = result.get("id")
                     created_at = result.get("created_at")
-                logger.info(f"✅ Supabase record created: {record_id}")
+                logger.info(f"✅ Supabase record upserted: {record_id}")
             else:
                 logger.error(f"❌ Supabase insert failed: {supabase_resp.text}")
         else:
