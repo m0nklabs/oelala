@@ -118,10 +118,10 @@ async def test_health_bounds_hanging_runpod_probe(monkeypatch):
 
     class _HangingRunpod:
         def is_available(self) -> bool:
-            time.sleep(0.2)
+            time.sleep(1.0)
             return True
 
-    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.3)
     monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
     monkeypatch.setattr(app_module, "_runpod", _HangingRunpod())
 
@@ -137,7 +137,7 @@ async def test_health_bounds_hanging_runpod_probe(monkeypatch):
     assert body["status"] == "healthy"
     assert body["runpod_available"] is False
     assert body["degraded"] is True
-    assert elapsed < 0.2
+    assert elapsed < 0.6
 
 
 @pytest.mark.asyncio
@@ -146,15 +146,15 @@ async def test_health_bounds_both_probes_concurrently(monkeypatch):
 
     class _SlowComfy:
         def is_available(self, timeout: float = 5) -> bool:
-            time.sleep(0.2)
+            time.sleep(0.6)
             return True
 
     class _SlowRunpod:
         def is_available(self) -> bool:
-            time.sleep(0.2)
+            time.sleep(0.6)
             return True
 
-    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.3)
     monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _SlowComfy())
     monkeypatch.setattr(app_module, "_runpod", _SlowRunpod())
 
@@ -171,8 +171,8 @@ async def test_health_bounds_both_probes_concurrently(monkeypatch):
     assert body["comfyui_available"] is False
     assert body["runpod_available"] is False
     assert body["degraded"] is True
-    # One shared wall-clock bound, not two sequential timeouts.
-    assert elapsed < 0.2
+    # Sequential probes would take ~2 * timeout (0.6s); concurrent ~0.3s.
+    assert elapsed < app_module.HEALTH_COMFYUI_TIMEOUT_SECONDS * 1.7
 
 
 @pytest.mark.parametrize(

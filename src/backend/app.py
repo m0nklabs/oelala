@@ -4973,6 +4973,9 @@ async def health_check():
         if not _runpod:
             return False
         try:
+            # RunPodClient.is_available() only checks configuration booleans
+            # (no network call), but keep the wall-clock bound for any future
+            # blocking implementation.
             return bool(
                 await asyncio.wait_for(
                     asyncio.to_thread(_runpod.is_available),
