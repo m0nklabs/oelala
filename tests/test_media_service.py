@@ -389,6 +389,42 @@ class TestMediaServiceUpload:
         assert mock_http.post.call_args.kwargs["json"]["media_type"] == "image"
 
     @pytest.mark.asyncio
+    async def test_upload_idempotent_unknown_mime_is_retry_stable(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_storage = MagicMock()
+        mock_storage.put.return_value = {"hash": "abc123"}
+        service._storage_client = mock_storage
+        mock_http = AsyncMock()
+        tier_resp = MagicMock(status_code=200)
+        tier_resp.json.return_value = [{"tier": "free"}]
+        insert_resp = MagicMock(status_code=201)
+        insert_resp.json.return_value = [{"id": "record-unknown"}]
+        mock_http.get = AsyncMock(return_value=tier_resp)
+        mock_http.post = AsyncMock(return_value=insert_resp)
+        service._http_client = mock_http
+
+        first = await service.upload(
+            user_id="user-abc",
+            file_data=b"unknown bytes",
+            filename="a.bin",
+            mime_type="application/octet-stream",
+            idempotency_key="k",
+        )
+        second = await service.upload(
+            user_id="user-abc",
+            file_data=b"unknown bytes",
+            filename="b.dat",
+            mime_type="application/octet-stream",
+            idempotency_key="k",
+        )
+
+        assert first.storage_path == "users/user-abc/videos/k.mp4"
+        assert second.storage_path == first.storage_path
+
+    @pytest.mark.asyncio
     async def test_upload_idempotent_autodetected_mime_is_retry_stable(self):
         service = MediaService(
             supabase_url="https://test.supabase.co",

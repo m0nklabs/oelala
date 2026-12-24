@@ -428,7 +428,11 @@ class MediaService:
                     media_type, Path(filename).suffix
                 )
             else:
-                ext = _idempotent_extension(mime_type) or Path(filename).suffix
+                ext = _idempotent_extension(mime_type) or (
+                    _IDEMPOTENT_DEFAULT_EXTENSIONS.get(
+                        media_type, Path(filename).suffix
+                    )
+                )
             path_filename = f"{Path(filename).stem or 'media'}{ext}"
         storage_path = self._generate_storage_path(
             user_id, path_filename, media_type, idempotency_key=idempotency_key
