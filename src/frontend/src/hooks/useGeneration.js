@@ -90,7 +90,8 @@ export default function useGeneration() {
    * Submit a generation request to V2 API.
    *
    * @param {Object} request - GenerationRequest fields
-   * @returns {Promise<Object|null>} GenerationResult or null on failure
+   * @returns {Promise<Object|null>} GenerationResult; rejects with the API error on
+   *   failure and resolves to null only when the request is aborted.
    */
   const generate = useCallback(async (request) => {
     // Cancel any existing request
@@ -136,7 +137,10 @@ export default function useGeneration() {
       if (mountedRef.current) {
         setError(err.message)
       }
-      return null
+      // Re-throw so the calling tool's catch block can show the API error to
+      // the user. Swallowing it here made failed submissions look like a button
+      // that did nothing (e.g. a 400 from an unavailable cloud adapter).
+      throw err
     } finally {
       if (mountedRef.current) {
         setIsLoading(false)

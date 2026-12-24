@@ -558,6 +558,10 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
       return
     }
 
+    // Clear the previous error banner before a new attempt so a failed submit
+    // followed by a successful retry does not leave stale feedback on screen.
+    setError('')
+
     const resolved = {
       prompt,
       negativePrompt,
@@ -668,7 +672,8 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
     try {
       await generate(reqPayload)
     } catch (err) {
-      console.error('TextToVideoTool error:', err)
+      // Surface the API error in the tool's error banner (the hook re-throws).
+      setError(err?.message || 'Failed to generate video')
     }
   }
 
