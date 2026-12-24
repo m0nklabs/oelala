@@ -33,7 +33,9 @@ class _FakeComfy:
 @pytest.mark.asyncio
 async def test_health_reports_backend_healthy_when_comfyui_is_offline(monkeypatch):
     seen: list[float] = []
-    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False, seen))
+    monkeypatch.setattr(
+        app_module, "get_comfyui_client", lambda: _FakeComfy(False, seen)
+    )
     monkeypatch.setattr(app_module, "_runpod", None)
 
     async with httpx.AsyncClient(
@@ -89,9 +91,70 @@ async def test_health_not_degraded_when_only_cloud_is_available(monkeypatch):
     assert body["degraded"] is False
 
 
+@pytest.mark.asyncio
+async def test_health_survives_failing_runpod_probe(monkeypatch):
+    class _BrokenRunpod:
+        def is_available(self) -> bool:
+            raise RuntimeError("RunPod probe exploded")
+
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(True))
+    monkeypatch.setattr(app_module, "_runpod", _BrokenRunpod())
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=backend_app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["runpod_available"] is False
+    assert body["degraded"] is False
+
+
+@pytest.mark.asyncio
+async def test_health_bounds_hanging_runpod_probe(monkeypatch):
+    import time
+
+    class _HangingRunpod:
+        def is_available(self) -> bool:
+            time.sleep(0.2)
+            return True
+
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
+    monkeypatch.setattr(app_module, "_runpod", _HangingRunpod())
+
+    started = time.monotonic()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=backend_app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+    elapsed = time.monotonic() - started
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["runpod_available"] is False
+    assert body["degraded"] is True
+    assert elapsed < 0.2
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [(None, 1.0), ("", 1.0), ("1s", 1.0), ("0", 1.0), ("-2", 1.0), ("2", 2.0), ("0.5", 0.5), ("inf", 1.0), ("-inf", 1.0), ("nan", 1.0), ("1e999", 1.0)],
+    [
+        (None, 1.0),
+        ("", 1.0),
+        ("1s", 1.0),
+        ("0", 1.0),
+        ("-2", 1.0),
+        ("2", 2.0),
+        ("0.5", 0.5),
+        ("inf", 1.0),
+        ("-inf", 1.0),
+        ("nan", 1.0),
+        ("1e999", 1.0),
+    ],
 )
 def test_health_timeout_env_parsing_never_crashes(monkeypatch, raw, expected):
     if raw is None:
