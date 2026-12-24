@@ -2995,8 +2995,10 @@ async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[
         return None
     comfyui_base = comfyui.base_url
 
-    history_resp = requests.get(
-        f"{comfyui_base}/history/{quote(prompt_id, safe='')}", timeout=5
+    history_resp = await asyncio.to_thread(
+        requests.get,
+        f"{comfyui_base}/history/{quote(prompt_id, safe='')}",
+        timeout=5,
     )
     if history_resp.status_code != 200:
         return None
@@ -3061,8 +3063,11 @@ async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[
                 "type": output_video.get("type", "output"),
             }
             try:
-                dl_resp = requests.get(
-                    f"{comfyui_base}/view", params=dl_params, timeout=15
+                dl_resp = await asyncio.to_thread(
+                    requests.get,
+                    f"{comfyui_base}/view",
+                    params=dl_params,
+                    timeout=15,
                 )
                 if dl_resp.status_code == 200:
                     out_dir = Path(COMFYUI_OUTPUT_DIR)
@@ -4090,7 +4095,12 @@ async def get_comfyui_queue(user: Optional[User] = Depends(get_optional_user)):
         return empty_queue
 
     try:
-        resp = requests.get("http://localhost:8188/queue", timeout=5)
+        # Keep the blocking ComfyUI/wake-proxy call off the event loop. A slow
+        # or stuck proxy must not starve storage/media requests on this single
+        # uvicorn worker (polled every 3s by QueueIndicator/ProgressTracker).
+        resp = await asyncio.to_thread(
+            requests.get, "http://localhost:8188/queue", timeout=5
+        )
         if resp.status_code != 200:
             raise HTTPException(status_code=502, detail="ComfyUI not responding")
 
@@ -4161,7 +4171,9 @@ async def get_comfyui_queue(user: Optional[User] = Depends(get_optional_user)):
                     if client is None or client.base_url == default_base:
                         # Resolves to the default server — polled above.
                         continue
-                    queue_resp = requests.get(f"{client.base_url}/queue", timeout=5)
+                    queue_resp = await asyncio.to_thread(
+                        requests.get, f"{client.base_url}/queue", timeout=5
+                    )
                     if queue_resp.status_code != 200:
                         continue
                     queue = queue_resp.json()
@@ -4351,7 +4363,9 @@ async def get_job_status(
 
     # Check if it's in the queue
     try:
-        queue_resp = requests.get("http://localhost:8188/queue", timeout=5)
+        queue_resp = await asyncio.to_thread(
+            requests.get, "http://localhost:8188/queue", timeout=5
+        )
         if queue_resp.status_code == 200:
             queue_data = queue_resp.json()
 
@@ -4625,13 +4639,19 @@ async def cancel_job(prompt_id: str):
             return {"success": True, "prompt_id": prompt_id}
 
         # Local ComfyUI job — interrupt + remove from queue
-        resp = requests.post(
-            "http://localhost:8188/interrupt", json={"prompt_id": prompt_id}, timeout=5
+        resp = await asyncio.to_thread(
+            requests.post,
+            "http://localhost:8188/interrupt",
+            json={"prompt_id": prompt_id},
+            timeout=5,
         )
         resp.raise_for_status()
 
-        requests.post(
-            "http://localhost:8188/queue", json={"delete": [prompt_id]}, timeout=5
+        await asyncio.to_thread(
+            requests.post,
+            "http://localhost:8188/queue",
+            json={"delete": [prompt_id]},
+            timeout=5,
         )
 
         if prompt_id in active_jobs:
@@ -4914,10 +4934,16 @@ async def health_check():
     if get_comfyui_client:
         try:
             client = get_comfyui_client()
-            comfyui_available = client.is_available() if client else False
+            comfyui_available = (
+                await asyncio.to_thread(client.is_available) if client else False
+            )
         except Exception:
             # ComfyUI client not available or failed to connect
             pass
+
+    runpod_available = (
+        await asyncio.to_thread(_runpod.is_available) if _runpod else False
+    )
 
     # We're healthy if ComfyUI is available
     is_healthy = comfyui_available
@@ -4926,7 +4952,7 @@ async def health_check():
         "status": "healthy" if is_healthy else "unhealthy",
         "timestamp": datetime.now().isoformat(),
         "comfyui_available": comfyui_available,
-        "runpod_available": bool(_runpod and _runpod.is_available()),
+        "runpod_available": runpod_available,
         "upload_dir": str(UPLOAD_DIR),
         "output_dir": str(OUTPUT_DIR),
     }
@@ -4941,7 +4967,10 @@ async def deep_health_check():
     try:
         if get_comfyui_client:
             client = get_comfyui_client()
-            checks["comfyui"] = {"ok": client.is_available() if client else False}
+            available = (
+                await asyncio.to_thread(client.is_available) if client else False
+            )
+            checks["comfyui"] = {"ok": available}
         else:
             checks["comfyui"] = {"ok": False, "error": "client not loaded"}
     except Exception as e:
@@ -4953,7 +4982,7 @@ async def deep_health_check():
         from storage_client import get_client as _get_sc
 
         _sc = _get_sc()
-        _sh = _sc.health()
+        _sh = await asyncio.to_thread(_sc.health)
         checks["storage"] = {"ok": _sh.get("status") == "healthy", "backend": "minio"}
     except Exception as e:
         logger.warning(f"MinIO health check failed: {e}")
