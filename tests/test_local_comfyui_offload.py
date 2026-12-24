@@ -117,33 +117,88 @@ def test_queue_timeout_env_never_crashes(monkeypatch):
         comfyui_client._positive_float_env("COMFYUI_UPLOAD_TIMEOUT_SECONDS", 300.0)
         == 300.0
     )
+    monkeypatch.setenv("COMFYUI_METADATA_TIMEOUT_SECONDS", "nan")
+    assert (
+        comfyui_client._positive_float_env("COMFYUI_METADATA_TIMEOUT_SECONDS", 5.0)
+        == 5.0
+    )
+
+
+def _blocking_calls(tree):
+    threaded_args = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "to_thread"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "asyncio"
+            and node.args
+            and isinstance(node.args[0], ast.Attribute)
+        ):
+            # Only the callable passed by reference is offloaded; passing
+            # the result of a call (to_thread(client.queue_prompt(wf)))
+            # executes it on the event loop and must stay flagged.
+            threaded_args.add(id(node.args[0]))
+    offenders = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in BLOCKING_METHODS
+            and id(node) not in threaded_args
+        ):
+            offenders.append(f"line {node.lineno}: {node.func.attr}")
+    return offenders
+
+
+def test_metadata_helpers_use_the_metadata_timeout(monkeypatch):
+    calls = []
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return {
+                "UnetLoaderGGUF": {"input": {"required": {"unet_name": [["m.gguf"]]}}},
+                "LoraLoaderModelOnly": {
+                    "input": {"required": {"lora_name": [["l.safetensors"]]}}
+                },
+            }
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        return _Response()
+
+    monkeypatch.setattr(comfyui_client.requests, "get", fake_get)
+    monkeypatch.setattr(comfyui_client, "COMFYUI_METADATA_TIMEOUT_SECONDS", 7.5)
+    client = comfyui_client.ComfyUIClient(host="127.0.0.1", port=8188)
+
+    assert client.get_model_names() == ["m.gguf"]
+    assert client.get_lora_names() == ["l.safetensors"]
+    assert len(calls) == 2
+    for url, kwargs in calls:
+        assert "/object_info/" in url
+        assert kwargs["timeout"] == 7.5
 
 
 def test_local_adapters_offload_blocking_client_calls():
     offenders = []
     for path in sorted(ADAPTER_DIR.glob("*.py")):
         tree = ast.parse(path.read_text())
-        threaded_args = set()
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "to_thread"
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "asyncio"
-                and node.args
-                and isinstance(node.args[0], ast.Attribute)
-            ):
-                # Only the callable passed by reference is offloaded; passing
-                # the result of a call (to_thread(client.queue_prompt(wf)))
-                # executes it on the event loop and must stay flagged.
-                threaded_args.add(id(node.args[0]))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in BLOCKING_METHODS
-                and id(node) not in threaded_args
-            ):
-                offenders.append(f"{path.name}:{node.lineno}: {node.func.attr}")
+        offenders.extend(f"{path.name}: {where}" for where in _blocking_calls(tree))
     assert not offenders, "blocking ComfyUI call on event loop: " + ", ".join(offenders)
+
+
+def test_router_preupload_wrapper_offloads_blocking_client_call():
+    app_tree = ast.parse((backend_dir / "app.py").read_text())
+    wrappers = [
+        node
+        for node in ast.walk(app_tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_comfyui_upload_b64"
+    ]
+    assert wrappers, "_comfyui_upload_b64 wrapper not found in app.py"
+    offenders = _blocking_calls(wrappers[0])
+    assert not offenders, "router pre-upload blocks the event loop: " + ", ".join(
+        offenders
+    )

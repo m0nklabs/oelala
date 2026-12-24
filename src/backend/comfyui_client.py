@@ -41,9 +41,14 @@ COMFYUI_QUEUE_TIMEOUT_SECONDS = _positive_float_env(
 )
 # Uploads run in a worker thread (never on the event loop), so they may cover a
 # lazy-start wake-proxy cold boot plus a large base64 media transfer; keep them
-# on a separate, larger bound instead of the 30s queue timeout.
+# on a separate bound so uploads can be tuned independently of queueing. Both
+# queue and upload default to 300s for the ~2-minute cold boot.
 COMFYUI_UPLOAD_TIMEOUT_SECONDS = _positive_float_env(
     "COMFYUI_UPLOAD_TIMEOUT_SECONDS", 300.0
+)
+# Object-info lookups used by local workflow builders (LoRA/model names).
+COMFYUI_METADATA_TIMEOUT_SECONDS = _positive_float_env(
+    "COMFYUI_METADATA_TIMEOUT_SECONDS", 5.0
 )
 
 # Import for auto-upload functionality (legacy sync client)
@@ -269,7 +274,10 @@ class ComfyUIClient:
         try:
             import requests
 
-            resp = requests.get(f"{self.base_url}/object_info/{loader_type}", timeout=5)
+            resp = requests.get(
+                f"{self.base_url}/object_info/{loader_type}",
+                timeout=COMFYUI_METADATA_TIMEOUT_SECONDS,
+            )
             data = resp.json()
             if loader_type in data:
                 return data[loader_type]["input"]["required"].get("unet_name", [[]])[0]
@@ -285,7 +293,8 @@ class ComfyUIClient:
         """
         try:
             resp = requests.get(
-                f"{self.base_url}/object_info/LoraLoaderModelOnly", timeout=5
+                f"{self.base_url}/object_info/LoraLoaderModelOnly",
+                timeout=COMFYUI_METADATA_TIMEOUT_SECONDS,
             )
             data = resp.json()
             if "LoraLoaderModelOnly" in data:
