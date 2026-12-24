@@ -30,11 +30,17 @@ def _positive_float_env(name: str, default: float) -> float:
         value = float(raw)
     except ValueError:
         return default
-    return value if value > 0 else default
+    return value if math.isfinite(value) and value > 0 else default
 
 
 COMFYUI_QUEUE_TIMEOUT_SECONDS = _positive_float_env(
     "COMFYUI_QUEUE_TIMEOUT_SECONDS", 30.0
+)
+# Uploads run in a worker thread (never on the event loop), so they may cover a
+# lazy-start wake-proxy cold boot plus a large base64 media transfer; keep them
+# on a separate, larger bound instead of the 30s queue timeout.
+COMFYUI_UPLOAD_TIMEOUT_SECONDS = _positive_float_env(
+    "COMFYUI_UPLOAD_TIMEOUT_SECONDS", 300.0
 )
 
 # Import for auto-upload functionality (legacy sync client)
@@ -299,8 +305,10 @@ class ComfyUIClient:
                 files = {"image": (path.name, f, "image/png")}
                 data = {"subfolder": subfolder, "overwrite": "true"}
                 resp = requests.post(
-                    f"{self.base_url}/upload/image", files=files, data=data,
-                    timeout=COMFYUI_QUEUE_TIMEOUT_SECONDS,
+                    f"{self.base_url}/upload/image",
+                    files=files,
+                    data=data,
+                    timeout=COMFYUI_UPLOAD_TIMEOUT_SECONDS,
                 )
 
             if resp.status_code == 200:
@@ -322,8 +330,10 @@ class ComfyUIClient:
             files = {"image": (filename, io.BytesIO(image_bytes), "image/png")}
             data = {"subfolder": "", "overwrite": "true"}
             resp = requests.post(
-                f"{self.base_url}/upload/image", files=files, data=data,
-                timeout=COMFYUI_QUEUE_TIMEOUT_SECONDS,
+                f"{self.base_url}/upload/image",
+                files=files,
+                data=data,
+                timeout=COMFYUI_UPLOAD_TIMEOUT_SECONDS,
             )
 
             if resp.status_code == 200:
@@ -366,8 +376,10 @@ class ComfyUIClient:
                 files = {"image": (path.name, f, content_type)}
                 data = {"subfolder": subfolder, "overwrite": "true"}
                 resp = requests.post(
-                    f"{self.base_url}/upload/image", files=files, data=data,
-                    timeout=COMFYUI_QUEUE_TIMEOUT_SECONDS,
+                    f"{self.base_url}/upload/image",
+                    files=files,
+                    data=data,
+                    timeout=COMFYUI_UPLOAD_TIMEOUT_SECONDS,
                 )
 
             if resp.status_code == 200:
@@ -403,8 +415,10 @@ class ComfyUIClient:
             files = {"image": (filename, io.BytesIO(video_bytes), content_type)}
             data = {"subfolder": "", "overwrite": "true"}
             resp = requests.post(
-                f"{self.base_url}/upload/image", files=files, data=data,
-                timeout=COMFYUI_QUEUE_TIMEOUT_SECONDS,
+                f"{self.base_url}/upload/image",
+                files=files,
+                data=data,
+                timeout=COMFYUI_UPLOAD_TIMEOUT_SECONDS,
             )
 
             if resp.status_code == 200:

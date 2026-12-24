@@ -18,9 +18,15 @@ import comfyui_client  # noqa: E402
 ADAPTER_DIR = backend_dir / "generation" / "adapters" / "local"
 BLOCKING_METHODS = {
     "queue_prompt",
+    "upload_image",
+    "upload_image_from_bytes",
     "upload_image_from_b64",
+    "upload_video",
+    "upload_video_from_bytes",
     "upload_video_from_b64",
     "upload_audio_from_b64",
+    "is_available",
+    "get_lora_names",
 }
 
 
@@ -54,16 +60,47 @@ def test_queue_prompt_sets_a_timeout(monkeypatch):
     assert captured["timeout"] == 12.0
 
 
-def test_queue_timeout_env_never_crashes(monkeypatch):
-    monkeypatch.setenv("COMFYUI_QUEUE_TIMEOUT_SECONDS", "not-a-number")
+def test_upload_helpers_use_the_separate_upload_timeout(monkeypatch):
+    captured = {}
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return {"name": "uploaded.mp4"}
+
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return _Response()
+
+    monkeypatch.setattr(comfyui_client.requests, "post", fake_post)
+    monkeypatch.setattr(comfyui_client, "COMFYUI_UPLOAD_TIMEOUT_SECONDS", 123.0)
+    client = comfyui_client.ComfyUIClient(host="127.0.0.1", port=8188)
+
     assert (
-        comfyui_client._positive_float_env("COMFYUI_QUEUE_TIMEOUT_SECONDS", 30.0)
-        == 30.0
+        client.upload_video_from_bytes(b"video", filename="clip.mp4") == "uploaded.mp4"
     )
-    monkeypatch.setenv("COMFYUI_QUEUE_TIMEOUT_SECONDS", "")
+    assert captured["url"].endswith("/upload/image")
+    assert captured["timeout"] == 123.0
+
+
+def test_queue_timeout_env_never_crashes(monkeypatch):
+    for raw in ("not-a-number", "", "0", "-5", "inf", "-inf", "nan", "1e999"):
+        monkeypatch.setenv("COMFYUI_QUEUE_TIMEOUT_SECONDS", raw)
+        assert (
+            comfyui_client._positive_float_env("COMFYUI_QUEUE_TIMEOUT_SECONDS", 30.0)
+            == 30.0
+        ), raw
+    monkeypatch.setenv("COMFYUI_QUEUE_TIMEOUT_SECONDS", "12.5")
     assert (
         comfyui_client._positive_float_env("COMFYUI_QUEUE_TIMEOUT_SECONDS", 30.0)
-        == 30.0
+        == 12.5
+    )
+    monkeypatch.setenv("COMFYUI_UPLOAD_TIMEOUT_SECONDS", "inf")
+    assert (
+        comfyui_client._positive_float_env("COMFYUI_UPLOAD_TIMEOUT_SECONDS", 300.0)
+        == 300.0
     )
 
 
@@ -80,16 +117,18 @@ def test_local_adapters_offload_blocking_client_calls():
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id == "asyncio"
                 and node.args
+                and isinstance(node.args[0], ast.Attribute)
             ):
+                # Only the callable passed by reference is offloaded; passing
+                # the result of a call (to_thread(client.queue_prompt(wf)))
+                # executes it on the event loop and must stay flagged.
                 threaded_args.add(id(node.args[0]))
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "client"
                 and node.func.attr in BLOCKING_METHODS
                 and id(node) not in threaded_args
             ):
-                offenders.append(f"{path.name}:{node.lineno}: client.{node.func.attr}")
+                offenders.append(f"{path.name}:{node.lineno}: {node.func.attr}")
     assert not offenders, "blocking ComfyUI call on event loop: " + ", ".join(offenders)

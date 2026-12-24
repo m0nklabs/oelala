@@ -101,7 +101,9 @@ class ImageUpscaleAdapter(GenerationAdapter):
         # (e.g. when the image is already a filename on disk).
         image_name = req.input_images[0]
         if hasattr(client, "upload_image_from_b64"):
-            image_name = await asyncio.to_thread(client.upload_image_from_b64, req.input_images[0])
+            image_name = await asyncio.to_thread(
+                client.upload_image_from_b64, req.input_images[0]
+            )
         else:
             logger.warning(
                 "⚠️ ComfyUI client has no upload_image_from_b64 — "
