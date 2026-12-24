@@ -485,13 +485,18 @@ class MediaService:
             headers = self._supabase_headers()
             params = None
             if idempotency_key:
-                # Atomic upsert on the schema's UNIQUE (user_id, storage_path):
-                # concurrent retries both get the same row instead of racing a
-                # check-then-insert into a duplicate/conflict.
+                # Atomic upsert on the schema's UNIQUE (user_id, storage_path)
+                # from migrations/006_user_media.sql:21. Concurrent retries
+                # both get the same row instead of racing check-then-insert.
+                # Omit is_published from the payload so a merge keeps an
+                # existing row's publish state; new rows use the column default.
                 params = {"on_conflict": "user_id,storage_path"}
                 headers = {
                     **headers,
                     "Prefer": "resolution=merge-duplicates,return=representation",
+                }
+                record_data = {
+                    k: v for k, v in record_data.items() if k != "is_published"
                 }
 
             supabase_resp = await self.http_client.post(

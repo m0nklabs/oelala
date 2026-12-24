@@ -200,6 +200,7 @@ class TestMediaServiceUpload:
         assert post.kwargs["params"] is None
         assert post.kwargs["json"]["storage_path"] == record.storage_path
         assert post.kwargs["json"]["media_type"] == "video"
+        assert post.kwargs["json"]["is_published"] is False
 
     @pytest.mark.asyncio
     async def test_upload_idempotency_key_upserts_and_reuses_row(self):
@@ -253,6 +254,8 @@ class TestMediaServiceUpload:
             "users/user-abc/videos/prompt-123.mp4"
         )
         assert post.kwargs["json"]["workflow_id"] == "prompt-123"
+        # Merging must not reset a media row that the user already published.
+        assert "is_published" not in post.kwargs["json"]
 
     @pytest.mark.asyncio
     async def test_upload_idempotency_key_upserts_new_row(self):
