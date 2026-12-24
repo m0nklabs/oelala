@@ -1485,7 +1485,9 @@ async def startup_event():
 
             img_bytes = _b64.b64decode(b64_data)
             client = get_comfyui_client()
-            result = client.upload_image_from_bytes(img_bytes, filename)
+            result = await asyncio.to_thread(
+                client.upload_image_from_bytes, img_bytes, filename
+            )
             if result is None:
                 raise RuntimeError(f"ComfyUI image upload failed for {filename}")
             return result

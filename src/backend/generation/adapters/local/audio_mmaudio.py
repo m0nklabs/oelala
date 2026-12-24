@@ -5,6 +5,7 @@ Supports TTS (ChatterBox), music (MMAudio), and SFX (MMAudio) modes.
 """
 
 from __future__ import annotations
+import asyncio
 
 import logging
 import random
@@ -227,7 +228,7 @@ class MMAudioAdapter(GenerationAdapter):
         mode = req.audio_mode or "music"
 
         workflow = self.build_workflow(req)
-        prompt_id = client.queue_prompt(workflow)
+        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
 
         if not prompt_id:
             raise RuntimeError(f"Failed to queue {mode} audio workflow")
