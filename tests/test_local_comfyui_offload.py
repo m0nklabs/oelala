@@ -63,8 +63,8 @@ def test_queue_prompt_sets_a_timeout(monkeypatch):
     assert captured["timeout"] == 12.0
 
 
-def test_upload_helpers_use_the_separate_upload_timeout(monkeypatch):
-    captured = {}
+def test_upload_helpers_use_the_separate_upload_timeout(monkeypatch, tmp_path):
+    calls = []
 
     class _Response:
         status_code = 200
@@ -73,19 +73,31 @@ def test_upload_helpers_use_the_separate_upload_timeout(monkeypatch):
             return {"name": "uploaded.mp4"}
 
     def fake_post(url, **kwargs):
-        captured["url"] = url
-        captured.update(kwargs)
+        calls.append((url, kwargs))
         return _Response()
 
     monkeypatch.setattr(comfyui_client.requests, "post", fake_post)
     monkeypatch.setattr(comfyui_client, "COMFYUI_UPLOAD_TIMEOUT_SECONDS", 123.0)
     client = comfyui_client.ComfyUIClient(host="127.0.0.1", port=8188)
 
+    image_path = tmp_path / "input.png"
+    image_path.write_bytes(b"image")
+    video_path = tmp_path / "input.mp4"
+    video_path.write_bytes(b"video")
+
+    assert client.upload_image(str(image_path)) == "uploaded.mp4"
+    assert (
+        client.upload_image_from_bytes(b"image", filename="input.png") == "uploaded.mp4"
+    )
+    assert client.upload_video(str(video_path)) == "uploaded.mp4"
     assert (
         client.upload_video_from_bytes(b"video", filename="clip.mp4") == "uploaded.mp4"
     )
-    assert captured["url"].endswith("/upload/image")
-    assert captured["timeout"] == 123.0
+
+    assert len(calls) == 4
+    for url, kwargs in calls:
+        assert url.endswith("/upload/image")
+        assert kwargs["timeout"] == 123.0
 
 
 def test_queue_timeout_env_never_crashes(monkeypatch):
