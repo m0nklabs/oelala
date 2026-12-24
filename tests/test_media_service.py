@@ -358,6 +358,47 @@ class TestMediaServiceUpload:
         assert _idempotent_extension("application/octet-stream") is None
         assert _idempotent_extension(None) is None
 
+    def test_generate_storage_path_distinguishes_sanitised_keys(self):
+        service = MediaService(supabase_url=None, supabase_key=None)
+        slash = service._generate_storage_path(
+            "user-abc", "clip.mp4", "video", idempotency_key="job/1"
+        )
+        question = service._generate_storage_path(
+            "user-abc", "clip.mp4", "video", idempotency_key="job?1"
+        )
+        assert slash != question
+
+        long_a = service._generate_storage_path(
+            "user-abc", "clip.mp4", "video", idempotency_key="k" * 80 + "a"
+        )
+        long_b = service._generate_storage_path(
+            "user-abc", "clip.mp4", "video", idempotency_key="k" * 80 + "b"
+        )
+        assert long_a != long_b
+
+        # Keys that need no sanitising or truncation keep their exact path.
+        assert (
+            service._generate_storage_path(
+                "user-abc", "clip.mp4", "video", idempotency_key="prompt-123"
+            )
+            == "users/user-abc/videos/prompt-123.mp4"
+        )
+
+    def test_user_media_schema_contract_for_idempotent_upload(self):
+        sql_path = (
+            Path(__file__).parent.parent
+            / "src"
+            / "backend"
+            / "migrations"
+            / "006_user_media.sql"
+        )
+        sql = sql_path.read_text()
+        assert (
+            "CONSTRAINT user_media_user_storage_unique UNIQUE (user_id, storage_path)"
+            in sql
+        )
+        assert "is_published BOOLEAN DEFAULT false" in sql
+
     @pytest.mark.asyncio
     async def test_comfyui_on_job_complete_async_uses_idempotent_storage_path(
         self, tmp_path, monkeypatch

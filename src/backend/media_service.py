@@ -343,8 +343,14 @@ class MediaService:
         """
         type_folder = f"{media_type}s"  # videos, images, audios
         if idempotency_key:
-            safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", str(idempotency_key))[:64]
+            raw_key = str(idempotency_key)
+            safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", raw_key)[:64]
             if safe_key:
+                if safe_key != raw_key:
+                    # Sanitising or truncating can map distinct keys to the
+                    # same name; append a short digest of the raw key.
+                    digest = hashlib.sha256(raw_key.encode()).hexdigest()[:8]
+                    safe_key = f"{safe_key[:55]}_{digest}"
                 suffix = Path(filename).suffix
                 return f"users/{user_id}/{type_folder}/{safe_key}{suffix}"
 
@@ -489,7 +495,8 @@ class MediaService:
                 # from migrations/006_user_media.sql:21. Concurrent retries
                 # both get the same row instead of racing check-then-insert.
                 # Omit is_published from the payload so a merge keeps an
-                # existing row's publish state; new rows use the column default.
+                # existing row's publish state; new rows use the column default
+                # (is_published BOOLEAN DEFAULT false in 006_user_media.sql).
                 params = {"on_conflict": "user_id,storage_path"}
                 headers = {
                     **headers,
