@@ -51,6 +51,10 @@ async def test_health_does_not_block_other_routes(monkeypatch):
         assert await asyncio.to_thread(entered.wait, 2), "health never reached ComfyUI"
         try:
             fast = await asyncio.wait_for(client.get("/api/v1/health"), timeout=1.0)
+            assert not slow.done(), (
+                "the slow health route finished before the fast route: "
+                "its blocking call held the event loop"
+            )
         finally:
             release.set()
         assert fast.status_code == 200
@@ -87,6 +91,10 @@ async def test_comfyui_queue_does_not_block_other_routes(monkeypatch):
             ), "queue route never reached ComfyUI"
             try:
                 fast = await asyncio.wait_for(client.get("/api/v1/health"), timeout=1.0)
+                assert not slow.done(), (
+                    "the slow queue route finished before the fast route: "
+                    "its blocking call held the event loop"
+                )
             finally:
                 release.set()
             assert fast.status_code == 200
