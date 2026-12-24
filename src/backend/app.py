@@ -4942,8 +4942,13 @@ def _positive_float_env(name: str, default: float) -> float:
 
 
 HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
+# Scheduling headroom for the outer wait_for so a probe that finishes close to
+# the client timeout is not discarded while the worker thread is still returning.
+HEALTH_PROBE_GRACE_SECONDS = 0.1
 _runpod_probe_lock = threading.Lock()
-_comfyui_probe_lock = threading.Lock()
+_comfyui_probe_cond = threading.Condition()
+_comfyui_probe_inflight = False
+_comfyui_probe_result = False
 
 
 def _runpod_probe_once() -> bool:
@@ -4957,16 +4962,33 @@ def _runpod_probe_once() -> bool:
 
 
 def _comfyui_probe_once() -> bool:
-    """Single-flight ComfyUI probe: wait briefly, skip if a previous probe is stuck."""
-    if not get_comfyui_client or not _comfyui_probe_lock.acquire(timeout=0.05):
-        return False
+    """Single-flight ComfyUI probe: concurrent callers share the in-flight result."""
+    global _comfyui_probe_inflight, _comfyui_probe_result
+    with _comfyui_probe_cond:
+        if _comfyui_probe_inflight:
+            # Wait for the running probe instead of reporting a false negative
+            # for a healthy ComfyUI that merely takes longer than a lock poll.
+            _comfyui_probe_cond.wait_for(
+                lambda: not _comfyui_probe_inflight,
+                timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS,
+            )
+            if _comfyui_probe_inflight:
+                return False
+            return _comfyui_probe_result
+        _comfyui_probe_inflight = True
     try:
-        client = get_comfyui_client()
-        if not client:
-            return False
-        return bool(client.is_available(timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS))
-    finally:
-        _comfyui_probe_lock.release()
+        factory = get_comfyui_client
+        client = factory() if factory else None
+        result = bool(
+            client and client.is_available(timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS)
+        )
+    except Exception:
+        result = False
+    with _comfyui_probe_cond:
+        _comfyui_probe_result = result
+        _comfyui_probe_inflight = False
+        _comfyui_probe_cond.notify_all()
+    return result
 
 
 @app.get("/health")
@@ -4980,12 +5002,13 @@ async def health_check():
         try:
             # The ComfyUI probe is the only one doing network I/O, and a
             # requests timeout does not bound DNS resolution. _comfyui_probe_once()
-            # is single-flight like the RunPod probe so a stuck probe cannot
-            # accumulate one default-executor thread per /health poll.
+            # is single-flight so a stuck probe cannot accumulate one
+            # default-executor thread per /health poll; overlapping polls share
+            # the in-flight probe result instead of reporting a false negative.
             return bool(
                 await asyncio.wait_for(
                     asyncio.to_thread(_comfyui_probe_once),
-                    timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS,
+                    timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS,
                 )
             )
         except Exception:
