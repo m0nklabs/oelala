@@ -12,6 +12,7 @@ import { useNSFW } from '../contexts/NSFWContext'
 import { useAuth } from '../contexts/AuthContext'
 import { useCredits } from '../contexts/CreditsContext'
 import { TOOL_IDS, NAV_GROUPS } from './nav'
+import { describeHealth } from './status'
 
 // Lazy load all tool components for code splitting
 const TextToVideoTool = lazy(() => import('./tools/TextToVideoTool'))
@@ -99,6 +100,7 @@ export default function Dashboard() {
   } = useCredits()
 
   const [health, setHealth] = useState(null)
+  const healthStatus = describeHealth(health)
   const [restarting, setRestarting] = useState(false)
 
   const [output, setOutput] = useState(null)
@@ -455,9 +457,13 @@ export default function Dashboard() {
             >
               {restarting ? '⏳' : '🔄'}
             </button>
-            <div className="status-indicator">
-              <div className={`status-dot ${health?.status === 'healthy' ? 'connected' : ''}`} />
-              <span>{health?.status === 'healthy' ? 'Connected' : 'Disconnected'}</span>
+            <div className="status-indicator" title={healthStatus.backendTitle}>
+              <div className={`status-dot ${healthStatus.backendConnected ? 'connected' : ''}`} />
+              <span>{healthStatus.backendLabel}</span>
+            </div>
+            <div className="status-indicator" title={healthStatus.comfyuiTitle}>
+              <div className={`status-dot ${healthStatus.comfyuiAvailable ? 'connected' : ''}`} />
+              <span>{healthStatus.comfyuiLabel}</span>
             </div>
             {/* User menu */}
             <UserMenu />

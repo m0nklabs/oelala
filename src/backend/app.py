@@ -575,7 +575,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.0",
+    version="1.0.1",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes
@@ -4926,16 +4926,25 @@ async def extract_metadata_from_url(request: ExtractMetadataURLRequest):
     return metadata
 
 
+HEALTH_COMFYUI_TIMEOUT_SECONDS = float(os.getenv("HEALTH_COMFYUI_TIMEOUT", "1"))
+
+
 @app.get("/health")
 async def health_check():
-    """Health check endpoint"""
-    # Check ComfyUI availability (our primary backend now)
+    """Backend liveness; ComfyUI availability is a separate component signal."""
+    # Probe ComfyUI with a short bounded timeout: the backend must answer even
+    # when a caretaker wake proxy is wedged and would otherwise hold this route
+    # for the full five-second ComfyUI timeout.
     comfyui_available = False
     if get_comfyui_client:
         try:
             client = get_comfyui_client()
             comfyui_available = (
-                await asyncio.to_thread(client.is_available) if client else False
+                await asyncio.to_thread(
+                    client.is_available, timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS
+                )
+                if client
+                else False
             )
         except Exception:
             # ComfyUI client not available or failed to connect
@@ -4945,12 +4954,14 @@ async def health_check():
         await asyncio.to_thread(_runpod.is_available) if _runpod else False
     )
 
-    # We're healthy if ComfyUI is available
-    is_healthy = comfyui_available
-
+    # The backend is alive when it can answer this route. Storage/media access
+    # does not depend on ComfyUI, so a ComfyUI/caretaker outage is reported as
+    # a degraded component rather than as a dead backend.
     return {
-        "status": "healthy" if is_healthy else "unhealthy",
+        "status": "healthy",
         "timestamp": datetime.now().isoformat(),
+        "version": app.version,
+        "degraded": not comfyui_available,
         "comfyui_available": comfyui_available,
         "runpod_available": runpod_available,
         "upload_dir": str(UPLOAD_DIR),

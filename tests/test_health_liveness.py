@@ -1,0 +1,68 @@
+"""Regression: /health reports backend liveness, not ComfyUI availability.
+
+A wedged caretaker wake proxy made ``comfyui_available`` false and the whole
+dashboard showed "Disconnected", even though the backend and storage-backed
+media API were fine.  The backend must stay healthy and answer quickly, with
+ComfyUI exposed as a separate component flag.
+"""
+
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+backend_dir = Path(__file__).parent.parent / "src" / "backend"
+sys.path.insert(0, str(backend_dir))
+
+import app as app_module  # noqa: E402
+
+backend_app = app_module.app
+
+
+class _FakeComfy:
+    def __init__(self, available: bool, seen_timeouts: list[float] | None = None):
+        self.available = available
+        self.seen_timeouts = seen_timeouts if seen_timeouts is not None else []
+
+    def is_available(self, timeout: float = 5) -> bool:
+        self.seen_timeouts.append(timeout)
+        return self.available
+
+
+@pytest.mark.asyncio
+async def test_health_reports_backend_healthy_when_comfyui_is_offline(monkeypatch):
+    seen: list[float] = []
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False, seen))
+    monkeypatch.setattr(app_module, "_runpod", None)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=backend_app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["comfyui_available"] is False
+    assert body["degraded"] is True
+    assert body["version"] == backend_app.version
+    assert seen == [app_module.HEALTH_COMFYUI_TIMEOUT_SECONDS]
+    assert app_module.HEALTH_COMFYUI_TIMEOUT_SECONDS < 5
+
+
+@pytest.mark.asyncio
+async def test_health_keeps_comfyui_available_separate(monkeypatch):
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(True))
+    monkeypatch.setattr(app_module, "_runpod", None)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=backend_app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["comfyui_available"] is True
+    assert body["degraded"] is False
