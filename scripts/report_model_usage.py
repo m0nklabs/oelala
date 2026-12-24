@@ -25,6 +25,7 @@ import argparse
 import ast
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -78,6 +79,21 @@ def _warn_unresolved_symlink(path: Path, exc: Exception) -> None:
     )
 
 
+def _warn_unreadable_target(path: Path, exc: Exception) -> None:
+    """Warn about a symlink target that cannot be inspected; its entry is kept with size 0.
+
+    pathlib propagates PermissionError (EACCES) from exists()/stat() on CPython 3.12 and earlier,
+    which silently dropped the symlink from the inventory although the link itself was readable.
+    Reclaim totals cannot change (symlinks count as 0 bytes anyway), but the "behind the links"
+    figure would silently under-report without this warning.
+    """
+    print(
+        f"warning: cannot read symlink target {path} ({exc.__class__.__name__}); "
+        "its size is reported as 0, so the behind-the-links total may be understated",
+        file=sys.stderr,
+    )
+
+
 def _describe_weight(path: Path):
     """``(path, size, allocated, is_symlink, target, dev, ino, nlink)`` for one weight, or ``None``.
 
@@ -97,9 +113,13 @@ def _describe_weight(path: Path):
             _warn_unresolved_symlink(path, exc)
             return None
         try:
-            size = target.stat().st_size if target.exists() else 0
-        except OSError:
-            return None
+            size = target.stat().st_size
+        except (FileNotFoundError, NotADirectoryError):
+            # A dangling link is still listed; there is simply no size behind it.
+            size = 0
+        except OSError as exc:
+            _warn_unreadable_target(target, exc)
+            size = 0
         return path, size, 0, True, str(target), 0, 0, 0
     try:
         if not path.is_file():
@@ -213,15 +233,23 @@ def _linked_target_size(
         return 0
     path = Path(target)
     try:
-        if path.is_dir():
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return 0
+    except OSError as exc:
+        _warn_unreadable_target(path, exc)
+        return 0
+    try:
+        if stat.S_ISDIR(info.st_mode):
             return _tree_size(path, seen_dirs, seen_files)
-        if path.is_file():
+        if stat.S_ISREG(info.st_mode):
             real = str(path.resolve())
             if real in seen_files:
                 return 0
             seen_files.add(real)
-            return path.stat().st_size
-    except (OSError, RuntimeError):
+            return info.st_size
+    except (OSError, RuntimeError) as exc:
+        _warn_unreadable_target(path, exc)
         return 0
     return 0
 

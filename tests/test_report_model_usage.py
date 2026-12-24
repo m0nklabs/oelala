@@ -1575,3 +1575,57 @@ def test_generated_catalogs_are_not_usage_evidence(tmp_path):
     assert [Path(e["path"]).name for e in payload["unreferenced"]] == ["orphan.safetensors"]
     assert payload["by_code"] == []
     assert payload["bytes"]["none"] == _allocated(weight)
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses permissions"
+)
+def test_a_weight_symlink_with_unreadable_target_is_kept_with_zero_size(tmp_path, capsys):
+    """A readable link to an unsearchable target stays in the symlink bucket and warns.
+
+    On CPython 3.12 target.exists() raises PermissionError for a target below a chmod-000
+    directory, and the inventory used to drop the entry silently. Reclaim totals are unaffected
+    (symlinks count 0 anyway), but the report lost the entry and understated what is behind it.
+    """
+    models = tmp_path / "models"
+    models.mkdir()
+    private = tmp_path / "private"
+    private.mkdir()
+    target = private / "model.safetensors"
+    target.write_bytes(b"x" * 16)
+    (models / "linked.safetensors").symlink_to(target)
+    private.chmod(0)
+    try:
+        result = report.classify([models], set(), set())
+    finally:
+        private.chmod(0o755)
+    captured = capsys.readouterr()
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == [
+        "linked.safetensors"
+    ]
+    assert result["symlinked"][0]["size"] == 0
+    assert "cannot read symlink target" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_linked_target_size_warns_when_target_is_unreadable(
+    tmp_path, monkeypatch, capsys
+):
+    """An unreadable linked target reports 0 with a warning instead of swallowing the error."""
+    target = tmp_path / "target.safetensors"
+    target.write_bytes(b"x" * 16)
+    real_stat = Path.stat
+
+    def raising(self, *args, **kwargs):
+        if self == target:
+            raise PermissionError(13, "Permission denied", str(target))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", raising)
+    size = report._linked_target_size(str(target), set(), set())
+    captured = capsys.readouterr()
+
+    assert size == 0
+    assert "cannot read symlink target" in captured.err
+    assert str(target) in captured.err
