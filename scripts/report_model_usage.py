@@ -97,16 +97,24 @@ def _warn_unreadable_target(path: Path, exc: Exception) -> None:
 def _describe_weight(path: Path):
     """``(path, size, allocated, is_symlink, target, dev, ino, nlink)`` for one weight, or ``None``.
 
-    is_symlink() runs first: is_file() follows the link, so a weight-suffixed symlink whose target
-    is gone would be dropped entirely instead of being reported as a broken link. Regular files
-    carry their logical size (for listings), allocated disk blocks (for reclaim totals), and their
-    filesystem identity and link count so hard-linked paths are not counted twice.
+    lstat() runs first: is_file() follows a link, so a weight-suffixed symlink whose target is
+    gone would be dropped entirely instead of being reported as a broken link. The unguarded
+    pathlib predicates raise PermissionError for an entry below a readable-but-not-searchable
+    parent (mode ``r--``) on CPython 3.12, which dropped the entry silently; an entry that cannot
+    be inspected now warns instead. Regular files carry their logical size (for listings),
+    allocated disk blocks (for reclaim totals), and their filesystem identity and link count so
+    hard-linked paths are not counted twice.
     """
     try:
-        is_link = path.is_symlink()
-    except OSError:
+        info = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        # Removed or renamed between the walk and the stat: skip it rather than abort the report
+        # on a live tree that is being pruned while we read it.
         return None
-    if is_link:
+    except OSError as exc:
+        _warn_walk_error(exc)
+        return None
+    if stat.S_ISLNK(info.st_mode):
         try:
             target = path.resolve()
         except (OSError, RuntimeError) as exc:
@@ -121,16 +129,10 @@ def _describe_weight(path: Path):
             _warn_unreadable_target(target, exc)
             size = 0
         return path, size, 0, True, str(target), 0, 0, 0
-    try:
-        if not path.is_file():
-            return None
-        st = path.stat()
-        allocated = st.st_blocks * 512 if ST_BLOCKS_SUPPORTED else st.st_size
-        return path, st.st_size, allocated, False, None, st.st_dev, st.st_ino, st.st_nlink
-    except OSError:
-        # Removed, renamed or unreadable between the walk and the stat: skip it rather than abort
-        # the whole report on a live tree that is being pruned while we read it.
+    if not stat.S_ISREG(info.st_mode):
         return None
+    allocated = info.st_blocks * 512 if ST_BLOCKS_SUPPORTED else info.st_size
+    return path, info.st_size, allocated, False, None, info.st_dev, info.st_ino, info.st_nlink
 
 
 def _warn_walk_error(error: OSError) -> None:
@@ -343,7 +345,15 @@ def _iter_weight_files(
         current = Path(dirpath)
         for name in list(dirnames):
             candidate = current / name
-            if candidate.is_symlink():
+            try:
+                is_link = candidate.is_symlink()
+            except OSError as exc:
+                # A readable-but-not-searchable parent (mode r--) raises PermissionError from
+                # lstat here on CPython 3.12; pruning it with a warning keeps the report alive.
+                _warn_walk_error(exc)
+                dirnames.remove(name)
+                continue
+            if is_link:
                 dirnames.remove(name)
                 try:
                     target = candidate.resolve()
@@ -555,8 +565,9 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
     as ``Section(name="models")`` (or ``name="home"`` for a root under ``/home``) protect every
     weight in the tree and hide prune candidates.
     A model root that is itself a pack directory (for example
-    ``--models-root .../models/insightface/models/buffalo_l``) must still match its direct child
-    weights; its own basename counts unless it is a generic container name such as ``models``.
+    ``--models-root .../models/insightface/models/buffalo_l``) must still match its descendant
+    weights, not just its direct children; its own basename counts unless it is a generic
+    container name such as ``models``.
 
     A pack directory can be a symlink (``models/usedpack`` -> ``models/orphanpack``). Its target
     weights are inventoried under the target directory's lexical name, so a referenced alias must
@@ -604,8 +615,7 @@ def _model_pack_weight_names(inventory, pack_names: set[str], model_roots) -> se
             for part in relative_parts
         )
         if literal_match or (
-            parent == root
-            and root.name
+            root.name
             and root.name in pack_names
             and root.name.casefold() not in GENERIC_MODEL_CONTAINER_NAMES
         ):

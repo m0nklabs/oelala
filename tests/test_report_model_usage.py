@@ -257,31 +257,19 @@ def test_a_single_file_can_be_a_root(tmp_path):
 
 
 def test_a_vanishing_weight_file_does_not_abort_the_walk(tmp_path, monkeypatch):
-    """The race is between is_file() and the guarded stat() in _describe_weight.
-
-    Path.is_file() swallows ENOENT and returns False, which used to exit before the guarded
-    stat() was reached. Force is_file() true for the vanishing path so the guarded stat() is
-    actually exercised.
-    """
+    """A weight removed between the walk and _describe_weight's lstat() must not abort the walk."""
     models = tmp_path / "models"
     _write(models / "vanishing.safetensors", "x" * 4)
     _write(models / "stays.safetensors", "x" * 6)
 
-    real_stat = Path.stat
-    real_is_file = Path.is_file
+    real_lstat = Path.lstat
 
-    def flaky_stat(self, *args, **kwargs):
+    def flaky_lstat(self, *args, **kwargs):
         if self.name == "vanishing.safetensors":
             raise FileNotFoundError(errno.ENOENT, "gone", str(self))
-        return real_stat(self, *args, **kwargs)
+        return real_lstat(self, *args, **kwargs)
 
-    def optimistic_is_file(self, *args, **kwargs):
-        if self.name == "vanishing.safetensors":
-            return True
-        return real_is_file(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", flaky_stat)
-    monkeypatch.setattr(Path, "is_file", optimistic_is_file)
+    monkeypatch.setattr(Path, "lstat", flaky_lstat)
 
     result = report.classify([models], set(), set())
 
@@ -1629,3 +1617,58 @@ def test_linked_target_size_warns_when_target_is_unreadable(
     assert size == 0
     assert "cannot read symlink target" in captured.err
     assert str(target) in captured.err
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses permissions"
+)
+def test_an_unsearchable_model_subdirectory_warns_instead_of_crashing(tmp_path, capsys):
+    """A readable-but-not-searchable directory must not abort the report or vanish silently.
+
+    On CPython 3.12 candidate.is_symlink() raises PermissionError for the nested directory and
+    _describe_weight drops the weight inside the directory; both used to vanish silently.
+    """
+    models = tmp_path / "models"
+    private = models / "private"
+    nested = private / "nested"
+    nested.mkdir(parents=True)
+    hidden = private / "hidden.safetensors"
+    hidden.write_bytes(b"x" * 20)
+    (nested / "deep.safetensors").write_bytes(b"y" * 20)
+    private.chmod(0o444)
+    try:
+        result = report.classify([models], set(), set())
+    finally:
+        private.chmod(0o755)
+    captured = capsys.readouterr()
+
+    assert result["unreferenced"] == []
+    assert result["symlinked"] == []
+    assert "Traceback" not in captured.err
+    assert "cannot traverse" in captured.err
+    assert str(hidden) in captured.err
+
+
+def test_a_pack_named_models_root_protects_nested_weights(tmp_path):
+    """A models root that is itself the referenced pack must protect weights below it too."""
+    root = tmp_path / "buffalo_l"
+    _write(root / "sub" / "w600k_r50.onnx", "x" * 30)
+    inventory = report._weight_inventory([root])
+
+    matched = report._model_pack_weight_names(inventory, {"buffalo_l"}, [root])
+    result = report.classify([root], set(), matched)
+
+    assert matched == {"w600k_r50.onnx"}
+    assert [Path(e["path"]).name for e in result["by_code"]] == ["w600k_r50.onnx"]
+    assert result["unreferenced"] == []
+
+
+def test_a_generic_container_models_root_is_not_treated_as_a_pack(tmp_path):
+    """Dropping the direct-child restriction must not let a generic root protect everything."""
+    root = tmp_path / "models"
+    _write(root / "sub" / "weight.safetensors", "x" * 20)
+    inventory = report._weight_inventory([root])
+
+    matched = report._model_pack_weight_names(inventory, {"models"}, [root])
+
+    assert matched == set()
