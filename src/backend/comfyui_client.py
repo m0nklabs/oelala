@@ -33,8 +33,11 @@ def _positive_float_env(name: str, default: float) -> float:
     return value if math.isfinite(value) and value > 0 else default
 
 
+# A lazy-start wake proxy can need ~2 minutes to cold-boot ComfyUI before it
+# answers POST /prompt, so the queue bound matches the upload bound (both run
+# in worker threads and no longer risk freezing the event loop).
 COMFYUI_QUEUE_TIMEOUT_SECONDS = _positive_float_env(
-    "COMFYUI_QUEUE_TIMEOUT_SECONDS", 30.0
+    "COMFYUI_QUEUE_TIMEOUT_SECONDS", 300.0
 )
 # Uploads run in a worker thread (never on the event loop), so they may cover a
 # lazy-start wake-proxy cold boot plus a large base64 media transfer; keep them

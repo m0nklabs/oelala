@@ -27,6 +27,12 @@ BLOCKING_METHODS = {
     "upload_audio_from_b64",
     "is_available",
     "get_lora_names",
+    "get_model_names",
+    "wait_for_completion",
+    "wait_and_download_image",
+    "get_output_video",
+    "get_output_image",
+    "_get_history",
 }
 
 
@@ -89,12 +95,12 @@ def test_queue_timeout_env_never_crashes(monkeypatch):
     for raw in ("not-a-number", "", "0", "-5", "inf", "-inf", "nan", "1e999"):
         monkeypatch.setenv("COMFYUI_QUEUE_TIMEOUT_SECONDS", raw)
         assert (
-            comfyui_client._positive_float_env("COMFYUI_QUEUE_TIMEOUT_SECONDS", 30.0)
-            == 30.0
+            comfyui_client._positive_float_env("COMFYUI_QUEUE_TIMEOUT_SECONDS", 300.0)
+            == 300.0
         ), raw
     monkeypatch.setenv("COMFYUI_QUEUE_TIMEOUT_SECONDS", "12.5")
     assert (
-        comfyui_client._positive_float_env("COMFYUI_QUEUE_TIMEOUT_SECONDS", 30.0)
+        comfyui_client._positive_float_env("COMFYUI_QUEUE_TIMEOUT_SECONDS", 300.0)
         == 12.5
     )
     monkeypatch.setenv("COMFYUI_UPLOAD_TIMEOUT_SECONDS", "inf")
