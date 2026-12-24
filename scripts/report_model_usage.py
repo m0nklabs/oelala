@@ -575,7 +575,9 @@ def _scan_python_code(code_root: Path, candidates) -> tuple[set[str], set[str]]:
         try:
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError):
-            pass
+            # Unparseable source: the raw text is still searched; there are no decoded strings
+            # or name= literals to harvest from it.
+            tree = None
         strings: list[str] = []
         if tree is not None:
             for node in ast.walk(tree):
