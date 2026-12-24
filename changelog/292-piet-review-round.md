@@ -193,3 +193,16 @@
 - **Directory scans stream under their budgets.** `_scan_tree()`, `_scan_directory()`,
   `_scan_pointer_tree()`, `_environment_directory_hits()` and `scan_units()` stream entries with
   `os.scandir` instead of materialising sorted listings before the entry budgets apply.
+- **The audited path's own symlink alias is not a reference.** `_exclude_path_variants()` carries
+  lexical, resolved and resolved-root spellings of `--path`; `scan_tree()` (directories and
+  filenames), `find_repos()` and `scan_repos()`'s symlink inventory skip that excluded entry before
+  link inspection while still reporting real references.
+- **Socket unit addresses are inspected.** `ListenStream=`, `ListenDatagram=`,
+  `ListenSequentialPacket=` and `ListenFIFO=` are unit path directives; filesystem paths are
+  link-checked while IP/abstract addresses stay filtered.
+- **Anacrontab jobs are parsed and scanned.** `/etc/anacrontab` joins `DEFAULT_CRON_ROOTS`, and the
+  cron semantic pass recognises `period delay job-id command` and `@period delay job-id command`
+  anacron lines (assignments/comments skipped) for literal and command-path checks.
+- **Pointer tree walks have a directory bound.** `MAX_POINTER_DIRECTORIES` (capped by
+  `MAX_POINTER_ENTRIES`) bounds queued pointer subdirectories with a `NOT fully audited` status,
+  prioritises pointer-named directories, and preserves pointer discovery in ordinary venvs.

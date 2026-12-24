@@ -6655,3 +6655,174 @@ def test_tree_listing_streams_and_stops_at_budget(tmp_path, monkeypatch):
         hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
         for hit in hits
     ), hits
+
+
+def test_symlink_path_alias_in_home_does_not_self_report(tmp_path, capsys):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    alias = home / "current"
+    alias.symlink_to(old, target_is_directory=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    arguments = [
+        "--path", str(alias), "--home", str(home), "--units-dir", str(empty),
+        "--cron-dir", str(empty), "--proc-root", str(empty),
+        "--repos-root", str(empty), "--no-crontab", "--json",
+    ]
+
+    code = audit.main(arguments)
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0, report
+    assert not any(
+        str(hit.get("file", "")) == str(alias) for hit in report["dotfiles"]
+    ), report
+    assert not report["notes"], report
+
+    real = _write(home / "user.conf", f"WorkingDirectory={old}\n")
+    code = audit.main(arguments)
+    report = json.loads(capsys.readouterr().out)
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(real)
+        for hit in report["dotfiles"]
+    ), report
+    assert not any(
+        str(hit.get("file", "")) == str(alias) for hit in report["dotfiles"]
+    ), report
+
+
+def test_tracked_symlink_path_alias_in_repo_does_not_self_report(
+    tmp_path, capsys
+):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "consumer")
+    alias = repo / "old-alias"
+    alias.symlink_to(old, target_is_directory=True)
+    _git(repo, "add", "old-alias")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    arguments = [
+        "--path", str(alias), "--repos-root", str(repos),
+        "--units-dir", str(empty), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty),
+        "--no-crontab", "--json",
+    ]
+
+    code = audit.main(arguments)
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0, report
+    assert not any(
+        str(hit.get("file", "")) == str(alias) for hit in report["repos"]
+    ), report
+    assert not report["notes"], report
+
+    _write(repo / "config.conf", f"source {old}/app\n")
+    _git(repo, "add", "config.conf")
+    code = audit.main(arguments)
+    report = json.loads(capsys.readouterr().out)
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and str(hit["file"]).endswith("config.conf")
+        for hit in report["repos"]
+    ), report
+    assert not any(
+        str(hit.get("file", "")) == str(alias) for hit in report["repos"]
+    ), report
+
+
+def test_socket_listen_paths_are_inspected(tmp_path):
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    sock_target = _write(old / "app.sock", "socket\n")
+    link = tmp_path / "run" / "app.sock"
+    link.parent.mkdir()
+    link.symlink_to(sock_target)
+    units = tmp_path / "units"
+    unit = _write(
+        units / "app.socket",
+        "[Socket]\n"
+        f"ListenStream={link}\n"
+        "ListenDatagram=127.0.0.1:8080\n"
+        "ListenSequentialPacket=@abstract\n"
+        f"ListenFIFO={link}\n",
+    )
+
+    hits = audit.scan_units([units], str(old))
+
+    for line in (2, 5):
+        assert any(
+            not hit.get("status") and hit["file"] == str(unit) and hit["line"] == line
+            for hit in hits
+        ), (line, hits)
+    assert not any(hit.get("line") in (3, 4) for hit in hits), hits
+    assert audit._unit_path_values("ListenStream=127.0.0.1:8080") == []
+    assert audit._unit_path_values("ListenSequentialPacket=@abstract") == []
+
+
+def test_anacrontab_jobs_and_default_root_are_covered(tmp_path):
+    assert "/etc/anacrontab" in audit.DEFAULT_CRON_ROOTS
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    anacron_line = f"1 5 daily-job /bin/sh -c 'cd {active} && ./run'\n"
+    fixture = tmp_path / "anacrontab"
+    _write(
+        fixture,
+        "SHELL=/bin/sh\n"
+        "# comment\n"
+        f"1 5 cron.daily /bin/sh -c 'cd {active} && ./run'\n"
+        f"@monthly 45 cron.monthly /bin/sh -c 'cd {active} && ./run'\n"
+        f"2 10 literal-job /bin/echo {old}/bin/run\n",
+    )
+
+    fixture_hits = audit.scan_cron([str(fixture)], [anacron_line], str(old))
+    for line in (3, 4, 5):
+        assert any(
+            not hit.get("status") and hit["file"] == str(fixture) and hit["line"] == line
+            for hit in fixture_hits
+        ), (line, fixture_hits)
+    assert any(
+        not hit.get("status") and hit["file"] == "crontab" and hit["line"] == 1
+        for hit in fixture_hits
+    ), fixture_hits
+    assert not any(
+        hit.get("file") == str(fixture) and hit.get("line") in (1, 2)
+        for hit in fixture_hits
+    ), fixture_hits
+
+    cron = tmp_path / "cron"
+    job = _write(cron / "job", anacron_line)
+    dir_hits = audit.scan_cron([cron], [], str(old))
+    assert any(
+        not hit.get("status") and hit["file"] == str(job) and hit["line"] == 1
+        for hit in dir_hits
+    ), dir_hits
+
+
+def test_pointer_tree_directory_budget_reports_incomplete_and_keeps_pointer(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    venvs = home / "venvs"
+    site = venvs / "site-packages"
+    pth = _write(site / "editable.pth", f"{old}/src\n")
+    for index in range(20):
+        (venvs / f"plain-{index:02d}").mkdir()
+    monkeypatch.setattr(audit, "MAX_POINTER_DIRECTORIES", 3)
+
+    hits = audit._scan_pointer_tree(venvs, str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(pth) for hit in hits
+    ), hits
+    assert any(
+        hit.get("status") and "NOT fully audited" in str(hit.get("text", ""))
+        for hit in hits
+    ), hits

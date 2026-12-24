@@ -43,7 +43,7 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.44"
+VERSION = "1.1.45"
 
 #: Home root selected by ``collect()`` for the duration of a CLI audit. It lets explicit
 #: ``--home`` resolve shell ``$HOME`` spellings without changing the public scan signatures.
@@ -146,6 +146,7 @@ def default_unit_dirs(home_root=None) -> list[str]:
 
 DEFAULT_CRON_ROOTS = (
     "/etc/crontab",
+    "/etc/anacrontab",
     "/etc/cron.d",
     "/etc/cron.daily",
     "/etc/cron.hourly",
@@ -172,6 +173,49 @@ CRON_MACROS = frozenset(
         "@hourly",
     }
 )
+
+CRON_MONTH_NAMES = frozenset(
+    {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"}
+)
+CRON_DAY_NAMES = frozenset({"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"})
+
+
+def _cron_schedule_atom(atom: str, names: frozenset[str]) -> bool:
+    if not atom:
+        return False
+    return atom == "*" or atom.isdigit() or atom.upper() in names
+
+
+def _looks_like_cron_schedule(fields: list[str]) -> bool:
+    """Whether five tokens look like a normal cron schedule rather than an anacron header."""
+    if len(fields) < 5:
+        return False
+    for index, field in enumerate(fields[:5]):
+        names = (
+            CRON_MONTH_NAMES
+            if index == 3
+            else CRON_DAY_NAMES
+            if index == 4
+            else frozenset()
+        )
+        if not field:
+            return False
+        for part in field.split(","):
+            if part.count("/") > 1:
+                return False
+            base, separator, step = part.partition("/")
+            if separator and not step.isdigit():
+                return False
+            if "-" in base:
+                left, _, right = base.partition("-")
+                if not (
+                    _cron_schedule_atom(left, names)
+                    and _cron_schedule_atom(right, names)
+                ):
+                    return False
+            elif not _cron_schedule_atom(base, names):
+                return False
+    return True
 
 
 #: This script names the path on its own command line, so a scan would always report itself
@@ -255,6 +299,7 @@ POINTER_DIR_NAMES = frozenset({".venv", "venv", "venvs", "site-packages", ".loca
 #: Editable-install / venv pointer files inside those trees.
 POINTER_FILE_NAMES = frozenset({"pyvenv.cfg", "direct_url.json"})
 MAX_POINTER_ENTRIES = 20000
+MAX_POINTER_DIRECTORIES = 20000
 
 TEXT_SUFFIXES = {
     ".service",
@@ -613,6 +658,35 @@ def _scandir_paths(path: Path):
             iterator.close()
 
     return _iterate()
+
+
+def _exclude_path_variants(root: Path, exclude: Path | None) -> list[Path]:
+    """Lexical and resolved excluded paths, plus the spelling under a resolved scan root."""
+    if exclude is None:
+        return []
+    variants: list[Path] = []
+
+    def add(path: Path) -> None:
+        if path not in variants:
+            variants.append(path)
+
+    add(exclude)
+    try:
+        add(exclude.resolve())
+    except (OSError, RuntimeError):
+        pass
+    try:
+        lexical_root = Path(os.path.abspath(root))
+        resolved_root = root.resolve()
+    except (OSError, RuntimeError):
+        return variants
+    for item in list(variants):
+        try:
+            relative = Path(os.path.abspath(item)).relative_to(lexical_root)
+        except ValueError:
+            continue
+        add(resolved_root / relative)
+    return variants
 
 
 def _link_chain(path: Path, limit: int | None = None) -> tuple[list[tuple[Path, str]], bool]:
@@ -2467,10 +2541,16 @@ def _scan_pointer_tree(
         return any(path == item or item in path.parents for item in excluded)
 
     pending: list[tuple[Path, Path]] = []
+    priority_pending: list[tuple[Path, Path]] = []
     visited: set[str] = set()
     budget = [MAX_POINTER_ENTRIES]
+    directory_limit = min(MAX_POINTER_DIRECTORIES, MAX_POINTER_ENTRIES)
+    directory_budget = [directory_limit]
+    directory_reported = [False]
 
-    def _queue_directory(path: Path, *, linked: bool) -> None:
+    def _queue_directory(
+        path: Path, *, linked: bool, count: bool = True
+    ) -> None:
         try:
             resolved = path.resolve()
         except (OSError, RuntimeError) as exc:
@@ -2492,8 +2572,29 @@ def _scan_pointer_tree(
         key = str(resolved)
         if key in visited:
             return
+        priority = count and path.name in POINTER_DIR_NAMES
+        if count and not priority:
+            if directory_budget[0] <= 0:
+                if not directory_reported[0]:
+                    directory_reported[0] = True
+                    hits.append(
+                        {
+                            "file": str(path),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"more than {directory_limit} pointer directory entries; "
+                                "NOT fully audited"
+                            ),
+                        }
+                    )
+                return
+            directory_budget[0] -= 1
         visited.add(key)
-        pending.append((resolved, resolved))
+        if priority:
+            priority_pending.append((resolved, resolved))
+        else:
+            pending.append((resolved, resolved))
 
     root_info, root_error = _lstat_or_none(root)
     if root_error is not None:
@@ -2550,13 +2651,16 @@ def _scan_pointer_tree(
                 }
             )
             return hits
-        _queue_directory(root, linked=True)
+        _queue_directory(root, linked=True, count=False)
     elif not stat.S_ISDIR(root_info.st_mode):
         return hits
     else:
-        _queue_directory(root, linked=False)
-    while pending:
-        current, resolved_current = pending.pop()
+        _queue_directory(root, linked=False, count=False)
+    while pending or priority_pending:
+        if priority_pending:
+            current, resolved_current = priority_pending.pop()
+        else:
+            current, resolved_current = pending.pop()
         if _excluded(current) or _excluded(resolved_current):
             continue
         try:
@@ -3098,6 +3202,10 @@ UNIT_PATH_DIRECTIVES = {
     "ExtensionDirectories",
     "LoadCredential",
     "LoadCredentialEncrypted",
+    "ListenFIFO",
+    "ListenSequentialPacket",
+    "ListenStream",
+    "ListenDatagram",
     "ProtectSystem",
     "ProtectHome",
     "TemporaryFileSystem",
@@ -4115,11 +4223,25 @@ def _cron_command_text(line: str) -> str:
         # colon-separated values still name paths and must be inspected.
         return stripped
     if stripped[0] == "@":
-        fields = stripped.split(None, 1)
+        fields = stripped.split(None, 3)
         if len(fields) < 2 or fields[0].lower() not in CRON_MACROS:
             return ""
+        if len(fields) >= 4 and fields[1].isdigit():
+            # Anacron macro period: `@monthly 45 job-id command`.
+            return fields[3]
         # The remainder is the command, or `username command` in a system crontab.
-        return fields[1]
+        return stripped.split(None, 1)[1]
+    anacron_fields = stripped.split(None, 3)
+    if (
+        len(anacron_fields) >= 4
+        and anacron_fields[0].isdigit()
+        and anacron_fields[1].isdigit()
+    ):
+        cron_fields = stripped.split(None, 5)
+        if len(cron_fields) < 6 or not _looks_like_cron_schedule(cron_fields[:5]):
+            # Anacron numeric period: `period delay job-id command`; assignments and
+            # comments were already handled above.
+            return anacron_fields[3]
     fields = stripped.split(None, 5)
     if len(fields) < 6:
         return ""
@@ -4451,15 +4573,7 @@ def scan_tree(
 ) -> list[dict]:
     """Scan every text file under ``root``, skipping VCS/vendor directories."""
     hits: list[dict] = []
-    exclude_paths: list[Path] = []
-    if exclude is not None:
-        exclude_paths.append(exclude)
-        try:
-            resolved_exclude = exclude.resolve()
-        except (OSError, RuntimeError):
-            resolved_exclude = None
-        if resolved_exclude is not None and resolved_exclude != exclude:
-            exclude_paths.append(resolved_exclude)
+    exclude_paths = _exclude_path_variants(root, exclude)
 
     def excluded(path: Path) -> bool:
         return any(path == candidate or candidate in path.parents for candidate in exclude_paths)
@@ -4532,6 +4646,8 @@ def scan_tree(
         # silent clean result in both directions.
         for name in dirnames:
             candidate = Path(dirpath) / name
+            if excluded(candidate):
+                continue
             candidate_info, candidate_error = _lstat_or_none(candidate)
             if candidate_error is not None:
                 unreadable_dirs.append(str(candidate))
@@ -4573,6 +4689,8 @@ def scan_tree(
             continue
         for name in filenames:
             file_path = current / name
+            if excluded(file_path):
+                continue
             if not cron_semantics and name in POINTER_DIR_NAMES:
                 # os.walk puts a dangling or non-directory symlink in filenames, so a
                 # broken .venv/venvs pointer entry never reaches the symlink branch above.
@@ -5010,15 +5128,6 @@ def find_repos(
     ``git clone --mirror``) are checkouts too and their metadata lives in that directory.
     """
     found: list[Path] = []
-    exclude_paths: list[Path] = []
-    if exclude is not None:
-        exclude_paths.append(exclude)
-        try:
-            resolved_exclude = exclude.resolve()
-        except (OSError, RuntimeError):
-            resolved_exclude = None
-        if resolved_exclude is not None and resolved_exclude != exclude:
-            exclude_paths.append(resolved_exclude)
     # Resolve BEFORE walking: a relative `--repos-root .` yields relative candidates while `exclude`
     # is absolute, so the old checkout never matched and was reported as its own external dependency.
     expanded_root, expansion_error = _safe_expanduser(repos_root)
@@ -5028,6 +5137,7 @@ def find_repos(
                 f"{repos_root} (could not be expanded: {expansion_error})"
             )
         return found
+    exclude_paths = _exclude_path_variants(expanded_root, exclude)
     try:
         root = expanded_root.resolve()
     except (OSError, RuntimeError) as exc:
@@ -5074,6 +5184,11 @@ def find_repos(
             continue
         for name in dirnames:
             candidate = current / name
+            if exclude_paths and any(
+                candidate == item or item in candidate.parents
+                for item in exclude_paths
+            ):
+                continue
             candidate_info, candidate_error = _lstat_or_none(candidate)
             if candidate_error is not None:
                 if unreadable is not None:
@@ -5440,6 +5555,7 @@ def scan_repos(
             continue
         # git grep never reads symlinks, tracked OR untracked. Inventory both (including ignored
         # files), then scan each link's target and content. A failed inventory is not a clean repo.
+        entry_excludes = _exclude_path_variants(Path(candidate), exclude)
         try:
             links_code, links_text, _links_err, links_truncated = _run_capture_bounded(
                 ["git", "-C", str(candidate), "ls-files", "--cached", "--others", "-z", *pathspec],
@@ -5483,6 +5599,11 @@ def scan_repos(
                     listed = listed[:-1]
                 for path in set(listed) - {""}:
                     link = candidate / path
+                    if any(
+                        link == item or item in link.parents
+                        for item in entry_excludes
+                    ):
+                        continue
                     try:
                         mode = link.lstat().st_mode
                     except FileNotFoundError:
