@@ -558,6 +558,10 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
       return
     }
 
+    // Clear the previous error banner before a new attempt so a failed submit
+    // followed by a successful retry does not leave stale feedback on screen.
+    setError('')
+
     const resolved = {
       prompt,
       negativePrompt,

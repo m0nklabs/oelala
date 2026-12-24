@@ -1,6 +1,6 @@
 /** Caller-level regression: a rejected useGeneration() error is shown in the tool. */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 
 const { generateMock } = vi.hoisted(() => ({ generateMock: vi.fn() }))
 
@@ -69,5 +69,21 @@ describe('TextToVideoTool error surfacing', () => {
       await screen.findByText("Requested adapter 'ltx23-cloud-i2v' not found")
     ).toBeTruthy()
     expect(generateMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears the error banner on a successful retry', async () => {
+    generateMock
+      .mockRejectedValueOnce(new Error('Temporary failure'))
+      .mockResolvedValueOnce({ prompt_id: 'prompt-1' })
+    render(<TextToVideoTool />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate Video/i }))
+    expect(await screen.findByText('Temporary failure')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate Video/i }))
+    await waitFor(() => {
+      expect(screen.queryByText('Temporary failure')).toBeNull()
+    })
+    expect(generateMock).toHaveBeenCalledTimes(2)
   })
 })
