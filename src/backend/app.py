@@ -4945,28 +4945,35 @@ HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1
 @app.get("/health")
 async def health_check():
     """Backend liveness; ComfyUI availability is a separate component signal."""
+
     # Probe ComfyUI with a short bounded timeout: the backend must answer even
     # when a caretaker wake proxy is wedged and would otherwise hold this route
     # for the full five-second ComfyUI timeout.
-    comfyui_available = False
-    if get_comfyui_client:
+    async def _probe_comfyui() -> bool:
+        if not get_comfyui_client:
+            return False
         try:
             client = get_comfyui_client()
-            comfyui_available = (
-                await asyncio.to_thread(
-                    client.is_available, timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS
+            if not client:
+                return False
+            return bool(
+                await asyncio.wait_for(
+                    asyncio.to_thread(
+                        client.is_available,
+                        timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS,
+                    ),
+                    timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS,
                 )
-                if client
-                else False
             )
         except Exception:
-            # ComfyUI client not available or failed to connect
-            pass
+            # ComfyUI client not available, failed or timed out.
+            return False
 
-    runpod_available = False
-    if _runpod:
+    async def _probe_runpod() -> bool:
+        if not _runpod:
+            return False
         try:
-            runpod_available = bool(
+            return bool(
                 await asyncio.wait_for(
                     asyncio.to_thread(_runpod.is_available),
                     timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS,
@@ -4975,7 +4982,11 @@ async def health_check():
         except Exception:
             # A failing or hanging RunPod probe is reported as unavailable; the
             # backend itself must still answer /health.
-            runpod_available = False
+            return False
+
+    comfyui_available, runpod_available = await asyncio.gather(
+        _probe_comfyui(), _probe_runpod()
+    )
 
     # The backend is alive when it can answer this route. Storage/media access
     # does not depend on ComfyUI, so a ComfyUI/caretaker outage is reported as

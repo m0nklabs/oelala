@@ -140,6 +140,41 @@ async def test_health_bounds_hanging_runpod_probe(monkeypatch):
     assert elapsed < 0.2
 
 
+@pytest.mark.asyncio
+async def test_health_bounds_both_probes_concurrently(monkeypatch):
+    import time
+
+    class _SlowComfy:
+        def is_available(self, timeout: float = 5) -> bool:
+            time.sleep(0.2)
+            return True
+
+    class _SlowRunpod:
+        def is_available(self) -> bool:
+            time.sleep(0.2)
+            return True
+
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _SlowComfy())
+    monkeypatch.setattr(app_module, "_runpod", _SlowRunpod())
+
+    started = time.monotonic()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=backend_app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+    elapsed = time.monotonic() - started
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["comfyui_available"] is False
+    assert body["runpod_available"] is False
+    assert body["degraded"] is True
+    # One shared wall-clock bound, not two sequential timeouts.
+    assert elapsed < 0.2
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
