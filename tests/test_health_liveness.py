@@ -92,7 +92,7 @@ async def test_health_not_degraded_when_only_cloud_is_available(monkeypatch):
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [(None, 1.0), ("", 1.0), ("1s", 1.0), ("0", 1.0), ("-2", 1.0), ("2", 2.0), ("0.5", 0.5)],
+    [(None, 1.0), ("", 1.0), ("1s", 1.0), ("0", 1.0), ("-2", 1.0), ("2", 2.0), ("0.5", 0.5), ("inf", 1.0), ("-inf", 1.0), ("nan", 1.0), ("1e999", 1.0)],
 )
 def test_health_timeout_env_parsing_never_crashes(monkeypatch, raw, expected):
     if raw is None:

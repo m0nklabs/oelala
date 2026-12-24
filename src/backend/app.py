@@ -6,6 +6,7 @@ FastAPI application for AI Video Generation Pipeline
 
 import io
 import html as html_lib
+import math
 import ipaddress
 import os
 import posixpath
@@ -4935,7 +4936,7 @@ def _positive_float_env(name: str, default: float) -> float:
         value = float(raw)
     except ValueError:
         return default
-    return value if value > 0 else default
+    return value if math.isfinite(value) and value > 0 else default
 
 
 HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
