@@ -90,7 +90,8 @@ export default function useGeneration() {
    * Submit a generation request to V2 API.
    *
    * @param {Object} request - GenerationRequest fields
-   * @returns {Promise<Object|null>} GenerationResult or null on failure
+   * @returns {Promise<Object|null>} GenerationResult; rejects with the API error on
+   *   failure and resolves to null only when the request is aborted.
    */
   const generate = useCallback(async (request) => {
     // Cancel any existing request

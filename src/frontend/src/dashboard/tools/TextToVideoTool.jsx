@@ -668,7 +668,8 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
     try {
       await generate(reqPayload)
     } catch (err) {
-      console.error('TextToVideoTool error:', err)
+      // Surface the API error in the tool's error banner (the hook re-throws).
+      setError(err?.message || 'Failed to generate video')
     }
   }
 
