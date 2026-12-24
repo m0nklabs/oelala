@@ -17,6 +17,19 @@ sys.path.insert(0, str(backend_dir))
 from app import _parse_mtime  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _block_dateutil(monkeypatch):
+    """Simulate a test interpreter without python-dateutil.
+
+    The backend service interpreter has no dateutil installed. Blocking the
+    import here keeps the regression deterministic even when the test
+    interpreter happens to have dateutil as a transitive dependency: the
+    pre-fix parser returns 0.0 instead of passing every case unchanged.
+    """
+    monkeypatch.setitem(sys.modules, "dateutil", None)
+    monkeypatch.setitem(sys.modules, "dateutil.parser", None)
+
+
 @pytest.mark.parametrize(
     "value",
     [
