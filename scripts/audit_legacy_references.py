@@ -3685,6 +3685,10 @@ def _expand_unit_glob(
             for base in roots:
                 try:
                     iterator = os.scandir(base)
+                except NotADirectoryError:
+                    # An earlier wildcard matched a regular file: it has no children to list,
+                    # which is "no match" here, not skipped coverage.
+                    continue
                 except OSError:
                     incomplete = True
                     continue
@@ -3707,6 +3711,10 @@ def _expand_unit_glob(
                 candidate = base / component
                 candidate_info, candidate_error = _lstat_or_none(candidate)
                 if candidate_error is not None:
+                    if isinstance(candidate_error, NotADirectoryError):
+                        # An earlier wildcard matched a regular file; it cannot contain this
+                        # component. That is "no match", not missing coverage.
+                        continue
                     incomplete = True
                     continue
                 if candidate_info is not None:
@@ -6090,6 +6098,7 @@ def main(argv=None) -> int:
     # unscanned category. `--cron-dir` legitimately accepts files (/etc/crontab) and `--proc-root`
     # was never validated at all.
     root_errors: dict[tuple[str, str], str] = {}
+    audited_home = args.home if args.home and str(args.home).strip() else None
 
     def _bad_root(key: str, value, explicit: bool) -> bool:
         if not explicit:
@@ -6099,18 +6108,32 @@ def main(argv=None) -> int:
         for entry in entries:
             if entry is None or not str(entry).strip():
                 return True
-            path, expansion_error = _safe_expanduser(str(entry))
-            if path is None:
+            # Resolve `~/...` against every audited home, exactly as collect()/scan_cron()/
+            # scan_units()/default_unit_dirs() do. Expanding against the process `$HOME` alone
+            # treated a root the scan did inspect as missing whenever `$HOME` differed from
+            # `--home` (e.g. `HOME=/root --home /home/flip --cron-dir '~/cron'`).
+            paths, expansion_error = _expand_audited_roots(str(entry), audited_home)
+            if not paths:
                 root_errors[(key, str(entry))] = expansion_error or "RuntimeError"
                 return True
-            path_info, path_error = _stat_or_none(path)
-            if path_error is not None:
-                root_errors[(key, str(entry))] = path_error.__class__.__name__
-                return True
-            if path_info is None:
-                return True
-            if wants_dir and not stat.S_ISDIR(path_info.st_mode):
-                return True
+            entry_error: str | None = None
+            entry_ok = False
+            for path in paths:
+                path_info, path_error = _stat_or_none(path)
+                if path_error is not None:
+                    entry_error = entry_error or path_error.__class__.__name__
+                    continue
+                if path_info is None:
+                    continue
+                if wants_dir and not stat.S_ISDIR(path_info.st_mode):
+                    continue
+                entry_ok = True
+                break
+            if entry_ok:
+                continue
+            if entry_error is not None:
+                root_errors[(key, str(entry))] = entry_error
+            return True
         return False
 
     missing = [
@@ -6160,26 +6183,30 @@ def main(argv=None) -> int:
     if resolved_tree not in trees:
         trees.append(resolved_tree)
 
-    def _inside_tree(entry) -> tuple[Path, Path, bool] | None:
-        """``(root, tree, is_the_tree)`` when ``entry`` sits at or below the audited path."""
-        path, expansion_error = _safe_expanduser(entry)
-        if path is None:
-            return None  # the missing-root note above already reports the unresolvable root
-        path_info, path_error = _stat_or_none(path)
-        if path_error is not None:
-            return None  # the missing-root note above already reports the unreadable root
-        if path_info is None:
-            return None  # the missing-root note above already covers it
-        try:
-            resolved = path.resolve()
-        except (OSError, RuntimeError):
-            return None  # it cannot be placed; that is not evidence it is outside the tree
-        for tree in trees:
-            if resolved == tree:
-                return path, tree, True
-            if tree in resolved.parents:
-                return path, tree, False
-        return None
+    def _inside_trees(entry) -> list[tuple[Path, Path, bool]]:
+        """Every ``(root, tree, is_the_tree)`` expansion sitting at or below the audited path."""
+        paths, _expansion_error = _expand_audited_roots(entry, audited_home)
+        relations: list[tuple[Path, Path, bool]] = []
+        for path in paths:
+            path_info, path_error = _stat_or_none(path)
+            if path_error is not None:
+                continue  # the missing-root note above already reports the unreadable root
+            if path_info is None:
+                continue  # the missing-root note above already covers it
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError):
+                continue  # it cannot be placed; that is not evidence it is outside the tree
+            for tree in trees:
+                if resolved == tree:
+                    relation = (path, tree, True)
+                elif tree in resolved.parents:
+                    relation = (path, tree, False)
+                else:
+                    continue
+                if relation not in relations:
+                    relations.append(relation)
+        return relations
 
     for key, value, explicit in (
         ("units", args.units_dir, args.units_explicit),
@@ -6193,25 +6220,22 @@ def main(argv=None) -> int:
         for entry in value if isinstance(value, list) else [value]:
             if entry is None or not str(entry).strip():
                 continue  # the blank-root note above already covers it
-            relation = _inside_tree(entry)
-            if relation is None:
-                continue
-            path, tree, is_the_tree = relation
-            if is_the_tree:
-                detail = (
-                    f"this root IS the path that is about to be deleted ({path}): nothing outside "
-                    "it was scanned, so no dependency outside that path could have been found — "
-                    "this is not a clean audit"
-                )
-            else:
-                detail = (
-                    "this root lies inside the path that is about to be deleted "
-                    f"({path} → {tree}): it disappears with that path, so a clean result there "
-                    "proves nothing about what still depends on it — this is not a clean audit"
-                )
-            report[key] = (report[key] or []) + [
-                {"file": str(path), "status": True, "line": 0, "text": detail}
-            ]
+            for path, tree, is_the_tree in _inside_trees(entry):
+                if is_the_tree:
+                    detail = (
+                        f"this root IS the path that is about to be deleted ({path}): nothing "
+                        "outside it was scanned, so no dependency outside that path could have "
+                        "been found — this is not a clean audit"
+                    )
+                else:
+                    detail = (
+                        "this root lies inside the path that is about to be deleted "
+                        f"({path} → {tree}): it disappears with that path, so a clean result there "
+                        "proves nothing about what still depends on it — this is not a clean audit"
+                    )
+                report[key] = (report[key] or []) + [
+                    {"file": str(path), "status": True, "line": 0, "text": detail}
+                ]
 
     categories = {
         k: v

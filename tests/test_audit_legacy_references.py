@@ -6957,3 +6957,155 @@ def test_quoted_tilde_roots_use_audited_home_for_cron_repos_proc(
         for hit in direct
     ), direct
     assert note.exists()
+
+
+def test_tilde_roots_use_audited_home_for_root_validation(
+    tmp_path, monkeypatch, capsys
+):
+    """HOME differs from --home: `~/cron`, `~/repos`, `~/proc` exist under the audited home.
+
+    The scan inspected those roots, but `_bad_root()` expanded them against the process `$HOME`,
+    found nothing there and reported the explicitly named roots as missing (exit 6).
+    """
+    process_home = tmp_path / "process-home"
+    process_home.mkdir()
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    for name in ("cron", "repos", "proc"):
+        (home / name).mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HOME", str(process_home))
+
+    code = audit.main(
+        [
+            "--path",
+            str(old),
+            "--home",
+            str(home),
+            "--units-dir",
+            str(empty),
+            "--cron-dir",
+            "~/cron",
+            "--repos-root",
+            "~/repos",
+            "--proc-root",
+            "~/proc",
+            "--no-crontab",
+            "--json",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 0, report
+    assert not [
+        note for note in report["notes"] if "root you named explicitly" in note["text"]
+    ], report
+
+
+@pytest.mark.parametrize("option", ["--cron-dir", "--repos-root", "--proc-root"])
+def test_a_tilde_root_inside_the_tree_is_found_via_audited_home(
+    tmp_path, monkeypatch, capsys, option
+):
+    """The process `$HOME` spelling does not exist; the audited-home one lies in the tree."""
+    process_home = tmp_path / "process-home"
+    process_home.mkdir()
+    home = tmp_path / "home"
+    old = home / "oelala"
+    old.mkdir(parents=True)
+    name = {
+        "--cron-dir": "cron",
+        "--repos-root": "repos",
+        "--proc-root": "proc",
+    }[option]
+    tilde_root = f"~/oelala/{name}"
+    (old / name).mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HOME", str(process_home))
+
+    arguments = ["--path", str(old), "--home", str(home), "--no-crontab", "--json"]
+    for key, default in (
+        ("--units-dir", str(empty)),
+        ("--cron-dir", str(empty)),
+        ("--repos-root", str(empty)),
+        ("--proc-root", str(empty)),
+    ):
+        arguments.extend([key, tilde_root if key == option else default])
+
+    code = audit.main(arguments)
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert any(
+        note["file"] == str(old / name)
+        and "lies inside the path that is about to be deleted" in note["text"]
+        for note in report["notes"]
+    ), report
+
+
+def test_expand_unit_glob_treats_a_matched_regular_file_as_no_match(tmp_path):
+    """`EnvironmentFile=/etc/app/*/app.env` with a file `/etc/app/README` is not incomplete."""
+    apps = tmp_path / "apps"
+    app_env = _write(apps / "one" / "app.env", "X=1\n")
+    _write(apps / "README", "not a directory\n")
+
+    matches, _intermediates, incomplete = audit._expand_unit_glob(
+        f"{apps}/*/app.env", [100]
+    )
+
+    assert matches == [app_env]
+    assert incomplete is False
+
+
+def test_expand_unit_glob_treats_a_matched_regular_file_as_empty_for_a_later_wildcard(
+    tmp_path,
+):
+    """A wildcard matched file must not make the following `os.scandir()` report incomplete."""
+    apps = tmp_path / "apps"
+    state = _write(apps / "one" / "state", "ready\n")
+    _write(apps / "README", "not a directory\n")
+
+    matches, _intermediates, incomplete = audit._expand_unit_glob(f"{apps}/*/*", [100])
+
+    assert matches == [state]
+    assert incomplete is False
+
+
+def test_glob_matching_dirs_beside_a_regular_file_is_not_incomplete(tmp_path, capsys):
+    """A clean unit glob with a regular file beside its matching directories exits 0."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    data = tmp_path / "data"
+    _write(data / "one" / "app.env", "X=1\n")
+    _write(data / "one" / "state", "ready\n")
+    _write(data / "README", "not a directory\n")
+    units = tmp_path / "units"
+    _write(units / "env.service", f"[Service]\nEnvironmentFile={data}/*/app.env\n")
+    _write(units / "watch.path", f"[Path]\nPathExistsGlob={data}/*/state\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main(
+        [
+            "--path",
+            str(old),
+            "--units-dir",
+            str(units),
+            "--cron-dir",
+            str(empty),
+            "--proc-root",
+            str(empty),
+            "--home",
+            str(empty),
+            "--repos-root",
+            str(empty),
+            "--no-crontab",
+            "--json",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 0, report
+    assert not report["notes"], report

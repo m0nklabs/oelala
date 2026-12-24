@@ -217,3 +217,12 @@
 - **Quoted `~/` roots resolve against audited homes.** `_expand_audited_roots()` is shared by
   `scan_cron()` and `collect()` for `--cron-dir`, `--repos-root` and `--proc-root`, expanding
   `~/...` against every audited home (including `--home`) and iterating all resolved roots.
+- **Tilde root validation uses the audited home.** `_bad_root()` and the inside-the-tree guard in
+  `main()` resolve explicit `~/...` roots against every audited home (including `--home`), the same
+  way `collect()`, `scan_cron()`, `scan_units()` and `default_unit_dirs()` do, so
+  `HOME=/root --home /home/flip --cron-dir '~/cron'` is no longer reported as a missing root and a
+  `~/...` root that lies inside the audited tree is still caught by the guard.
+- **Glob expansion treats a matched regular file as no match.** `_expand_unit_glob()` ignores
+  `NotADirectoryError` from `os.scandir()` and `lstat()` when an earlier wildcard matched a regular
+  file, so a unit directive such as `EnvironmentFile=/etc/app/*/app.env` with a sibling
+  `/etc/app/README` is expanded cleanly instead of marking coverage incomplete (exit 6).
