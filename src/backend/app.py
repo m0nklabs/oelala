@@ -6,6 +6,7 @@ FastAPI application for AI Video Generation Pipeline
 
 import io
 import html as html_lib
+import math
 import ipaddress
 import os
 import posixpath
@@ -575,7 +576,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.0",
+    version="1.0.1",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes
@@ -4991,31 +4992,166 @@ async def extract_metadata_from_url(request: ExtractMetadataURLRequest):
     return metadata
 
 
-@app.get("/health")
-async def health_check():
-    """Health check endpoint"""
-    # Check ComfyUI availability (our primary backend now)
-    comfyui_available = False
-    if get_comfyui_client:
-        try:
-            client = get_comfyui_client()
-            comfyui_available = (
-                await asyncio.to_thread(client.is_available) if client else False
-            )
-        except Exception:
-            # ComfyUI client not available or failed to connect
-            pass
+def _positive_float_env(name: str, default: float) -> float:
+    """Read a positive float from the environment; bad/empty values use *default*."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if math.isfinite(value) and value > 0 else default
 
-    runpod_available = (
-        await asyncio.to_thread(_runpod.is_available) if _runpod else False
+
+HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
+HEALTH_RUNPOD_TIMEOUT_SECONDS = _positive_float_env("HEALTH_RUNPOD_TIMEOUT", 1.0)
+# Scheduling headroom for the outer wait_for so a probe that finishes close to
+# the client timeout is not discarded while the worker thread is still returning.
+HEALTH_PROBE_GRACE_SECONDS = 0.1
+#
+# A probe that has not returned after this long is treated as wedged so the
+# next poll may start a fresh probe. The generation guard keeps the old
+# worker's finally block from clearing the newer probe's state.
+HEALTH_PROBE_STALE_SECONDS = 5.0
+
+
+class _ProbeState:
+    """Single-flight probe state: share the in-flight result, expire stale probes."""
+
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.inflight = False
+        self.generation = 0
+        self.started_at = 0.0
+        self.result = False
+
+    def run(self, probe, wait_budget: float, stale_after: float) -> bool:
+        with self.cond:
+            now = time.monotonic()
+            if self.inflight and now - self.started_at < stale_after:
+                # Wait for the running probe instead of reporting a false
+                # negative for a healthy backend that is just slower.
+                self.cond.wait_for(
+                    lambda: not self.inflight,
+                    timeout=wait_budget,
+                )
+                if self.inflight:
+                    return False
+                return self.result
+            # No probe in flight, or the previous one is wedged past stale_after:
+            # start a fresh probe. The generation guard keeps the wedged
+            # worker's finally block from clearing this newer probe's state.
+            self.generation += 1
+            generation = self.generation
+            self.inflight = True
+            self.started_at = now
+        result = False
+        try:
+            result = bool(probe())
+        except Exception:
+            result = False
+        finally:
+            with self.cond:
+                if generation == self.generation:
+                    self.result = result
+                    self.inflight = False
+                    self.cond.notify_all()
+        return result
+
+
+_comfyui_probe_state = _ProbeState()
+_runpod_probe_state = _ProbeState()
+
+
+def _comfyui_probe_once() -> bool:
+    """Single-flight ComfyUI probe: concurrent callers share the in-flight result."""
+    wait_budget = HEALTH_COMFYUI_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS
+
+    def _probe() -> bool:
+        factory = get_comfyui_client
+        client = factory() if factory else None
+        return bool(
+            client and client.is_available(timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS)
+        )
+
+    return _comfyui_probe_state.run(
+        _probe,
+        wait_budget=wait_budget,
+        stale_after=max(wait_budget, HEALTH_PROBE_STALE_SECONDS),
     )
 
-    # We're healthy if ComfyUI is available
-    is_healthy = comfyui_available
 
+def _runpod_probe_once() -> bool:
+    """Single-flight RunPod probe: concurrent callers share the in-flight result."""
+    wait_budget = HEALTH_RUNPOD_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS
+
+    def _probe() -> bool:
+        return bool(_runpod and _runpod.is_available())
+
+    return _runpod_probe_state.run(
+        _probe,
+        wait_budget=wait_budget,
+        stale_after=max(wait_budget, HEALTH_PROBE_STALE_SECONDS),
+    )
+
+
+@app.get("/health")
+async def health_check():
+    """Backend liveness; ComfyUI availability is a separate component signal."""
+
+    # Probe ComfyUI with a short bounded timeout: the backend must answer even
+    # when a caretaker wake proxy is wedged and would otherwise hold this route
+    # for the full five-second ComfyUI timeout.
+    async def _probe_comfyui() -> bool:
+        try:
+            # The ComfyUI probe is the only one doing network I/O, and a
+            # requests timeout does not bound DNS resolution. _comfyui_probe_once()
+            # is single-flight so a stuck probe cannot accumulate one
+            # default-executor thread per /health poll; overlapping polls share
+            # the in-flight probe result instead of reporting a false negative.
+            return bool(
+                await asyncio.wait_for(
+                    asyncio.to_thread(_comfyui_probe_once),
+                    timeout=HEALTH_COMFYUI_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS,
+                )
+            )
+        except Exception:
+            # ComfyUI client not available, failed or timed out.
+            return False
+
+    async def _probe_runpod() -> bool:
+        try:
+            # RunPodClient.is_available() only checks configuration booleans
+            # (no network call), but keep the wall-clock bound for any future
+            # blocking implementation. _runpod_probe_once() is single-flight so
+            # a stuck probe cannot pile up one executor thread per /health poll.
+            return bool(
+                await asyncio.wait_for(
+                    asyncio.to_thread(_runpod_probe_once),
+                    timeout=HEALTH_RUNPOD_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS,
+                )
+            )
+        except Exception:
+            # A failing or hanging RunPod probe is reported as unavailable; the
+            # backend itself must still answer /health.
+            return False
+
+    comfyui_available, runpod_available = await asyncio.gather(
+        _probe_comfyui(), _probe_runpod()
+    )
+
+    # The backend is alive when it can answer this route. Storage/media access
+    # does not depend on ComfyUI, so a ComfyUI/caretaker outage is reported as
+    # a separate component rather than as a dead backend. ``degraded`` means no
+    # generation path is advertised: local ComfyUI is not reachable and RunPod
+    # is not configured. ``runpod_available`` mirrors RunPodClient.is_available()
+    # (API key configured), not a live RunPod service health probe.
     return {
-        "status": "healthy" if is_healthy else "unhealthy",
+        "status": "healthy",
         "timestamp": datetime.now().isoformat(),
+        "version": app.version,
+        "degraded": not (comfyui_available or runpod_available),
         "comfyui_available": comfyui_available,
         "runpod_available": runpod_available,
         "upload_dir": str(UPLOAD_DIR),
