@@ -200,17 +200,25 @@ def _tree_size(
             continue
         seen_dirs.add(real)
         for name in filenames:
+            path = Path(dirpath) / name
             try:
-                path = Path(dirpath) / name
-                if path.is_symlink():
-                    continue
-                real_file = str(path.resolve())
-                if real_file in seen_files:
-                    continue
-                seen_files.add(real_file)
-                total += path.stat().st_size
-            except (OSError, RuntimeError):
+                info = path.lstat()
+            except (FileNotFoundError, NotADirectoryError):
                 continue
+            except OSError as exc:
+                _warn_walk_error(exc)
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            try:
+                real_file = str(path.resolve())
+            except (OSError, RuntimeError) as exc:
+                _warn_unresolved_symlink(path, exc)
+                continue
+            if real_file in seen_files:
+                continue
+            seen_files.add(real_file)
+            total += info.st_size
     return total
 
 
@@ -399,7 +407,8 @@ def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
             return
         try:
             identity = str(directory.resolve())
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
+            _warn_unresolved_symlink(directory, exc)
             return
         if identity in seen_dirs:
             return
@@ -413,21 +422,33 @@ def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
                 if path.suffix.lower() not in WEIGHT_SUFFIXES:
                     continue
                 try:
-                    if not path.is_symlink():
-                        continue
+                    info = path.lstat()
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as exc:
+                    _warn_walk_error(exc)
+                    continue
+                if not stat.S_ISLNK(info.st_mode):
+                    continue
+                try:
                     target = path.resolve()
-                except (OSError, RuntimeError):
+                except (OSError, RuntimeError) as exc:
+                    _warn_unresolved_symlink(path, exc)
                     continue
                 if target.suffix.lower() in WEIGHT_SUFFIXES and target.name != path.name:
                     aliases.add((path.name, str(target)))
             for name in list(dirnames):
                 entry = current / name
                 try:
-                    if entry.is_symlink():
-                        scan_linked_tree(entry)
-                        dirnames.remove(name)
-                except OSError:
+                    is_link = entry.is_symlink()
+                except (FileNotFoundError, NotADirectoryError):
                     continue
+                except OSError as exc:
+                    _warn_walk_error(exc)
+                    continue
+                if is_link:
+                    scan_linked_tree(entry)
+                    dirnames.remove(name)
 
     for root in model_roots:
         root = Path(root)
@@ -453,11 +474,15 @@ def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
             for name in list(dirnames):
                 candidate = current / name
                 try:
-                    if candidate.is_symlink():
-                        scan_linked_tree(candidate)
-                        dirnames.remove(name)
-                except OSError:
+                    is_link = candidate.is_symlink()
+                except (FileNotFoundError, NotADirectoryError):
                     continue
+                except OSError as exc:
+                    _warn_walk_error(exc)
+                    continue
+                if is_link:
+                    scan_linked_tree(candidate)
+                    dirnames.remove(name)
     return aliases
 
 

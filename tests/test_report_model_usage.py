@@ -1412,6 +1412,7 @@ def test_zero_inode_filesystems_do_not_collapse_every_weight_into_one_group(
     first = _write(models / "first.safetensors", "x" * 100)
     second = _write(models / "second.safetensors", "y" * 200)
     real_stat = Path.stat
+    real_lstat = Path.lstat
 
     class ZeroInodeStat:
         def __init__(self, real):
@@ -1425,11 +1426,17 @@ def test_zero_inode_filesystems_do_not_collapse_every_weight_into_one_group(
     def zero_inode_stat(self, *args, **kwargs):
         return ZeroInodeStat(real_stat(self, *args, **kwargs))
 
+    def zero_inode_lstat(self, *args, **kwargs):
+        return ZeroInodeStat(real_lstat(self, *args, **kwargs))
+
     monkeypatch.setattr(Path, "stat", zero_inode_stat)
+    monkeypatch.setattr(Path, "lstat", zero_inode_lstat)
 
     result = report.classify([models], set(), set())
 
     expected = _allocated(first) + _allocated(second)
+    inventory = report._weight_inventory([models])
+    assert {entry[6] for entry in inventory} == {0}
     assert result["total_bytes"] == expected
     assert result["bytes"]["none"] == expected
     assert [entry["reclaimable"] for entry in result["unreferenced"]] == [
@@ -1672,3 +1679,50 @@ def test_a_generic_container_models_root_is_not_treated_as_a_pack(tmp_path):
     matched = report._model_pack_weight_names(inventory, {"models"}, [root])
 
     assert matched == set()
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses permissions"
+)
+def test_an_unsearchable_subdirectory_in_a_linked_tree_warns(tmp_path, capsys):
+    """A weight alias under a readable-but-not-searchable directory must warn, not vanish."""
+    models = tmp_path / "models"
+    models.mkdir()
+    orphan = _write(models / "orphan.safetensors", "x" * 20)
+    elsewhere = tmp_path / "elsewhere"
+    private = elsewhere / "private"
+    private.mkdir(parents=True)
+    (private / "used.safetensors").symlink_to(orphan)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    private.chmod(0o444)
+    try:
+        aliases = report._linked_weight_aliases([models])
+    finally:
+        private.chmod(0o755)
+    captured = capsys.readouterr()
+
+    assert aliases == set()
+    assert "cannot traverse" in captured.err
+    assert str(models / "linked" / "private" / "used.safetensors") in captured.err
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses permissions"
+)
+def test_tree_size_warns_for_an_unsearchable_subdirectory(tmp_path, capsys):
+    """_tree_size must warn when a file behind a link cannot be inspected."""
+    target = tmp_path / "target"
+    private = target / "private"
+    private.mkdir(parents=True)
+    hidden = private / "hidden.safetensors"
+    hidden.write_bytes(b"x" * 16)
+    private.chmod(0o444)
+    try:
+        size = report._tree_size(target)
+    finally:
+        private.chmod(0o755)
+    captured = capsys.readouterr()
+
+    assert size == 0
+    assert "cannot traverse" in captured.err
+    assert str(hidden) in captured.err
