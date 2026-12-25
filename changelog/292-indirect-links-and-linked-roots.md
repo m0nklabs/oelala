@@ -1,0 +1,4 @@
+### Fixed
+- Legacy-reference audit 1.0.4 judges the fully resolved target of a symlink, not only its first hop. A unit or repository file reached through a second link (`app.service -> /opt/active/app.service` while `/opt/active -> /srv/old`) is now a reference even when neither hop nor the file's own content spells the audited path. The same check covers directory links found inside a scanned tree.
+- `--units-dir` is inspected before it is traversed and `--repos-root` before it is resolved: a root that is itself a link into the tree was followed, listed and reported clean while the link was the dependency. A `--repos-root` that resolves to the audited tree now ends in exit 6 instead of a clean "no repositories".
+- Cover both root classes and both link hops with six isolated CLI/scanner regressions, each mutation-checked against the production line it protects.
