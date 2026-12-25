@@ -5787,6 +5787,33 @@ def test_broken_and_nonregular_local_links_do_not_crash(tmp_path):
     ), hits
 
 
+def test_a_linked_directory_in_local_bin_is_reported_unaudited(tmp_path):
+    """`~/.local/bin/tools -> /opt/tools` is reported NOT audited, never silently clean."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    _write(
+        tmp_path / "opt" / "tools" / "deploy.sh",
+        f"#!/bin/sh\nexec {old}/bin/app\n",
+    )
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    linked = bin_dir / "tools"
+    linked.symlink_to(tmp_path / "opt" / "tools", target_is_directory=True)
+    loop = bin_dir / "loop"
+    loop.symlink_to(bin_dir, target_is_directory=True)
+
+    hits = audit.scan_tree(home, str(old))
+
+    for path in (linked, loop):
+        assert any(
+            hit.get("status")
+            and hit["file"] == str(path)
+            and "NOT audited" in str(hit.get("text", ""))
+            for hit in hits
+        ), (path, hits)
+
+
 def test_repo_venv_pointer_files_are_inspected(tmp_path):
     old = tmp_path / "old-checkout"
     media = old / "media"

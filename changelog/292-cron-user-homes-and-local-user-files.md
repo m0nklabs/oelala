@@ -12,3 +12,7 @@
 - Symlinked entries in those user directories have their target's content scanned in the same
   bounded read, so `~/.local/bin/deploy -> /opt/tools/deploy.sh` whose target names the audited
   tree is reported instead of passing as clean.
+- Linked directories under `~/.local/bin` and `~/.local/share/applications` are reported as
+  `NOT audited` instead of being silently skipped (`os.walk` does not descend them), so a
+  `~/.local/bin/tools -> /opt/tools` whose scripts name the audited tree cannot pass the gate
+  as clean.

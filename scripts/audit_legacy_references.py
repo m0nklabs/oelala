@@ -4766,7 +4766,42 @@ def _scan_local_user_files(
             if excluded(current):
                 dirnames[:] = []
                 continue
-            dirnames[:] = [name for name in dirnames if not excluded(current / name)]
+            kept_dirs: list[str] = []
+            for name in dirnames:
+                path = current / name
+                if excluded(path):
+                    continue
+                dir_info, dir_error = _lstat_or_none(path)
+                if dir_error is not None:
+                    hits.append(
+                        {
+                            "file": str(path),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"user application directory could not be examined "
+                                f"({dir_error.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+                    continue
+                if dir_info is None:
+                    continue
+                if stat.S_ISLNK(dir_info.st_mode):
+                    # os.walk does not descend linked directories; reporting them keeps a
+                    # linked script directory from reading as clean.
+                    hits.append(
+                        {
+                            "file": str(path),
+                            "line": 0,
+                            "status": True,
+                            "text": "linked directory not traversed; NOT audited",
+                        }
+                    )
+                    continue
+                if stat.S_ISDIR(dir_info.st_mode):
+                    kept_dirs.append(name)
+            dirnames[:] = kept_dirs
             for name in filenames:
                 path = current / name
                 if excluded(path):
