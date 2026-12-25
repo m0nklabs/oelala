@@ -5747,6 +5747,46 @@ def test_local_user_scripts_and_desktop_entries_are_content_scanned(tmp_path):
     ), hits
 
 
+def test_a_symlinked_local_script_target_is_content_scanned(tmp_path):
+    """`~/.local/bin/deploy -> /opt/tools/deploy.sh` must content-scan the target script."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    target = _write(
+        tmp_path / "opt" / "tools" / "deploy.sh",
+        f"#!/bin/sh\nexec {old}/bin/app\n",
+    )
+    home = tmp_path / "home"
+    link = home / ".local" / "bin" / "deploy"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+
+    hits = audit.scan_tree(home, str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(link) and hit["line"] == 2
+        for hit in hits
+    ), hits
+
+
+def test_broken_and_nonregular_local_links_do_not_crash(tmp_path):
+    """Broken links, FIFOs and FIFO links in `.local/bin` are skipped without hanging."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "broken").symlink_to(tmp_path / "missing-target")
+    os.mkfifo(bin_dir / "fifo")
+    (bin_dir / "fifo-link").symlink_to(bin_dir / "fifo")
+    (bin_dir / "dir-link").symlink_to(tmp_path, target_is_directory=True)
+
+    hits = audit.scan_tree(home, str(old))
+
+    assert not any(
+        not hit.get("status") and not hit.get("policy") for hit in hits
+    ), hits
+
+
 def test_repo_venv_pointer_files_are_inspected(tmp_path):
     old = tmp_path / "old-checkout"
     media = old / "media"

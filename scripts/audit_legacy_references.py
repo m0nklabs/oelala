@@ -4785,8 +4785,13 @@ def _scan_local_user_files(
                         }
                     )
                     continue
-                if file_info is None or not stat.S_ISREG(file_info.st_mode):
-                    # Symlinks were inspected by _scan_pointer_tree; sockets/FIFOs are not files.
+                if file_info is None or not (
+                    stat.S_ISREG(file_info.st_mode)
+                    or stat.S_ISLNK(file_info.st_mode)
+                ):
+                    # Sockets/FIFOs/devices are not files. A symlink's target content is read
+                    # below when it resolves to a regular file; its link hit was already
+                    # reported by _scan_pointer_tree.
                     continue
                 hits.extend(
                     scan_file(

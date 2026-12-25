@@ -9,3 +9,6 @@
 - While `~/.local` stays pruned as vendor/cache policy, regular files under `~/.local/bin` and
   `~/.local/share/applications` are content-scanned for scripts and desktop entries that name
   live paths.
+- Symlinked entries in those user directories have their target's content scanned in the same
+  bounded read, so `~/.local/bin/deploy -> /opt/tools/deploy.sh` whose target names the audited
+  tree is reported instead of passing as clean.
