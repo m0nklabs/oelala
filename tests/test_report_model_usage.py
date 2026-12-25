@@ -1815,3 +1815,71 @@ def test_main_warns_once_for_an_unreadable_python_source(tmp_path, monkeypatch, 
     assert status == 0
     assert captured.err.count("cannot read") == 1
     assert json.loads(captured.out)["by_code"] == []
+
+
+def test_main_warns_about_unparseable_python_for_pack_literals(tmp_path, capsys):
+    """A syntax error in a code file skips name= packs; say so instead of hiding the hole."""
+    models = tmp_path / "models"
+    _write(models / "buffalo_l" / "w600k_r50.onnx", "x" * 20)
+    _write(models / "direct.safetensors", "y" * 30)
+    code = tmp_path / "code"
+    source = _write(
+        code / "broken.py",
+        "import insightface\n"
+        'app = FaceAnalysis(name="buffalo_l")\n'
+        'MODEL = "direct.safetensors"\n'
+        "def broken(:\n"
+        "    pass\n",
+    )
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+
+    status = report.main(
+        [
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+            "--json",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert status == 0
+    assert "Traceback" not in captured.err
+    assert "cannot parse" in captured.err
+    assert str(source) in captured.err
+    assert "SyntaxError" in captured.err
+    assert "decoded strings and name= pack literals were skipped" in captured.err
+    assert captured.err.count("cannot parse") == 1
+    payload = json.loads(captured.out)
+    # Raw text scanning still finds a direct weight filename in the unparseable file.
+    assert [Path(e["path"]).name for e in payload["by_code"]] == ["direct.safetensors"]
+    # The skipped pack literal is why w600k_r50.onnx cannot be attributed; the warning says so.
+    assert sorted(Path(e["path"]).name for e in payload["unreferenced"]) == [
+        "w600k_r50.onnx"
+    ]
+
+
+def test_collect_references_warns_about_unparseable_python(tmp_path, capsys):
+    """The decoded-string reload path warns too, naming the file and exception class."""
+    code = tmp_path / "code"
+    source = _write(
+        code / "broken.py",
+        'MODEL = "direct.safetensors"\nFaceAnalysis(name="buffalo_l")\ndef broken(:\n',
+    )
+
+    found = report.collect_references(code, ("*.py",), {"direct.safetensors"})
+    captured = capsys.readouterr()
+
+    assert found == {"direct.safetensors"}
+    assert captured.err.count("cannot parse") == 1
+    assert str(source) in captured.err
+    assert "SyntaxError" in captured.err
+    assert "decoded strings and name= pack literals were skipped" in captured.err

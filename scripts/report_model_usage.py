@@ -506,11 +506,22 @@ def _decoded_json_strings(text: str) -> list[str]:
     return strings
 
 
-def _decoded_python_strings(text: str) -> list[str]:
+def _warn_unparseable_python(path: Path | None, exc: Exception) -> None:
+    """An unparseable .py is an unaudited hole: raw text is searched, AST harvests are not."""
+    print(
+        f"warning: cannot parse {path if path is not None else '<unknown>'} "
+        f"({exc.__class__.__name__}); decoded strings and name= pack literals were skipped "
+        "for this file, so more weights may look unreferenced than really are",
+        file=sys.stderr,
+    )
+
+
+def _decoded_python_strings(text: str, path: Path | None = None) -> list[str]:
     """Every string constant in a Python source, decoded (``"model\\u0020v1"`` -> ``model v1``)."""
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        _warn_unparseable_python(path, exc)
         return []
     return [
         node.value
@@ -548,7 +559,7 @@ def _read_text(path: Path) -> str:
     if suffix == ".json":
         strings = _decoded_json_strings(text)
     elif suffix == ".py":
-        strings = _decoded_python_strings(text)
+        strings = _decoded_python_strings(text, path)
     else:
         return text
     if not strings:
@@ -574,9 +585,10 @@ def _scan_python_code(code_root: Path, candidates) -> tuple[set[str], set[str]]:
         tree = None
         try:
             tree = ast.parse(text)
-        except (SyntaxError, ValueError, RecursionError):
+        except (SyntaxError, ValueError, RecursionError) as exc:
             # Unparseable source: the raw text is still searched; there are no decoded strings
-            # or name= literals to harvest from it.
+            # or name= literals to harvest from it. Warn instead of hiding the skipped audit.
+            _warn_unparseable_python(path, exc)
             tree = None
         strings: list[str] = []
         if tree is not None:
