@@ -378,6 +378,9 @@ MAX_GITFILE_BYTES = 4096
 #: configuration with huge comments is otherwise an unbounded read; past this the parse is partial.
 MAX_METADATA_BYTES = 2 * 1024 * 1024
 
+#: Legitimate ``direct_url.json`` payloads nest a handful of levels; deeper JSON is malformed data.
+MAX_DIRECT_URL_DEPTH = 256
+
 #: Bound on captured ``git config --list --show-origin`` output.
 MAX_GIT_CONFIG_OUTPUT = 2 * 1024 * 1024
 
@@ -2291,15 +2294,25 @@ def _is_pointer_filename(name: str) -> bool:
     return name in POINTER_FILE_NAMES or name.endswith(".pth")
 
 
-def _direct_url_path_values(text: str) -> list[str]:
-    """Filesystem paths from a ``direct_url.json`` payload (file:// URLs decoded)."""
+def _direct_url_path_values(text: str) -> tuple[list[str], str]:
+    """Filesystem paths from a ``direct_url.json`` payload, plus a parse-error marker.
+
+    The traversal is iterative so a deeply nested document cannot exceed Python's recursion
+    limit in this helper; ``json.loads`` itself raises ``RecursionError`` for extreme nesting,
+    which the caller reports as malformed metadata instead of letting it escape the CLI.
+    """
     try:
         data = json.loads(text)
+    except RecursionError:
+        return [], "RecursionError"
     except (TypeError, ValueError):
-        return []
+        return [], ""
     paths: list[str] = []
-
-    def walk(node) -> None:
+    stack: list[tuple[object, int]] = [(data, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > MAX_DIRECT_URL_DEPTH:
+            return [], "nesting depth exceeded"
         if isinstance(node, str):
             if node.startswith("file:"):
                 parsed = urlparse(node)
@@ -2310,14 +2323,10 @@ def _direct_url_path_values(text: str) -> list[str]:
             elif node.startswith(("/", "~")) and node not in paths:
                 paths.append(node)
         elif isinstance(node, dict):
-            for item in node.values():
-                walk(item)
+            stack.extend((value, depth + 1) for value in reversed(list(node.values())))
         elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    walk(data)
-    return paths
+            stack.extend((item, depth + 1) for item in reversed(node))
+    return paths, ""
 
 
 def _pointer_path_values(pointer: Path, line: str) -> list[str]:
@@ -2563,7 +2572,20 @@ def _scan_pointer_file(
                 )
             )
     if path.name == "direct_url.json":
-        for value in _direct_url_path_values(text):
+        values, parse_error = _direct_url_path_values(text)
+        if parse_error:
+            hits.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"direct_url.json could not be parsed "
+                        f"({parse_error}); NOT audited"
+                    ),
+                }
+            )
+        for value in values:
             line_number = _line_containing(lines, value)
             line_text = lines[line_number - 1].strip() if line_number else text[:120]
             hits.extend(

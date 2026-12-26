@@ -19,3 +19,6 @@
 - Cron redirection targets (`2>/path`, `1>/path`, `2>>/path` and bare `>`/`>>`) have the leading
   descriptor/operator stripped like `_shell_embedded_paths` does, so a redirect through a symlink
   into the audited tree is link-checked instead of silently discarded.
+- `direct_url.json` metadata is walked iteratively, and a payload nested beyond Python's JSON
+  recursion limit is reported as `NOT audited` (exit 6) instead of crashing the CLI with a
+  `RecursionError` traceback.

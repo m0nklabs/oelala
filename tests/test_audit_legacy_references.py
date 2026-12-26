@@ -5959,6 +5959,65 @@ def test_editable_install_pointer_files_in_pruned_dirs_are_inspected(tmp_path):
     ), linked_hits
 
 
+def test_deeply_nested_direct_url_json_is_not_a_recursion_error(monkeypatch):
+    """A deeply nested direct_url.json is malformed metadata, not a RecursionError."""
+    deeply_nested = "[" * 2000 + "]" * 2000
+
+    values, error = audit._direct_url_path_values(deeply_nested)
+
+    assert values == []
+    assert "nesting depth" in error, error
+
+    def raise_recursion_error(*_args, **_kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(audit.json, "loads", raise_recursion_error)
+    assert audit._direct_url_path_values("{}") == ([], "RecursionError")
+
+
+def test_a_deeply_nested_direct_url_json_is_reported_unaudited(tmp_path):
+    """The CLI must exit 6 with a JSON note, not a RecursionError traceback, on deep JSON."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repo = _repo_with_commit(tmp_path / "repos" / "project")
+    deep = _write(repo / "direct_url.json", "[" * 2000 + "]" * 2000)
+    _git(repo, "add", "direct_url.json")
+    _git(repo, "commit", "-qm", "deep direct_url")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(tmp_path / "repos"),
+        "--home",
+        str(empty),
+        "--json",
+    )
+
+    assert completed.returncode == 6, (
+        completed.returncode,
+        completed.stderr[-300:],
+        completed.stdout[-300:],
+    )
+    assert "Traceback" not in completed.stderr
+    report = json.loads(completed.stdout)
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(deep)
+        and "NOT audited" in hit.get("text", "")
+        for hit in report["notes"]
+    ), report["notes"]
+
+
 def test_local_user_scripts_and_desktop_entries_are_content_scanned(tmp_path):
     """`~/.local/bin` scripts and `~/.local/share/applications` entries name live paths."""
     old = tmp_path / "old-checkout"
