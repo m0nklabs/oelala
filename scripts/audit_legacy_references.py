@@ -1054,7 +1054,9 @@ def _common_git_dir(gitdir: Path) -> Path:
     except OSError:
         return gitdir
     value = raw.decode("utf-8", "ignore").strip()
-    if not value:
+    if not value or "\x00" in value:
+        # A NUL byte cannot name a path and makes stat()/open() raise ValueError; fall back
+        # to the worktree gitdir so metadata passes do not crash on malformed metadata.
         return gitdir
     # Preserve the components: `/opt/alias/../shared` traverses `alias` before `..` applies, and
     # normalising it here would make every metadata pass inspect an unrelated directory.
@@ -1106,6 +1108,10 @@ def _git_dir(repository: Path) -> Path | None:
         if directive.strip() != "gitdir" or not value.strip():
             continue
         target = value.strip()
+        if "\x00" in target:
+            # A NUL byte cannot name a path; treating the pointer as absent lets
+            # scan_git_pointer report it as NOT audited instead of crashing stat().
+            return None
         # Preserve the pointer's components so metadata passes follow the path Git resolves
         # (`alias/..` keeps the symlink hop); normalising would inspect an unrelated directory.
         return Path(target) if Path(target).is_absolute() else repository / target

@@ -1936,6 +1936,106 @@ def test_a_relative_gitdir_behind_a_linked_parent_is_a_reference(tmp_path):
     assert any("gitdir" in hit["text"] and not hit.get("status") for hit in hits), hits
 
 
+def test_a_nul_byte_in_a_gitdir_pointer_is_reported_unaudited(tmp_path):
+    """`gitdir: /x\\x00y` must give a NOT audited status note, not a ValueError traceback."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repos = tmp_path / "repos"
+    repo = repos / "broken"
+    repo.mkdir(parents=True)
+    pointer = repo / ".git"
+    pointer.write_bytes(b"gitdir: /x\x00y\n")
+
+    assert audit._git_dir(repo) is None
+    hits = audit.scan_repos(repos, str(old))
+
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(pointer)
+        and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(repos),
+        "--home",
+        str(empty),
+        "--json",
+    )
+
+    assert completed.returncode == 6, (
+        completed.returncode,
+        completed.stderr[-300:],
+        completed.stdout[-300:],
+    )
+    report = json.loads(completed.stdout)
+    assert any(
+        hit.get("status")
+        and "gitdir" in hit.get("text", "")
+        and "NOT audited" in hit.get("text", "")
+        for hit in report["notes"]
+    ), report["notes"]
+
+
+def test_a_nul_byte_in_commondir_is_reported_unaudited(tmp_path):
+    """A NUL in `.git/commondir` must not crash metadata passes; it is NOT audited."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repos = tmp_path / "repos"
+    repo = _repo_with_commit(repos / "repo")
+    gitdir = repo / ".git"
+    marker = gitdir / "commondir"
+    marker.write_bytes(b"/x\x00y\n")
+
+    assert audit._common_git_dir(gitdir) == gitdir
+    hits = audit.scan_repos(repos, str(old))
+
+    assert any(
+        hit.get("status") and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(repos),
+        "--home",
+        str(empty),
+        "--json",
+    )
+
+    assert completed.returncode == 6, (
+        completed.returncode,
+        completed.stderr[-300:],
+        completed.stdout[-300:],
+    )
+    report = json.loads(completed.stdout)
+    assert any(
+        hit.get("status") and "NOT audited" in hit.get("text", "")
+        for hit in report["notes"]
+    ), report["notes"]
+
+
 def test_a_units_dir_under_a_linked_parent_is_inspected(tmp_path):
     """`--units-dir /opt/active/units` is a plain directory; only its parent is the link."""
     old = tmp_path / "old-checkout"
