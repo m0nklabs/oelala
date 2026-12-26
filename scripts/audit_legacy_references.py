@@ -4374,6 +4374,10 @@ def _cron_command_paths(line: str) -> list[str]:
                 candidates.append(token)
         for candidate in candidates:
             value = candidate.strip("'\"()<>;&|")
+            # A redirect keeps its file-descriptor prefix in the shlex token
+            # (`2>/opt/active/err.log`); strip `\d*[<>]+` like _shell_embedded_paths does so
+            # the target is link-checked instead of being discarded as a non-path token.
+            value = re.sub(r"^\d*[<>]+", "", value)
             for component in _split_environment_paths(value):
                 if (
                     component.startswith(("/", "~"))

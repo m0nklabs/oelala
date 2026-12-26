@@ -3797,6 +3797,54 @@ def test_a_crontab_command_path_through_a_symlink_is_reported(tmp_path):
     assert any(hit["file"] == "crontab" for hit in hits), hits
 
 
+@pytest.mark.parametrize("operator", ["2>", "1>", "2>>", ">>", ">"])
+def test_a_cron_redirect_target_through_a_symlink_is_reported(tmp_path, operator):
+    """`... 2>/opt/active/err.log` names a path whose symlink hop must be link-checked."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    active = tmp_path / "active"
+    active.symlink_to(old, target_is_directory=True)
+    line = f"0 4 * * * /usr/bin/wrapper {operator}{active}/err.log"
+
+    paths = audit._cron_command_paths(line)
+    assert f"{active}/err.log" in paths, paths
+    hits = audit.scan_cron([], [line], str(old))
+    assert any(
+        not hit.get("status") and hit["file"] == "crontab" for hit in hits
+    ), hits
+    cron = tmp_path / "cron"
+    job = _write(cron / "job", line + "\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(cron),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(empty),
+        "--home",
+        str(empty),
+        "--json",
+    )
+
+    assert completed.returncode == 1, (
+        completed.returncode,
+        completed.stderr[-300:],
+        completed.stdout[-300:],
+    )
+    report = json.loads(completed.stdout)
+    assert any(
+        not hit.get("status") and hit["file"] == str(job)
+        for hit in report["cron"]
+    ), report["cron"]
+
+
 def test_a_crontab_command_external_script_is_content_scanned(tmp_path):
     """A cron script outside the roots that invokes the audited tree is a live dependency."""
     old = tmp_path / "old-checkout"
