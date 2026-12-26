@@ -2336,6 +2336,55 @@ def test_a_relative_alternate_is_resolved_from_the_object_database(tmp_path):
     assert any("resolves to" in hit["text"] for hit in hits if not hit.get("status")), hits
 
 
+def test_a_nul_byte_in_an_alternate_is_reported_unaudited(tmp_path):
+    """`objects/info/alternates` with `/x\\x00y` must give NOT audited, not a ValueError."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repo = _repo_with_commit(tmp_path / "repos" / "survivor")
+    index = repo / ".git" / "objects" / "info" / "alternates"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_bytes(b"/x\x00y\n")
+
+    hits = audit.scan_repos(tmp_path / "repos", str(old))
+
+    assert any(
+        hit.get("status")
+        and "alternate object store could not be resolved" in hit.get("text", "")
+        and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(tmp_path / "repos"),
+        "--home",
+        str(empty),
+        "--json",
+    )
+
+    assert completed.returncode == 6, (
+        completed.returncode,
+        completed.stderr[-300:],
+        completed.stdout[-300:],
+    )
+    report = json.loads(completed.stdout)
+    assert any(
+        hit.get("status")
+        and "alternate object store could not be resolved" in hit.get("text", "")
+        for hit in report["notes"]
+    ), report["notes"]
+
+
 def test_a_chained_alternate_is_followed(tmp_path, monkeypatch):
     """An alternate can itself borrow from another store; one hop is not enough.
 
@@ -2528,6 +2577,53 @@ def test_an_included_config_file_is_followed(tmp_path):
 
     assert any(not hit.get("status") for hit in hits), hits
     assert any("hooksPath" in hit["text"] for hit in hits), hits
+
+
+def test_a_nul_byte_in_include_path_is_reported_unaudited(tmp_path):
+    """`include.path = /x\\x00y` must give NOT audited, not a ValueError traceback."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repo = _repo_with_commit(tmp_path / "repos" / "survivor")
+    (repo / ".git" / "config").write_bytes(b"[include]\n\tpath = /x\x00y\n")
+
+    hits = audit.scan_repos(tmp_path / "repos", str(old))
+
+    assert any(
+        hit.get("status")
+        and "included configuration could not be resolved" in hit.get("text", "")
+        and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(tmp_path / "repos"),
+        "--home",
+        str(empty),
+        "--json",
+    )
+
+    assert completed.returncode == 6, (
+        completed.returncode,
+        completed.stderr[-300:],
+        completed.stdout[-300:],
+    )
+    report = json.loads(completed.stdout)
+    assert any(
+        hit.get("status")
+        and "included configuration could not be resolved" in hit.get("text", "")
+        for hit in report["notes"]
+    ), report["notes"]
 
 
 def test_a_symlinked_alternates_file_is_a_reference(tmp_path):

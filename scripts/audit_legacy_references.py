@@ -1560,7 +1560,7 @@ def scan_git_config(repository: Path, needle: str) -> list[dict]:
                     break
                 try:
                     real = str(Path(lexical).resolve())
-                except (OSError, RuntimeError):
+                except (OSError, RuntimeError, ValueError):
                     include_statuses.append(
                         {
                             "file": str(config),
@@ -3188,7 +3188,7 @@ def scan_alternates(repository: Path, needle: str) -> list[dict]:
                 continue
             try:
                 real = str(Path(lexical).resolve())
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, ValueError):
                 found.append(
                     {
                         "file": str(index),
