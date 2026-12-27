@@ -628,19 +628,17 @@ def _matches(text: str, needle) -> bool:
         # Both boundaries. The trailing one stops `/srv/old` matching `/srv/old-loop`; the leading
         # one stops it matching `/backup/srv/old`, a different absolute path that otherwise reads as
         # a reference in all five scanning categories.
+        # A trailing period is usually sentence punctuation (`/srv/old.`), so only a dot that
+        # continues a filename or path segment (`/srv/old.bak`, `/srv/old./bin`) is path-continuation.
         escaped = re.escape(one)
-        if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + r"(?![A-Za-z0-9_.\-])", text):
+        trailing = r"(?![A-Za-z0-9_\-]|\.[A-Za-z0-9_.\-/])"
+        if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + trailing, text):
             return True
         # systemd marks an ignored failure by prefixing the *value* with `-`:
         # `ExecStart=-/srv/old/bin/app`, `EnvironmentFile=-/srv/old/.env`. Treating that dash as a
         # path-continuation character hid a real dependency, so a dash that itself starts a token
         # is allowed. `a-/srv/old` stays rejected: there the dash continues a path segment.
-        if (
-            re.search(
-                r"(?<![A-Za-z0-9_.\-])-" + escaped + r"(?![A-Za-z0-9_.\-])", text
-            )
-            is not None
-        ):
+        if re.search(r"(?<![A-Za-z0-9_.\-])-" + escaped + trailing, text) is not None:
             return True
     return False
 
