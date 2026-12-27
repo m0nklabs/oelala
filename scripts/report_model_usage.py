@@ -1021,6 +1021,13 @@ def _paths_module():
 
 
 def _gb(num: int) -> str:
+    """Format a byte count for the human summary: MB below 1 GiB, GB above.
+
+    The JSON output keeps raw byte counts, and the totals stay byte-exact; only the human
+    rendering chooses a readable unit so small entries are not all shown as ``0.0 GB``.
+    """
+    if num < 1024**3:
+        return f"{num / 1024**2:.1f} MB"
     return f"{num / 1024**3:.1f} GB"
 
 
@@ -1166,7 +1173,7 @@ def main(argv=None) -> int:
             reclaimable = entry.get("reclaimable", entry["size"])
             note = (
                 f"  (file {_gb(entry['size'])}, reclaimable {_gb(reclaimable)})"
-                if reclaimable != entry["size"]
+                if reclaimable < entry["allocated"]
                 else ""
             )
             print(f"  {_gb(reclaimable):>10}  {entry['path']}{note}")

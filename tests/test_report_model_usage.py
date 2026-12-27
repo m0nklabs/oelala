@@ -1534,6 +1534,82 @@ def test_sparse_weight_reclaims_allocated_bytes_not_logical_size(tmp_path):
     assert result["total_logical_bytes"] == 8 * 1024 * 1024
 
 
+def _run_human_report(tmp_path, models):
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    return report.main(
+        [
+            "--models-root",
+            str(models),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+        ]
+    )
+
+
+def test_human_summary_omits_reclaim_note_for_ordinary_sub_gb_entry(tmp_path, capsys):
+    """Ordinary block allocation (allocated != logical size) must not trigger the reclaim note."""
+    models = tmp_path / "models"
+    normal = models / "normal.safetensors"
+    normal.parent.mkdir(parents=True)
+    normal.write_bytes(b"x" * (2 * 1024 * 1024 + 123))
+
+    status = _run_human_report(tmp_path, models)
+    out = capsys.readouterr().out
+
+    assert status == 0
+    line = next(line for line in out.splitlines() if "normal.safetensors" in line)
+    assert "reclaimable" not in line
+    assert "MB" in line
+    assert "0.0 GB" not in out
+
+
+def test_human_summary_keeps_reclaim_note_when_hardlink_reclaimable_is_below_allocated(
+    tmp_path, capsys
+):
+    """A hard-linked entry that frees less than its allocated bytes keeps the reclaim note."""
+    models = tmp_path / "models"
+    first = models / "first.safetensors"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(b"x" * (2 * 1024 * 1024 + 123))
+    second = models / "second.safetensors"
+    os.link(first, second)
+
+    status = _run_human_report(tmp_path, models)
+    out = capsys.readouterr().out
+
+    assert status == 0
+    first_line = next(line for line in out.splitlines() if "first.safetensors" in line)
+    second_line = next(line for line in out.splitlines() if "second.safetensors" in line)
+    assert "reclaimable" not in first_line
+    assert "(file 2.0 MB, reclaimable 0.0 MB)" in second_line
+
+
+def test_human_summary_omits_reclaim_note_for_sparse_entry(tmp_path, capsys):
+    """A sparse entry reclaims all its allocated bytes even though its logical size is larger."""
+    models = tmp_path / "models"
+    sparse = models / "sparse.safetensors"
+    sparse.parent.mkdir(parents=True)
+    with sparse.open("wb") as handle:
+        handle.truncate(8 * 1024 * 1024)
+
+    status = _run_human_report(tmp_path, models)
+    out = capsys.readouterr().out
+
+    assert status == 0
+    line = next(line for line in out.splitlines() if "sparse.safetensors" in line)
+    assert "reclaimable" not in line
+    assert "0.0 GB" not in out
+
+
 def test_generated_catalogs_are_not_usage_evidence(tmp_path):
     """Available local files in generated catalogs must not hide prune candidates."""
     models = tmp_path / "models"
