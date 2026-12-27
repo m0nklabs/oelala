@@ -502,6 +502,211 @@ async def test_health_stale_comfyui_probe_can_be_replaced(monkeypatch):
     assert third["comfyui_available"] is True
 
 
+def test_probe_state_caps_stuck_workers():
+    import threading
+    import time
+
+    state = app_module._ProbeState()
+    cap = app_module.HEALTH_PROBE_MAX_WORKERS
+    releases = [threading.Event() for _ in range(cap)]
+    started = [threading.Event() for _ in range(cap)]
+    calls = []
+    results = []
+
+    def _probe():
+        index = len(calls)
+        calls.append(1)
+        started[index].set()
+        releases[index].wait(timeout=5.0)
+        return True
+
+    threads = []
+
+    def _start_worker():
+        thread = threading.Thread(
+            target=lambda: results.append(
+                state.run(_probe, wait_budget=0.05, stale_after=0.05)
+            )
+        )
+        threads.append(thread)
+        thread.start()
+
+    try:
+        for index in range(cap):
+            _start_worker()
+            assert started[index].wait(1.0), "probe worker never started"
+            if index + 1 < cap:
+                # Let the running probe become stale so the next poll would
+                # normally replace it.
+                time.sleep(0.1)
+        # All worker slots are wedged: a stale poll must refuse to replace
+        # instead of spawning another permanently blocked worker.
+        time.sleep(0.1)
+        assert state.run(_probe, wait_budget=0.05, stale_after=0.05) is False
+        assert len(calls) == cap
+    finally:
+        for release in releases:
+            release.set()
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(1.0)
+
+    assert results == [True] * cap
+    assert state.workers == 0
+    assert state.inflight is False
+    # Once the stuck workers return, a fresh probe can run again.
+    assert state.run(lambda: True, wait_budget=0.05, stale_after=0.05) is True
+    assert state.workers == 0
+
+
+@pytest.mark.asyncio
+async def test_health_stuck_probe_worker_cap_bounds_polls(monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    calls = []
+
+    class _HangingComfy:
+        def is_available(self, timeout: float = 5) -> bool:
+            calls.append(timeout)
+            release.wait(timeout=5.0)
+            return True
+
+    monkeypatch.setattr(app_module, "HEALTH_COMFYUI_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(app_module, "HEALTH_PROBE_GRACE_SECONDS", 0.01)
+    monkeypatch.setattr(app_module, "HEALTH_PROBE_STALE_SECONDS", 0.02)
+    monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _HangingComfy())
+    monkeypatch.setattr(app_module, "_runpod", None)
+
+    try:
+        first = await app_module.health_check()
+        assert first["comfyui_available"] is False
+        assert len(calls) == 1
+
+        # Wait past the stale cap after each poll so every poll below would
+        # start a replacement probe if the worker cap were missing.
+        for _ in range(app_module.HEALTH_PROBE_MAX_WORKERS - 1):
+            time.sleep(0.1)
+            await app_module.health_check()
+        assert len(calls) == app_module.HEALTH_PROBE_MAX_WORKERS
+
+        for _ in range(3):
+            time.sleep(0.1)
+            started = time.monotonic()
+            body = await app_module.health_check()
+            elapsed = time.monotonic() - started
+            assert body["comfyui_available"] is False
+            assert body["degraded"] is True
+            assert len(calls) == app_module.HEALTH_PROBE_MAX_WORKERS
+            assert elapsed < 0.5
+    finally:
+        release.set()
+
+    deadline = time.monotonic() + 2.0
+    while app_module._comfyui_probe_state.workers and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert app_module._comfyui_probe_state.workers == 0
+    with app_module._comfyui_probe_state.cond:
+        assert app_module._comfyui_probe_state.cond.wait_for(
+            lambda: not app_module._comfyui_probe_state.inflight, timeout=1.0
+        )
+
+    recovered = await app_module.health_check()
+    assert recovered["comfyui_available"] is True
+    assert recovered["degraded"] is False
+
+
+def test_probe_state_generation_guard_preserves_inflight_replacement():
+    import threading
+    import time
+
+    state = app_module._ProbeState()
+    first_started = threading.Event()
+    first_release = threading.Event()
+    second_started = threading.Event()
+    second_release = threading.Event()
+    waiter_probe_calls = []
+    calls = []
+
+    def _probe():
+        calls.append(1)
+        if len(calls) == 1:
+            first_started.set()
+            first_release.wait(timeout=5.0)
+            return False
+        second_started.set()
+        second_release.wait(timeout=5.0)
+        return True
+
+    def _waiter_probe():
+        waiter_probe_calls.append(1)
+        return False
+
+    first_results = []
+    second_results = []
+    waiter_results = []
+    first_thread = threading.Thread(
+        target=lambda: first_results.append(
+            state.run(_probe, wait_budget=0.05, stale_after=0.05)
+        )
+    )
+    second_thread = threading.Thread(
+        target=lambda: second_results.append(
+            state.run(_probe, wait_budget=0.05, stale_after=0.05)
+        )
+    )
+    waiter_thread = threading.Thread(
+        target=lambda: waiter_results.append(
+            state.run(_waiter_probe, wait_budget=2.0, stale_after=2.0)
+        )
+    )
+    try:
+        first_thread.start()
+        assert first_started.wait(1.0)
+        # Let the first probe age past stale_after while its worker is wedged.
+        time.sleep(0.1)
+        second_thread.start()
+        assert second_started.wait(1.0)
+        waiter_thread.start()
+        # Give the waiter time to park on the in-flight replacement probe.
+        time.sleep(0.1)
+        assert len(calls) == 2
+        assert state.inflight is True
+
+        # Release the wedged worker while the replacement probe is in flight.
+        first_release.set()
+        first_thread.join(1.0)
+        assert not first_thread.is_alive()
+        assert first_results == [False]
+
+        # The stale worker's finally must not clear or overwrite the fresh
+        # probe state, nor wake the waiter with the old result.
+        time.sleep(0.1)
+        assert state.inflight is True
+        assert state.workers == 1
+        assert waiter_thread.is_alive()
+        assert waiter_results == []
+
+        second_release.set()
+        second_thread.join(1.0)
+        waiter_thread.join(1.0)
+    finally:
+        first_release.set()
+        second_release.set()
+        for thread in (first_thread, second_thread, waiter_thread):
+            if thread.is_alive():
+                thread.join(1.0)
+
+    assert second_results == [True]
+    assert waiter_results == [True]
+    assert waiter_probe_calls == []
+    assert len(calls) == 2
+    assert state.result is True
+    assert state.inflight is False
+    assert state.workers == 0
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

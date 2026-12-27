@@ -5014,6 +5014,11 @@ HEALTH_PROBE_GRACE_SECONDS = 0.1
 # next poll may start a fresh probe. The generation guard keeps the old
 # worker's finally block from clearing the newer probe's state.
 HEALTH_PROBE_STALE_SECONDS = 5.0
+#
+# Maximum number of live probe workers per state. One slot is reserved for a
+# stale replacement; once every slot holds a wedged worker, further polls
+# report unavailable instead of spawning another permanently blocked thread.
+HEALTH_PROBE_MAX_WORKERS = 2
 
 
 class _ProbeState:
@@ -5025,8 +5030,15 @@ class _ProbeState:
         self.generation = 0
         self.started_at = 0.0
         self.result = False
+        self.workers = 0
 
-    def run(self, probe, wait_budget: float, stale_after: float) -> bool:
+    def run(
+        self,
+        probe,
+        wait_budget: float,
+        stale_after: float,
+        max_workers: int = HEALTH_PROBE_MAX_WORKERS,
+    ) -> bool:
         with self.cond:
             now = time.monotonic()
             if self.inflight and now - self.started_at < stale_after:
@@ -5039,6 +5051,11 @@ class _ProbeState:
                 if self.inflight:
                     return False
                 return self.result
+            if self.workers >= max_workers:
+                # Every worker slot is occupied by a probe that has not
+                # returned yet; refuse to replace instead of spawning another
+                # permanently blocked thread.
+                return False
             # No probe in flight, or the previous one is wedged past stale_after:
             # start a fresh probe. The generation guard keeps the wedged
             # worker's finally block from clearing this newer probe's state.
@@ -5046,6 +5063,7 @@ class _ProbeState:
             generation = self.generation
             self.inflight = True
             self.started_at = now
+            self.workers += 1
         result = False
         try:
             result = bool(probe())
@@ -5053,6 +5071,7 @@ class _ProbeState:
             result = False
         finally:
             with self.cond:
+                self.workers -= 1
                 if generation == self.generation:
                     self.result = result
                     self.inflight = False
