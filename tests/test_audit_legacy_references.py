@@ -46,6 +46,29 @@ def test_a_sibling_directory_is_not_a_reference(tmp_path):
     assert audit._matches('WorkingDirectory="/srv/old"', "/srv/old")
 
 
+def test_a_trailing_period_does_not_hide_a_reference():
+    """`the old tree lived at /srv/old.` is a reference; the period is sentence punctuation."""
+    assert audit._matches("the old tree lived at /srv/old.", "/srv/old")
+    assert audit._matches("see /srv/old.", "/srv/old")
+    assert audit._matches("(see /srv/old.)", "/srv/old")
+    assert audit._matches("docs mention /srv/old. Next sentence", "/srv/old")
+    # A dot that continues a filename or path segment is different.
+    assert not audit._matches("/srv/old.bak", "/srv/old")
+    assert not audit._matches("/srv/old./backend", "/srv/old")
+    assert not audit._matches("/srv/old-loop", "/srv/old")
+    assert not audit._matches("/srv/older", "/srv/old")
+
+
+def test_a_trailing_period_does_not_hide_a_dash_prefixed_reference():
+    """`ExecStart=-/srv/old.` marks an ignored failure; the trailing period is punctuation."""
+    assert audit._matches("ExecStart=-/srv/old.", "/srv/old")
+    assert audit._matches("EnvironmentFile=-/srv/old.", "/srv/old")
+    assert not audit._matches("ExecStart=-/srv/old.bak", "/srv/old")
+    assert not audit._matches("ExecStart=-/srv/old./backend", "/srv/old")
+    assert not audit._matches("ExecStart=-/srv/older", "/srv/old")
+    assert not audit._matches("x-/srv/old.", "/srv/old")
+
+
 def test_scan_file_ignores_oversized_files(tmp_path, monkeypatch):
     """A 26 GB model must not be read to look for a string; the cap keeps the audit fast."""
     monkeypatch.setattr(audit, "MAX_SCAN_BYTES", 10)
@@ -323,6 +346,69 @@ def test_cli_exits_one_and_lists_the_reference(tmp_path):
     assert completed.returncode == 1
     assert "do NOT delete" in completed.stdout
     assert "svc.service" in completed.stdout
+
+
+def test_cli_gate_reports_a_doc_line_with_a_trailing_period(tmp_path):
+    """The gate must not exit 0 while a README references `/srv/old.`."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write(repo / "README.md", "the old tree lived at /srv/old.\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        "/srv/old",
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--repos-root",
+        str(tmp_path),
+        "--home",
+        str(empty),
+        "--no-crontab",
+    )
+
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert "README.md" in completed.stdout
+
+
+def test_cli_gate_ignores_a_doc_line_with_an_extension_or_sibling(tmp_path):
+    """`/srv/old.bak` and `/srv/old-loop` are different paths, so the gate stays clean."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write(
+        repo / "README.md",
+        "the old archive is at /srv/old.bak\nand the sibling at /srv/old-loop\n",
+    )
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        "/srv/old",
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--repos-root",
+        str(tmp_path),
+        "--home",
+        str(empty),
+        "--no-crontab",
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "safe to remove" in completed.stdout
 
 
 def test_cli_json_mode_is_parseable(tmp_path):
