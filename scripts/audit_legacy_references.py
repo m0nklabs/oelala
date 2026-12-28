@@ -2297,14 +2297,17 @@ def _direct_url_path_values(text: str) -> tuple[list[str], str]:
 
     The traversal is iterative so a deeply nested document cannot exceed Python's recursion
     limit in this helper; ``json.loads`` itself raises ``RecursionError`` for extreme nesting,
-    which the caller reports as malformed metadata instead of letting it escape the CLI.
+    and ``ValueError``/``TypeError`` for malformed input, all of which the caller reports as
+    malformed metadata instead of letting the error escape or be swallowed.
     """
     try:
         data = json.loads(text)
     except RecursionError:
         return [], "RecursionError"
-    except (TypeError, ValueError):
-        return [], ""
+    except ValueError:
+        return [], "ValueError"
+    except TypeError:
+        return [], "TypeError"
     paths: list[str] = []
     stack: list[tuple[object, int]] = [(data, 0)]
     while stack:
