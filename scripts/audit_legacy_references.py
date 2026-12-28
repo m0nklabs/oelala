@@ -628,10 +628,12 @@ def _matches(text: str, needle) -> bool:
         # Both boundaries. The trailing one stops `/srv/old` matching `/srv/old-loop`; the leading
         # one stops it matching `/backup/srv/old`, a different absolute path that otherwise reads as
         # a reference in all five scanning categories.
-        # A trailing period is usually sentence punctuation (`/srv/old.`), so only a dot that
-        # continues a filename or path segment (`/srv/old.bak`, `/srv/old./bin`) is path-continuation.
+        # A trailing period or ellipsis is usually sentence punctuation (`/srv/old.`,
+        # `/srv/old...`), so only a run of dots followed by a path character continues a filename
+        # or path segment (`/srv/old.bak`, `/srv/old..bak`, `/srv/old./bin`). This accepts a
+        # literal `/srv/old..` directory as a reference to `/srv/old`.
         escaped = re.escape(one)
-        trailing = r"(?![A-Za-z0-9_\-]|\.[A-Za-z0-9_.\-/])"
+        trailing = r"(?![A-Za-z0-9_\-]|\.+[A-Za-z0-9_\-/])"
         if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + trailing, text):
             return True
         # systemd marks an ignored failure by prefixing the *value* with `-`:
