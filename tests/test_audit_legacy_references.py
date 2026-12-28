@@ -6061,6 +6061,15 @@ def test_deeply_nested_direct_url_json_is_not_a_recursion_error(monkeypatch):
     assert audit._direct_url_path_values("{}") == ([], "RecursionError")
 
 
+def test_malformed_direct_url_json_parse_errors_are_not_swallowed():
+    """Malformed direct_url.json payloads report a marker instead of reading clean."""
+    assert audit._direct_url_path_values('{"url": "file:///srv/old%20tree') == (
+        [],
+        "ValueError",
+    )
+    assert audit._direct_url_path_values(None) == ([], "TypeError")
+
+
 def test_a_deeply_nested_direct_url_json_is_reported_unaudited(tmp_path):
     """The CLI must exit 6 with a JSON note, not a RecursionError traceback, on deep JSON."""
     old = tmp_path / "old-checkout"
@@ -6099,6 +6108,55 @@ def test_a_deeply_nested_direct_url_json_is_reported_unaudited(tmp_path):
     assert any(
         hit.get("status")
         and hit["file"] == str(deep)
+        and "NOT audited" in hit.get("text", "")
+        for hit in report["notes"]
+    ), report["notes"]
+
+
+def test_malformed_percent_encoded_direct_url_json_in_pruned_venv_is_not_audited(
+    tmp_path,
+):
+    """A malformed pointer hiding a percent-encoded path must exit 6, not read clean."""
+    old = tmp_path / "old tree" / "checkout"
+    old.mkdir(parents=True)
+    home = tmp_path / "home"
+    site = home / "venvs" / "gpu" / "lib" / "python3.14" / "site-packages"
+    direct_url = _write(
+        site / "pkg-1.0.dist-info" / "direct_url.json",
+        '{"url": "file://' + str(old).replace(" ", "%20") + '"',
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    completed = _run_cli(
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(empty),
+        "--home",
+        str(home),
+        "--json",
+    )
+
+    assert completed.returncode == 6, (
+        completed.returncode,
+        completed.stderr[-300:],
+        completed.stdout[-300:],
+    )
+    assert "Traceback" not in completed.stderr
+    report = json.loads(completed.stdout)
+    assert any(
+        hit.get("status")
+        and hit["file"] == str(direct_url)
+        and "direct_url.json could not be parsed" in hit.get("text", "")
+        and "ValueError" in hit.get("text", "")
         and "NOT audited" in hit.get("text", "")
         for hit in report["notes"]
     ), report["notes"]
