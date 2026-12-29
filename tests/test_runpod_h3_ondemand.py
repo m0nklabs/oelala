@@ -71,7 +71,7 @@ def test_startup_models_are_only_the_shared_core(handler_module):
         "minimax_h3_audio_vae_fp32.safetensors",
     }
     assert "minimax_h3_fl2va_pruned_int8_convrot.safetensors" not in startup
-    assert "h3ErosMax_beta5_3185144.safetensors" not in startup
+    assert "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors" not in startup
 
 
 def test_ensure_workflow_models_downloads_only_referenced_entries(
@@ -88,7 +88,9 @@ def test_ensure_workflow_models_downloads_only_referenced_entries(
     workflow = {
         "1": {
             "class_type": "UNETLoader",
-            "inputs": {"unet_name": "h3ErosMax_beta5_3185144.safetensors"},
+            "inputs": {
+                "unet_name": "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+            },
         },
         "2": {
             "class_type": "LoraLoaderModelOnly",
@@ -102,7 +104,7 @@ def test_ensure_workflow_models_downloads_only_referenced_entries(
     downloaded, missing = handler_module.ensure_workflow_models(workflow)
 
     assert downloaded == [
-        "h3ErosMax_beta5_3185144.safetensors",
+        "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
         "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
     ]
     assert missing == []
@@ -114,12 +116,14 @@ def test_ensure_workflow_models_reports_failures(handler_module, monkeypatch):
     workflow = {
         "1": {
             "class_type": "UNETLoader",
-            "inputs": {"unet_name": "h3ErosMax_beta5_3185144.safetensors"},
+            "inputs": {
+                "unet_name": "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+            },
         }
     }
     downloaded, missing = handler_module.ensure_workflow_models(workflow)
     assert downloaded == []
-    assert missing == ["h3ErosMax_beta5_3185144.safetensors"]
+    assert missing == ["10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"]
 
 
 def test_ensure_models_skips_on_demand_entries(handler_module, monkeypatch):

@@ -65,6 +65,11 @@ const modelSelect = (container) =>
     [...select.options].some((option) => option.value === 'minimax_h3')
   )
 
+const h3VariantSelect = (container) =>
+  [...container.querySelectorAll('select')].find((select) =>
+    [...select.options].some((option) => option.value === 'eros_int8_turbo')
+  )
+
 const uploadImage = (container) => {
   const file = new File(['image'], 'source.png', { type: 'image/png' })
   fireEvent.change(fileInput(container), { target: { files: [file] } })
@@ -144,5 +149,32 @@ describe('ImageToVideoTool H3 duration frames', () => {
     const payload = generateMock.mock.calls[0][0]
     expect(payload.frames).toBe(80)
     expect(payload.fps).toBe(16)
+  })
+
+  it('selects the H3 model variant from a dropdown', async () => {
+    const { container } = render(<ImageToVideoTool />)
+    uploadImage(container)
+
+    const select = h3VariantSelect(container)
+    expect(select).toBeTruthy()
+    expect(select.tagName).toBe('SELECT')
+    const values = [...select.options].map((option) => option.value)
+    expect(values).toEqual(
+      expect.arrayContaining([
+        'eros',
+        'eros_int8_turbo',
+        'eros_int8',
+        'dasiwa_turbo',
+        'dasiwa',
+        'official',
+      ])
+    )
+    expect(select.options[0].textContent).toMatch(/Eros v1\.0/)
+
+    fireEvent.change(select, { target: { value: 'eros_int8' } })
+    submit()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+
+    expect(generateMock.mock.calls[0][0].model_variant).toBe('eros_int8')
   })
 })

@@ -60,11 +60,11 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 
 | filename | role | dir | GB | quant | cloud | local | windows | mirror |
 |---|---|---|---|---|---|---|---|---|
+| 10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors | diffusion_model | diffusion_models | 22.89 | int8 | on_demand_download | — | unverified | — |
+| 10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors | diffusion_model | diffusion_models | 20.20 | int8 | on_demand_download | — | unverified | — |
+| 10Eros_Max_raw_v1.0_ref2va_int8.safetensors | diffusion_model | diffusion_models | 20.20 | int8 | on_demand_download | — | unverified | — |
 | DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
 | DasiwaMinimaxH3_dasiwaHybridV2_3203130.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
-| h3ErosMax_beta5_3178732.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
-| h3ErosMax_beta5_3185144.safetensors | diffusion_model | diffusion_models | 13.67 | unknown | on_demand_download | — | unverified | — |
-| h3ErosMax_beta5_3185154.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
 | minimax_h3_fl2va_pruned_int8_convrot.safetensors | diffusion_model | diffusion_models | 20.97 | int8_convrot | on_demand_download | — | unverified | — |
 | PenisV2_minimax-h3_epoch60.safetensors | lora | loras | 0.08 | unknown | — | yes | unverified | dump |
 | Vagina_minimax-h3_epoch20.safetensors | lora | loras | 0.08 | unknown | — | yes | unverified | dump |

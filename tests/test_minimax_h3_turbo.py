@@ -115,7 +115,10 @@ def test_eros_draft_baked_turbo():
         quality_mode="draft",
         model_variant="eros",
     )
-    assert wf["1"]["inputs"]["unet_name"] == "h3ErosMax_beta5_3185144.safetensors"
+    assert (
+        wf["1"]["inputs"]["unet_name"]
+        == "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+    )
     assert wf["7"]["inputs"]["sampler_name"] == "euler"
     assert wf["8"]["inputs"]["steps"] == 4
     assert not any(n["class_type"] == "LoraLoaderModelOnly" for n in wf.values())
@@ -133,7 +136,10 @@ def test_eros_standard_8steps_no_nodes():
         quality_mode="standard",
         model_variant="eros",
     )
-    assert wf["1"]["inputs"]["unet_name"] == "h3ErosMax_beta5_3185144.safetensors"
+    assert (
+        wf["1"]["inputs"]["unet_name"]
+        == "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+    )
     assert wf["8"]["inputs"]["steps"] == 8
     assert not any(n["class_type"] == "LoraLoaderModelOnly" for n in wf.values())
 
@@ -151,7 +157,10 @@ def test_eros_full_keeps_its_own_checkpoint():
         quality_mode="full",
         model_variant="eros",
     )
-    assert wf["1"]["inputs"]["unet_name"] == "h3ErosMax_beta5_3185144.safetensors"
+    assert (
+        wf["1"]["inputs"]["unet_name"]
+        == "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+    )
     assert wf["7"]["inputs"]["sampler_name"] == "res_multistep"
     assert wf["8"]["inputs"]["steps"] == 20
     assert not any(n["class_type"] == "LoraLoaderModelOnly" for n in wf.values())
@@ -170,7 +179,29 @@ def test_eros_int8_non_turbo_uses_full_steps():
         quality_mode="standard",
         model_variant="eros_int8",
     )
-    assert wf["1"]["inputs"]["unet_name"] == "h3ErosMax_beta5_3185154.safetensors"
+    assert (
+        wf["1"]["inputs"]["unet_name"] == "10Eros_Max_raw_v1.0_ref2va_int8.safetensors"
+    )
+    assert wf["7"]["inputs"]["sampler_name"] == "res_multistep"
+    assert wf["8"]["inputs"]["steps"] == 20
+
+
+def test_eros_raw_non_turbo_enforces_full_steps():
+    """A low caller step count cannot undercook the non-turbo Eros raw model."""
+    client = ComfyUIClient()
+    wf = client.build_cloud_minimax_h3_t2v_workflow(
+        prompt="test prompt",
+        aspect_ratio="16:9",
+        megapixels=0.4,
+        num_frames=73,
+        steps=6,
+        seed=42,
+        quality_mode="standard",
+        model_variant="eros_int8",
+    )
+    assert (
+        wf["1"]["inputs"]["unet_name"] == "10Eros_Max_raw_v1.0_ref2va_int8.safetensors"
+    )
     assert wf["7"]["inputs"]["sampler_name"] == "res_multistep"
     assert wf["8"]["inputs"]["steps"] == 20
 
@@ -186,7 +217,10 @@ def test_eros_int8_turbo_is_a_four_step_variant():
         quality_mode="draft",
         model_variant="eros_int8_turbo",
     )
-    assert wf["1"]["inputs"]["unet_name"] == "h3ErosMax_beta5_3178732.safetensors"
+    assert (
+        wf["1"]["inputs"]["unet_name"]
+        == "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors"
+    )
     assert wf["7"]["inputs"]["sampler_name"] == "euler"
     assert wf["8"]["inputs"]["steps"] == 4
 

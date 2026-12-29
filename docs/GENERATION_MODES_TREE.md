@@ -144,12 +144,12 @@ T2V Generation Modes
     │   └── qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors      [15.69GB]
     │
     │   Model variants (model_variant + quality_mode, downloaded on demand):
-    │   ├── eros         h3ErosMax_beta5_3185144   [14.00GB] turbo fp8/w4a8  → draft 4 / standard 8
-    │   ├── eros_int8_turbo h3ErosMax_beta5_3178732 [20.97GB] turbo int8     → draft 4 / standard 8
-    │   ├── eros_int8    h3ErosMax_beta5_3185154   [20.97GB] non-turbo       → full 20
-    │   ├── dasiwa_turbo DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135 [20.97GB] → draft 4 / standard 8
-    │   └── dasiwa       DasiwaMinimaxH3_dasiwaHybridV2_3203130      [20.97GB] → full 20
-    │   Mirrors: bomehika/oelala-models (public) — Civitai URL is the fallback.
+    │   ├── eros           10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ        [22.89GB] turbo hybrid → draft 4 / standard 8
+    │   ├── eros_int8_turbo 10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8 [20.20GB] turbo ref2va → draft 4 / standard 8
+    │   ├── eros_int8      10Eros_Max_raw_v1.0_ref2va_int8                 [20.20GB] non-turbo raw → full 20
+    │   ├── dasiwa_turbo   DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135    [20.97GB] → draft 4 / standard 8
+    │   └── dasiwa         DasiwaMinimaxH3_dasiwaHybridV2_3203130         [20.97GB] → full 20
+    │   Eros v1.0: TenStrip/10Eros-Max (HF primary, Civitai fallback); DaSiWa: bomehika/oelala-models (public) + Civitai fallback.
     │
     └── 🪟 Local (Windows PC ComfyUI, int8_convrot set, 16GB GPU)
         ├── minimax_h3_fl2va_pruned_int8_convrot.safetensors
@@ -167,6 +167,8 @@ T2V Generation Modes
 > official standard (8 steps + turbo LoRA) ≈ 327 s, eros draft 4 steps ≈ 205 s,
 > eros standard 8 steps ≈ 325 s. The turbo-LoRA route also came out soft with
 > near-silent audio; the Eros turbo files keep audio at a normal level.
+> These timings were measured on Eros Max beta5; Eros Max v1.0 has not been
+> benchmarked yet. Its 8-step Turbo files are designed for 8 steps (Standard).
 
 
 ### T2V Alternative Models (Swappable)

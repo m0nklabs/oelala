@@ -491,6 +491,72 @@ entries:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: 10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: int8
+  size_gb: 22.89
+  sources:
+    hf_upstream:
+      repo: TenStrip/10Eros-Max
+      path: 10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors
+    civitai:
+      version_id: '3481735'
+      file_id: '3388588'
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  - 'minimax_h3 adapters: model_variant=eros (turbo)'
+  notes:
+  - H3 Eros Max v1.0 hybrid 8-step Turbo int8 HQ (model_variant='eros'; TenStrip HF primary, Civitai fallback)
+- filename: 10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: int8
+  size_gb: 20.2
+  sources:
+    hf_upstream:
+      repo: TenStrip/10Eros-Max
+      path: 10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors
+    civitai:
+      version_id: '3481735'
+      file_id: '3402056'
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  - 'minimax_h3 adapters: model_variant=eros_int8_turbo (turbo)'
+  notes:
+  - H3 Eros Max v1.0 ref2va Orthfix 8-step Turbo int8 (model_variant='eros_int8_turbo'; TenStrip HF primary, Civitai fallback)
+- filename: 10Eros_Max_raw_v1.0_ref2va_int8.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: int8
+  size_gb: 20.2
+  sources:
+    hf_upstream:
+      repo: TenStrip/10Eros-Max
+      path: 10Eros_Max_raw_v1.0_ref2va_int8.safetensors
+    civitai:
+      version_id: '3481735'
+      file_id: '3417670'
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  - 'minimax_h3 adapters: model_variant=eros_int8 (non-turbo)'
+  notes:
+  - H3 Eros Max v1.0 raw ref2va int8 non-turbo (model_variant='eros_int8'; TenStrip HF primary, Civitai fallback)
 - filename: DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135.safetensors
   role: diffusion_model
   target_dir: diffusion_models
@@ -551,72 +617,6 @@ entries:
   - —
   notes:
   - —
-- filename: h3ErosMax_beta5_3178732.safetensors
-  role: diffusion_model
-  target_dir: diffusion_models
-  family: minimax_h3
-  base_model: MiniMax-H3
-  quantization: int8
-  size_gb: 20.97
-  sources:
-    hf_upstream:
-      repo: bomehika/oelala-models
-      path: diffusion_models/h3ErosMax_beta5_3178732.safetensors
-    civitai:
-      version_id: '3294059'
-      file_id: '3178732'
-  available_on:
-    runpod_h3_worker: on_demand_download
-    windows_pc_comfyui: unverified
-  used_by:
-  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
-  - 'minimax_h3 adapters: model_variant=eros_int8_turbo (turbo)'
-  notes:
-  - H3 Eros Max beta5 turbo int8 (model_variant='eros_int8_turbo')
-- filename: h3ErosMax_beta5_3185144.safetensors
-  role: diffusion_model
-  target_dir: diffusion_models
-  family: minimax_h3
-  base_model: MiniMax-H3
-  quantization: unknown
-  size_gb: 13.67
-  sources:
-    hf_upstream:
-      repo: bomehika/oelala-models
-      path: diffusion_models/h3ErosMax_beta5_3185144.safetensors
-    civitai:
-      version_id: '3294059'
-      file_id: null
-  available_on:
-    runpod_h3_worker: on_demand_download
-    windows_pc_comfyui: unverified
-  used_by:
-  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
-  - 'minimax_h3 adapters: model_variant=eros (turbo)'
-  notes:
-  - H3 Eros Max beta5 TURBO-hybrid (NSFW finetune, turbo fused, model_variant='eros'; HF mirror primary, Civitai fallback)
-- filename: h3ErosMax_beta5_3185154.safetensors
-  role: diffusion_model
-  target_dir: diffusion_models
-  family: minimax_h3
-  base_model: MiniMax-H3
-  quantization: int8
-  size_gb: 20.97
-  sources:
-    hf_upstream:
-      repo: bomehika/oelala-models
-      path: diffusion_models/h3ErosMax_beta5_3185154.safetensors
-    civitai:
-      version_id: '3294059'
-      file_id: '3185154'
-  available_on:
-    runpod_h3_worker: on_demand_download
-    windows_pc_comfyui: unverified
-  used_by:
-  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
-  - 'minimax_h3 adapters: model_variant=eros_int8 (non-turbo)'
-  notes:
-  - H3 Eros Max beta5 non-turbo int8 (all 200 quantized layers 8-bit; model_variant='eros_int8')
 - filename: krea2_turbo_int8_convrot.safetensors
   role: diffusion_model
   target_dir: diffusion_models

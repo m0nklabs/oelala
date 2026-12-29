@@ -117,6 +117,14 @@ When touching an area, read its detail-skill:
   cleanup/dismissal while they are pending, and check `CreditManager.has_refund_transaction()` for
   the job's `reference_id` before retrying `manager.refund()` so an applied-but-unacknowledged
   refund is never issued twice. Evidence: issue #377.
+- **H3 cloud model registry invariant**: every H3 `model_variant` must exist in
+  `MINIMAX_H3_VARIANTS` (`src/backend/comfyui_client.py`), the worker `MINIMAX_H3_MODELS`
+  registry (`deploy/runpod-minimax-h3/handler.py`), and the frontend `H3_VARIANTS` list in both
+  T2V and I2V tools; the worker image must be rebuilt and deployed for new on-demand files.
+  Eros Max v1.0's 8-step Turbo files are designed for 8 steps (Standard); Draft stays 4 steps.
+  CivitAI paid-access versions redirect to the model page (HTTP 307) instead of the file even
+  with the worker token — verify access before adding a variant. Evidence: Eros Max v1.0
+  upgrade, 2026-12-29.
 
 ## Maintenance
 

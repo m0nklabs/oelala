@@ -108,35 +108,37 @@ MINIMAX_H3_REF2V_TURBO_PRESETS = {
 }
 
 # MiniMax-H3 checkpoint variants: the official Comfy-Org release plus community
-# finetunes mirrored from Civitai into the private HF model repo.
+# finetunes from Civitai. Eros Max v1.0 is hosted by TenStrip on HuggingFace;
+# the CivitAI URL is kept as the worker fallback.
 #
-# Filenames are the upstream Civitai names — the trailing number is the Civitai
-# file id — so a manual download and a worker download produce the same file.
-#
-#   h3ErosMax_beta5_3185144  turbo-hybrid fp8/w4a8 (14.0 GB, 180 layers 4-bit)
-#   h3ErosMax_beta5_3178732  turbo int8        (21.0 GB, every layer 8-bit)
-#   h3ErosMax_beta5_3185154  non-turbo int8    (21.0 GB, every layer 8-bit)
+#   Eros Max v1.0 (Civitai version 3481735, TenStrip/10Eros-Max):
+#     10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors         turbo hybrid int8 HQ (22.9 GB)
+#     10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors    turbo ref2va int8   (20.2 GB)
+#     10Eros_Max_raw_v1.0_ref2va_int8.safetensors                   non-turbo raw int8  (20.2 GB)
 #   DasiwaMinimaxH3_..._3203135  DaSiWa Hybrid Turbo v2 int8
 #   DasiwaMinimaxH3_..._3203130  DaSiWa Hybrid v2 int8 (non-turbo)
 #
 # "turbo" variants carry a baked distillation and are sampled with few steps;
-# non-turbo variants need the caller's full step count.
+# non-turbo variants need the caller's full step count. The Eros v1.0 8-step
+# Turbo files are designed for 8 steps (the "standard" quality mode); "draft"
+# still sends 4 steps, so prefer Standard for those checkpoints.
 MINIMAX_H3_VARIANTS = {
     "official": {
         "checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
         "turbo": False,
     },
     "eros": {
-        "checkpoint": "h3ErosMax_beta5_3185144.safetensors",
+        "checkpoint": "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
         "turbo": True,
     },
     "eros_int8_turbo": {
-        "checkpoint": "h3ErosMax_beta5_3178732.safetensors",
+        "checkpoint": "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
         "turbo": True,
     },
     "eros_int8": {
-        "checkpoint": "h3ErosMax_beta5_3185154.safetensors",
+        "checkpoint": "10Eros_Max_raw_v1.0_ref2va_int8.safetensors",
         "turbo": False,
+        "min_steps": 20,
     },
     "dasiwa_turbo": {
         "checkpoint": "DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135.safetensors",
@@ -145,6 +147,7 @@ MINIMAX_H3_VARIANTS = {
     "dasiwa": {
         "checkpoint": "DasiwaMinimaxH3_dasiwaHybridV2_3203130.safetensors",
         "turbo": False,
+        "min_steps": 20,
     },
 }
 
@@ -1347,7 +1350,8 @@ class ComfyUIClient:
             # Community checkpoints: turbo variants carry a baked distillation,
             # so draft/standard run them without the turbo LoRA or sigma-shift
             # nodes. Non-turbo variants (and turbo variants asked for "full")
-            # keep the caller's step count and the base res_multistep sampler.
+            # keep the caller's step count (floored by the variant's min_steps)
+            # and the base res_multistep sampler.
             checkpoint = variant["checkpoint"]
             if variant["turbo"] and quality_mode in ("draft", "standard"):
                 preset = {
@@ -1362,6 +1366,7 @@ class ComfyUIClient:
                 )
             else:
                 preset = None
+                steps = max(steps, int(variant.get("min_steps", 0)))
                 logger.info(
                     f"🔥 MiniMax-H3 variant '{model_variant}': "
                     f"{steps} steps, base sampler"

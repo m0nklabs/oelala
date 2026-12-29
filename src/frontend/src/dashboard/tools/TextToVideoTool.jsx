@@ -58,11 +58,11 @@ const H3_QUALITY_PRESETS = [
 // Same math as ComfyUI's ResolutionSelector node (multiple = 32)
 // MiniMax-H3 model variants (backend `MINIMAX_H3_VARIANTS`). Turbo variants carry
 // a baked distillation and run 4/8 steps; non-turbo variants keep the full step
-// count. Mirrored Civitai finetunes are pulled on demand by the cloud worker.
+// count. Community finetunes are pulled on demand by the cloud worker.
 const H3_VARIANTS = [
-  { value: 'eros', label: '🔥 Eros', tag: 'Turbo fp8', note: 'NSFW finetune met ingebakken turbo — 4/8 stappen, sterk geluid' },
-  { value: 'eros_int8_turbo', label: '🔥 Eros int8', tag: 'Turbo int8', note: 'Zelfde turbo, 8-bit precisie (21GB, iets scherper)' },
-  { value: 'eros_int8', label: '🔥 Eros non-turbo', tag: 'Volle stappen', note: 'Non-turbo int8 — beste audio, heeft 20 stappen nodig' },
+  { value: 'eros', label: '🔥 Eros v1.0', tag: 'Turbo hybrid', note: 'H3 Eros Max v1.0 Hybrid Turbo int8 HQ (~23 GB) — 8 stappen (Standard)' },
+  { value: 'eros_int8_turbo', label: '🔥 Eros v1.0 Ref', tag: 'Turbo ref2va', note: 'H3 Eros Max v1.0 Ref2VA Orthfix Turbo int8 (~20 GB) — 8 stappen' },
+  { value: 'eros_int8', label: '🔥 Eros v1.0 Raw', tag: 'Non-turbo', note: 'H3 Eros Max v1.0 Raw Ref2VA int8 (~20 GB) — volle stappen (20)' },
   { value: 'dasiwa_turbo', label: '⛩️ DaSiWa Turbo', tag: 'Turbo int8', note: 'DaSiWa Hybrid Turbo v2 — 4-8 stappen' },
   { value: 'dasiwa', label: '⛩️ DaSiWa', tag: 'Volle stappen', note: 'DaSiWa Hybrid v2 non-turbo — volle stappen' },
   { value: 'official', label: '🎬 Officieel', tag: 'Comfy-Org', note: 'Originele MiniMax-H3 weights, 20 stappen' },
@@ -1425,20 +1425,23 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
                   <InfoTooltip text="Community-finetunes staan als mirror op HuggingFace en worden door de cloud-worker on-demand geladen. Turbo-varianten hebben de distillatie ingebakken (4/8 stappen); non-turbo varianten hebben volle stappen nodig." />
                 </label>
                 {modelType === 'minimax_h3' ? (
-                  <div className="grok-toggle-group">
-                    {H3_VARIANTS.map((v) => (
-                      <button
-                        key={v.value}
-                        className={`grok-toggle-btn ${h3Variant === v.value ? 'active' : ''}`}
-                        onClick={() => setH3Variant(v.value)}
-                        type="button"
-                        title={v.note}
-                      >
-                        {v.label}
-                        <span style={{ fontSize: '0.7rem', opacity: 0.7, display: 'block' }}>{v.tag}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <>
+                    <select
+                      className="form-select"
+                      value={h3Variant}
+                      onChange={(e) => setH3Variant(e.target.value)}
+                      aria-label="MiniMax-H3 model"
+                    >
+                      {H3_VARIANTS.map((v) => (
+                        <option key={v.value} value={v.value}>
+                          {v.label} — {v.tag}
+                        </option>
+                      ))}
+                    </select>
+                    <p style={{ fontSize: '0.78rem', opacity: 0.75, margin: '6px 0 0' }}>
+                      {H3_VARIANTS.find((v) => v.value === h3Variant)?.note}
+                    </p>
+                  </>
                 ) : (
                   <p style={{ fontSize: '0.8rem', opacity: 0.75, margin: 0 }}>
                     Lokaal draait altijd de officiële weights — kies de cloud-variant voor Eros/DaSiWa.
