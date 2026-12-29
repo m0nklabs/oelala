@@ -19,3 +19,4 @@
 - Shared H3 reference payloads are capped at 256 MB encoded (`H3_REFERENCE_MAX_TOTAL_BYTES`) with a 190 MB raw-size frontend check; oversized sets fail before upload.
 - The sequence runner sets `user_id` explicitly, accepts URL-only completed scene results, and preserves explicit failure status/error fields over stale job metadata.
 - The worker media sniffer distinguishes ADTS AAC from MP3 and Matroska from WebM; the frontend restores the active/completed sequence from sessionStorage after a page refresh.
+- `.gitleaks.toml` allowlists the `oelala_h3_sequence_id` sessionStorage field name, which Gitleaks otherwise reports as a generic API key.

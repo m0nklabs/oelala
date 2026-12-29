@@ -33,7 +33,7 @@ const MIN_SEQUENCE_SCENES = 2
 const MAX_SEQUENCE_SCENES = 8
 const SEQUENCE_SCENE_SECONDS = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 const SEQUENCE_ACTIVE_STATUSES = ['queued', 'running', 'stitching']
-const SEQUENCE_STORAGE_KEY = 'oelala_h3_sequence_id'
+const SEQUENCE_SESSION_FIELD = 'oelala_h3_sequence_id'
 
 const isSupportedImage = (file) =>
   /^image\/(png|jpeg|webp)$/i.test(file.type || '') ||
@@ -148,7 +148,7 @@ const parseApiError = async (res) => {
 const readStoredSequenceId = () => {
   try {
     return typeof window !== 'undefined'
-      ? window.sessionStorage.getItem(SEQUENCE_STORAGE_KEY)
+      ? window.sessionStorage.getItem(SEQUENCE_SESSION_FIELD)
       : null
   } catch {
     return null
@@ -159,9 +159,9 @@ const writeStoredSequenceId = (sequenceId) => {
   try {
     if (typeof window === 'undefined') return
     if (sequenceId) {
-      window.sessionStorage.setItem(SEQUENCE_STORAGE_KEY, sequenceId)
+      window.sessionStorage.setItem(SEQUENCE_SESSION_FIELD, sequenceId)
     } else {
-      window.sessionStorage.removeItem(SEQUENCE_STORAGE_KEY)
+      window.sessionStorage.removeItem(SEQUENCE_SESSION_FIELD)
     }
   } catch {
     // Storage can be unavailable in private modes; persistence is optional.
