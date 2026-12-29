@@ -117,7 +117,7 @@ When touching an area, read its detail-skill:
   cleanup/dismissal while they are pending, and check `CreditManager.has_refund_transaction()` for
   the job's `reference_id` before retrying `manager.refund()` so an applied-but-unacknowledged
   refund is never issued twice. Evidence: issue #377.
-- **H3 cloud model registry invariant**: every H3 `model_variant` must exist in
+  - **H3 cloud model registry invariant**: every H3 `model_variant` must exist in
   `MINIMAX_H3_VARIANTS` (`src/backend/comfyui_client.py`), the worker `MINIMAX_H3_MODELS`
   registry (`deploy/runpod-minimax-h3/handler.py`), and the frontend `H3_VARIANTS` list in both
   T2V and I2V tools; the worker image must be rebuilt and deployed for new on-demand files.
@@ -125,8 +125,19 @@ When touching an area, read its detail-skill:
   CivitAI paid-access versions redirect to the model page (HTTP 307) instead of the file even
   with the worker token — verify access before adding a variant. The worker image installs
   unpinned `huggingface_hub`; `hf_hub_download` no longer accepts `local_dir_use_symlinks`
-  (verified with 2.8.0), so keep the current call signature when rebuilding the image.
-  Evidence: Eros Max v1.0 upgrade, 2026-12-29.
+    (verified with 2.8.0), so keep the current call signature when rebuilding the image.
+    Evidence: Eros Max v1.0 upgrade, 2026-12-29.
+  - **H3 reference and sequence invariant**: shared reference limits are 9 images, 3 videos,
+    3 audio clips and 12 files total, with audio requiring at least one visual reference; video
+    soundtracks count as `<Audio N>` before standalone audio, and the cloud worker replaces the
+    extension-bearing `r2v_*` placeholders by sniffing the media magic bytes. Multi-scene
+    sequences reuse the normal H3 R2V adapters and existing job/credit tracking: 2–8 scenes
+    (`H3_SEQUENCE_MAX_SCENES`, min 2), per-scene 5–15s snapped to the 24fps 17k+5 grid
+    (124–362f), per-scene billing, then one server-side ffmpeg concat stitch. Server-side
+    stitching needs `imageio-ffmpeg` (in `requirements-web.txt`) or `FFMPEG_BINARY`. Sequence
+    state is persisted without media, so active sequences are marked failed on backend restart;
+    don't add a second polling path around `_local_completed_cache` / `_cloud_completed_cache` /
+    `active_jobs`. Evidence: H3 reference inputs + sequence feature, 2026-12-29.
 
 ## Maintenance
 

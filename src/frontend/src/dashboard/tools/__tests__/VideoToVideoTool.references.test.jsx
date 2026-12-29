@@ -1,0 +1,137 @@
+/** H3 reference-to-video limits, labels and payload. */
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+
+const { generateMock } = vi.hoisted(() => ({ generateMock: vi.fn() }))
+
+vi.mock('../../../api', () => ({
+  apiFetch: vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }),
+}))
+vi.mock('../../../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'user-1' }, requestLogin: vi.fn() }),
+}))
+vi.mock('../../../contexts/NSFWContext', () => ({
+  useNSFW: () => ({ nsfwEnabled: false }),
+}))
+vi.mock('../../../hooks/useGeneration', () => ({
+  default: () => ({ generate: generateMock, loading: false, error: null }),
+}))
+vi.mock('../../../components/InfoTooltip', () => ({ default: () => null }))
+vi.mock('../MyMediaTool', () => ({ default: () => null }))
+
+import VideoToVideoTool from '../VideoToVideoTool'
+
+const fileInput = (container, accept) =>
+  container.querySelector(`input[type="file"][accept="${accept}"]`)
+
+const makeFile = (name, type) => new File(['test-media'], name, { type })
+
+const addFiles = (container, accept, files) => {
+  const input = fileInput(container, accept)
+  expect(input).toBeTruthy()
+  fireEvent.change(input, { target: { files } })
+}
+
+const images = (count) =>
+  Array.from({ length: count }, (_, i) =>
+    makeFile(`picture-${i + 1}.png`, 'image/png')
+  )
+const videos = (count) =>
+  Array.from({ length: count }, (_, i) =>
+    makeFile(`video-${i + 1}.mp4`, 'video/mp4')
+  )
+const audios = (count) =>
+  Array.from({ length: count }, (_, i) =>
+    makeFile(`audio-${i + 1}.wav`, 'audio/wav')
+  )
+
+describe('VideoToVideoTool H3 reference inputs', () => {
+  beforeEach(() => {
+    generateMock.mockReset()
+    generateMock.mockResolvedValue({
+      prompt_id: 'prompt-1',
+      compute_target: 'cloud',
+    })
+  })
+
+  it('accepts 6 images, 3 videos and 3 audio within the 12-file total', async () => {
+    const { container } = render(<VideoToVideoTool />)
+
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(6))
+    addFiles(container, 'video/*', videos(3))
+    addFiles(container, 'audio/*', audios(3))
+
+    expect(screen.getAllByText('Picture 6').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Video 3').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Audio 3').length).toBeGreaterThan(0)
+    expect(screen.getByText('12/12 files')).toBeTruthy()
+
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Keep <Video 1> camera and <Audio 1> voice' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.input_images).toHaveLength(6)
+    expect(payload.input_videos).toHaveLength(3)
+    expect(payload.input_audios).toHaveLength(3)
+    expect(payload.input_video).toBeUndefined()
+    expect(payload.input_audio).toBeUndefined()
+    expect(payload.adapter_hint).toBe('minimax-h3-cloud-r2v')
+    expect(payload.frames).toBe(124)
+    expect(payload.fps).toBe(24)
+    expect(payload.steps).toBe(4)
+    expect(payload.prompt).toBe('Keep <Video 1> camera and <Audio 1> voice')
+  })
+
+  it('accepts the per-type maximum of 9 images when no other media is present', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(10))
+
+    expect(screen.getAllByText('Picture 9').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Picture 10')).toBeNull()
+    expect(screen.getByText(/1 file ignored \(maximum 9 reference images\)/)).toBeTruthy()
+    expect(screen.getByText('9/12 files')).toBeTruthy()
+  })
+
+  it('rejects a fourth reference video and keeps the first three', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'video/*', videos(4))
+
+    expect(screen.getAllByText('Video 3').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Video 4')).toBeNull()
+    expect(screen.getByText(/1 file ignored \(maximum 3 reference videos\)/)).toBeTruthy()
+    expect(screen.getByText('3/12 files')).toBeTruthy()
+  })
+
+  it('rejects extra files once the 12-file total is reached', () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(9))
+    addFiles(container, 'video/*', videos(3))
+    expect(screen.getByText('12/12 files')).toBeTruthy()
+
+    addFiles(container, 'audio/*', audios(1))
+    expect(screen.queryByText('Audio 1')).toBeNull()
+    expect(screen.getByText(/Maximum 12 reference files in total/)).toBeTruthy()
+  })
+
+  it('rejects audio without a visual reference', () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'audio/*', audios(1))
+
+    expect(screen.getByText(/Reference audio requires at least one reference image or video/)).toBeTruthy()
+    expect(screen.queryByText('Audio 1')).toBeNull()
+    expect(screen.getByRole('button', { name: /Generate Reference Video/i }).disabled).toBe(true)
+  })
+
+  it('removes dependent audio when the last visual reference is removed', () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
+    addFiles(container, 'audio/*', audios(1))
+    expect(screen.getAllByText('Audio 1').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByTitle('Remove reference image'))
+    expect(screen.queryByText('Audio 1')).toBeNull()
+    expect(screen.getByText(/Reference audio removed: audio requires an image or video reference/)).toBeTruthy()
+  })
+})

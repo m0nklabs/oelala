@@ -1,0 +1,196 @@
+/** H3 multi-scene sequence UI: scene editor, payload, polling and result. */
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+
+const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }))
+
+vi.mock('../../../api', () => ({
+  apiFetch: (...args) => apiFetchMock(...args),
+}))
+vi.mock('../../../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'user-1' }, requestLogin: vi.fn() }),
+}))
+vi.mock('../../../contexts/NSFWContext', () => ({
+  useNSFW: () => ({ nsfwEnabled: false }),
+}))
+vi.mock('../../../hooks/useGeneration', () => ({
+  default: () => ({ generate: vi.fn(), loading: false, error: null }),
+}))
+vi.mock('../../../components/InfoTooltip', () => ({ default: () => null }))
+vi.mock('../MyMediaTool', () => ({ default: () => null }))
+
+import VideoToVideoTool from '../VideoToVideoTool'
+
+const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body })
+
+const completedSequence = (scenes) => ({
+  sequence_id: 'h3seq-test',
+  status: 'completed',
+  scenes: scenes.map((scene, index) => ({
+    index,
+    prompt: scene.prompt,
+    duration_seconds: scene.duration_seconds,
+    frames: 124,
+    status: 'completed',
+  })),
+  progress: {
+    completed_scenes: scenes.length,
+    total_scenes: scenes.length,
+    completed_duration_seconds: scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0),
+    total_duration_seconds: scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0),
+    total_frames: scenes.length * 124,
+  },
+  credits_used: scenes.length * 5,
+  result: {
+    url: '/user/media/r2v_sequences/h3seq-test.mp4',
+    signed_url: 'https://storage.example.invalid/h3seq-test.mp4?sig=1',
+    filename: 'h3seq-test.mp4',
+    scene_count: scenes.length,
+    duration_seconds: scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0),
+    size_bytes: 1024 * 1024,
+  },
+  error: null,
+})
+
+const addImage = (container) => {
+  const input = container.querySelector('input[type="file"][accept="image/png,image/jpeg,image/webp"]')
+  fireEvent.change(input, {
+    target: { files: [new File(['img'], 'picture.png', { type: 'image/png' })] },
+  })
+}
+
+const switchToSequence = () => {
+  fireEvent.click(screen.getByRole('button', { name: /Multi-scene sequence/i }))
+}
+
+describe('VideoToVideoTool H3 sequence mode', () => {
+  let postBodies
+  let sequenceResponse
+
+  beforeEach(() => {
+    postBodies = []
+    sequenceResponse = null
+    apiFetchMock.mockReset()
+    apiFetchMock.mockImplementation(async (url, options) => {
+      if (url === '/loras') return jsonResponse({})
+      if (url === '/v2/h3/sequence' && options?.method === 'POST') {
+        postBodies.push(JSON.parse(options.body))
+        return jsonResponse({
+          sequence_id: 'h3seq-test',
+          status: 'queued',
+          scenes: [],
+          progress: {
+            completed_scenes: 0,
+            total_scenes: 2,
+            completed_duration_seconds: 0,
+            total_duration_seconds: 10,
+          },
+          credits_used: 0,
+        })
+      }
+      if (url === '/v2/h3/sequence/h3seq-test') {
+        return jsonResponse(
+          sequenceResponse || {
+            sequence_id: 'h3seq-test',
+            status: 'running',
+            scenes: [],
+            progress: {
+              completed_scenes: 0,
+              total_scenes: 2,
+              completed_duration_seconds: 0,
+              total_duration_seconds: 10,
+            },
+            credits_used: 0,
+          }
+        )
+      }
+      return jsonResponse({})
+    })
+  })
+
+  it('submits shared references and scene prompts, then renders the stitched result', async () => {
+    sequenceResponse = completedSequence([
+      { prompt: 'Scene one prompt', duration_seconds: 5 },
+      { prompt: 'Scene two prompt', duration_seconds: 5 },
+    ])
+    const { container } = render(<VideoToVideoTool />)
+    addImage(container)
+    switchToSequence()
+
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+      target: { value: 'Scene one prompt' },
+    })
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+      target: { value: 'Scene two prompt' },
+    })
+
+    const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+    expect(generate.disabled).toBe(false)
+    fireEvent.click(generate)
+
+    await waitFor(() => expect(postBodies).toHaveLength(1))
+    const body = postBodies[0]
+    expect(body.scenes).toEqual([
+      { prompt: 'Scene one prompt', duration_seconds: 5 },
+      { prompt: 'Scene two prompt', duration_seconds: 5 },
+    ])
+    expect(body.input_images).toHaveLength(1)
+    expect(body.input_images[0]).toMatch(/^data:image\/png;base64,/)
+    expect(body.input_videos).toEqual([])
+    expect(body.input_audios).toEqual([])
+    expect(body.adapter_hint).toBe('minimax-h3-cloud-r2v')
+    expect(body.aspect_ratio).toBe('16:9')
+    expect(body.megapixels).toBe(0.4)
+    expect(body.quality_mode).toBe('draft')
+    expect(body.steps).toBe(4)
+
+    await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+    expect(container.querySelector('video').getAttribute('src')).toBe(
+      'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+    )
+    expect(screen.getByText(/2 scenes · 10\.0s/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Download stitched video/i }).getAttribute('href')).toBe(
+      'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+    )
+  })
+
+  it('starts with two scenes, adds up to eight and updates the credit estimate', () => {
+    render(<VideoToVideoTool />)
+    switchToSequence()
+    expect(screen.getByText('2/8 scenes')).toBeTruthy()
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 10 credits'))
+    ).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Scene 1 duration'), { target: { value: '10' } })
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 20 credits'))
+    ).toBeTruthy()
+    expect(screen.getAllByText('10s · 243f · ~15 credits').length).toBeGreaterThan(0)
+
+    const add = screen.getByRole('button', { name: /Add scene/i })
+    for (let i = 0; i < 6; i += 1) fireEvent.click(add)
+    expect(screen.getByText('8/8 scenes')).toBeTruthy()
+    expect(add.disabled).toBe(true)
+
+    const removes = screen.getAllByTitle('Remove this scene')
+    expect(removes).toHaveLength(8)
+    fireEvent.click(removes[7])
+    expect(screen.getByText('7/8 scenes')).toBeTruthy()
+  })
+
+  it('requires a visual reference and prompts before starting a sequence', () => {
+    render(<VideoToVideoTool />)
+    switchToSequence()
+    const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+    expect(generate.disabled).toBe(true)
+
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+      target: { value: 'Scene one' },
+    })
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+      target: { value: 'Scene two' },
+    })
+    expect(generate.disabled).toBe(true)
+  })
+})

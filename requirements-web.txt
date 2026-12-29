@@ -34,6 +34,10 @@ cryptography==50.0.2
 # Imaging (Pillow is imported at app startup)
 pillow==13.0.0
 
+# Bundled ffmpeg binary for server-side H3 sequence stitching (an explicit
+# FFMPEG_BINARY or system ffmpeg still takes precedence).
+imageio-ffmpeg==0.8.2
+
 # HTTP, S3-compatible storage, websockets, YAML
 # (same pins as requirements.txt; repeated so this file stands on its own)
 httpx==0.28.1
