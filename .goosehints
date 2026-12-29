@@ -88,52 +88,71 @@ When touching an area, read its detail-skill:
 - Compute backends inventory: `src/backend/generation/compute_backends.py` + `compute_backends.json`; admin UI under the Admin panel → "Compute".
 - Todo list: `docs/TODO_LIST.md`.
 
+## Learned lessons
+
+- **Queue/cloud visibility invariant**: the dashboard `/comfyui/queue` route is the sole job view
+  for `QueueIndicator` and `ProgressTracker`; cloud (RunPod), training and remote-backend jobs must
+  stay visible even when local ComfyUI is idle-stopped/asleep. A failed or non-200/malformed local
+  ComfyUI queue poll (e.g. wake-proxy 503 `comfy_not_running`, connection error) must degrade to an
+  empty local queue and still return HTTP 200 with cloud/tracked jobs — never 502 the whole route.
+  Local ComfyUI availability is reported separately by `/health`. Evidence: issue #370, PR #371
+  (2026-12-29: five RunPod cloud jobs went invisible while the route 502'd; issue #370 recorded the
+  first three at filing time, two more were submitted before the live fix).
+- **MiniMax-H3 frame invariant**: H3 payload frames must come from the selected duration on the
+  fixed 24fps grid via the shared `h3FramesForDuration(duration)` helper in
+  `src/frontend/src/utils/h3Frames.js` (snaps on the 24fps 17k+5 grid via `snapH3Frames`, clamps
+  to the 124-frame minimum, and drives duration display too), never from the hidden/default `fps`
+  state (16) that both I2V and T2V used before forcing `fps=24`. H3 minimum duration is 5s; the
+  range is ~124–362 frames at 24fps (~5.2–15.1s), 15s → 362 frames, 10s → 243 frames. I2V and T2V
+  share the helper. Evidence: issue #372, PR #373 (2026-12-29: selecting 15s produced a ~10s video
+  because 15×16=240 snapped to 243 frames).
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
   copies** (not symlinks — repo may be cloned on Windows). After changing here, run
   `scripts/sync-agent-docs.sh`. A pre-commit hook asserts they stay in sync.
 
-## GitHub Actions runners (centrale pool van `m0nklabs`)
+## GitHub Actions runners (central `m0nklabs` pool)
 
-Dit project gebruikt de **centrale org-level self-hosted runners** van de
-`m0nklabs`-organisatie, die OP DEZE SERVER draaien. Er zijn 4 runners
-(`m0nklabs-runner-1` t/m `-4`) die voor álle projecten werken. **Voeg nooit een
-aparte runner per project toe.**
+This project uses the **central org-level self-hosted runners** of the
+`m0nklabs` organisation, which run ON THIS SERVER. There are 4 runners
+(`m0nklabs-runner-1` through `-4`) that serve all projects. **Never add a
+separate runner per project.**
 
 - Host: `ai-kvm2`
-- Labels (automatisch): `self-hosted`, `Linux`, `X64`
-- Alle 4 runners zijn **GPU-capabel** (label `gpu`; 2× NVIDIA RTX op de host).
-- Bron van waarheid & configuratie: de **publieke** repo
-  `m0nklabs/github-action-runners` (zie README.md en AGENTS.md daar).
+- Labels (automatic): `self-hosted`, `Linux`, `X64`
+- All 4 runners are **GPU-capable** (label `gpu`; 2× NVIDIA RTX on the host).
+- Source of truth & configuration: the **public** repo
+  `m0nklabs/github-action-runners` (see README.md and AGENTS.md there).
 
-### Runners gebruiken in workflows
+### Using runners in workflows
 
-- Gewone job (geen GPU):
+- Regular job (no GPU):
   ```yaml
   runs-on: [self-hosted, Linux]
   ```
-- GPU-job:
+- GPU job:
   ```yaml
   runs-on: [self-hosted, Linux, gpu]
   ```
 
-### GPU loopt SERIEEL (1 tegelijk)
+### GPU runs SERIALLY (one at a time)
 
-Alle runners delen dezelfde GPU's. **Elke** GPU-job moet zijn zware commando's
-wrappen met de centrale lock, zodat 2 jobs nooit op dezelfde kaarten concurreren:
+All runners share the same GPUs. **Every** GPU job must wrap its heavy commands
+with the central lock so that 2 jobs never compete for the same cards:
 
 ```yaml
 - name: Train
   run: /home/flip/github-action-runners/bin/gpu-run.sh <command>
 ```
 
-### Generieke (reusable) workflows
+### Generic (reusable) workflows
 
-Gebruik in plaats van kopiëren de generieke workflows uit
+Instead of copying, use the generic workflows from
 `m0nklabs/github-action-runners`: `python-ci`, `frontend-ci`, `go-ci`,
-`rust-ci`, `gpu-ci`, `codeql-detect`. Roep alleen de workflows voor de talen die
-dit project écht bevat.
+`rust-ci`, `gpu-ci`, `codeql-detect`. Call only the workflows for the languages
+this project actually contains.
 
 ```yaml
 jobs:
@@ -142,8 +161,8 @@ jobs:
     secrets: inherit
 ```
 
-### Regels
+### Rules
 
-- **Geen runners per project toevoegen** — gebruik altijd de org-pool.
-- **Geen GPU-werk zonder `gpu-run.sh`** — anders concurreren 2 jobs op dezelfde kaarten.
-- **Geen secrets committen** in workflows.
+- **Do not add per-project runners** — always use the org pool.
+- **No GPU work without `gpu-run.sh`** — otherwise 2 jobs compete for the same cards.
+- **Never commit secrets** in workflows.
