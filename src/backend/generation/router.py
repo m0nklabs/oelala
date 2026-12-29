@@ -122,11 +122,16 @@ class GenerationRouter:
         *,
         comfyui_upload_fn: Optional[Callable] = None,
         track_local_job_fn: Optional[Callable[..., None]] = None,
+        track_cloud_credits_fn: Optional[Callable[[str, int], None]] = None,
     ) -> None:
         self.registry = registry
         # Callable: async (b64_data: str, filename: str) -> str (ComfyUI filename)
         self._comfyui_upload_fn = comfyui_upload_fn
         self._track_local_job_fn = track_local_job_fn
+        # Callable: sync (prompt_id: str, credits: int) -> None. Lets the host
+        # persist the deducted credit cost on a tracked cloud job so failure,
+        # cancellation, timeout and expiry paths can refund exactly that amount.
+        self._track_cloud_credits_fn = track_cloud_credits_fn
 
     def _register_local_job(
         self,
@@ -501,9 +506,17 @@ class GenerationRouter:
 
         # 8. Deduct credits
         if deduct_credits_fn:
-            await deduct_credits_fn(
+            deducted = await deduct_credits_fn(
                 user, credits_required, result.prompt_id, adapter.name
             )
+            # Cloud jobs are tracked (and persisted) before dispatch returns;
+            # record the amount actually deducted so every refund path sees it.
+            if (
+                deducted
+                and result.compute_target == ComputeTarget.CLOUD
+                and self._track_cloud_credits_fn is not None
+            ):
+                self._track_cloud_credits_fn(result.prompt_id, credits_required)
 
         logger.info(
             f"✅ Dispatched via {adapter.name}: prompt_id={result.prompt_id}, "

@@ -1531,6 +1531,7 @@ async def startup_event():
             v2_registry,
             comfyui_upload_fn=_comfyui_upload_b64,
             track_local_job_fn=track_v2_local_job,
+            track_cloud_credits_fn=track_v2_cloud_credits,
         )
         init_v2_api(
             registry=v2_registry,
@@ -3307,6 +3308,20 @@ def track_v2_local_job(prompt_id: str, job_info: dict) -> None:
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     record_generation_start(prompt_id, active_jobs[prompt_id])
+
+
+def track_v2_cloud_credits(prompt_id: str, amount: int) -> None:
+    """Persist the deducted credit cost on a tracked cloud job for refunds.
+
+    Cloud jobs are submitted (and persisted) before the router deducts credits,
+    so the amount is attached here after a successful deduction. Every refund
+    path reads ``credits_required`` from this record (issue #375).
+    """
+    job = active_jobs.get(prompt_id)
+    if not job or job.get("compute_target") != "cloud":
+        return
+    job["credits_required"] = amount
+    _persist_cloud_jobs()
 
 
 def record_generation_complete(
