@@ -10,7 +10,7 @@ import { useNSFW } from '../../contexts/NSFWContext'
 import { useAuth } from '../../contexts/AuthContext'
 import { getDefaultPrompt, getRandomPrompt } from '../../data/defaultPrompts'
 import { estimateI2VTime } from '../../utils/timeEstimates'
-import { h3FramesForDuration } from '../../utils/h3Frames'
+import { h3FramesForDuration, H3_MIN_DURATION } from '../../utils/h3Frames'
 import CameraMotionSelector, { getCameraMotionPrefix } from '../../components/CameraMotionSelector'
 import MediaImportModal from '../../components/MediaImportModal'
 import { parseComfyWorkflow } from '../../utils/parseComfyMetadata'
@@ -567,12 +567,16 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
     return 30
   }, [resolution, modelMode])
 
-  // Clamp duration when max changes
+  const minDuration = isH3Mode(modelMode) ? H3_MIN_DURATION : 3
+
+  // Clamp duration when min or max changes
   useEffect(() => {
     if (duration > maxDuration) {
       setDuration(maxDuration)
+    } else if (duration < minDuration) {
+      setDuration(minDuration)
     }
-  }, [maxDuration, duration])
+  }, [maxDuration, minDuration, duration])
 
   // Calculate estimated generation time
   const timeEstimate = useMemo(() => {
@@ -2264,7 +2268,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
           <div style={{ position: 'relative', height: '24px', marginBottom: '8px' }}>
             <input
               type="range"
-              min="3"
+              min={minDuration}
               max={maxDuration}
               step="1"
               value={duration}
@@ -2281,7 +2285,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
               borderRadius: '2px'
             }}>
               <div style={{
-                width: `${((duration - 3) / (maxDuration - 3)) * 100}%`,
+                width: `${((duration - minDuration) / (maxDuration - minDuration)) * 100}%`,
                 height: '100%',
                 backgroundColor: 'var(--accent-color, #a855f7)',
                 borderRadius: '2px'
@@ -2290,7 +2294,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
             <div style={{
               position: 'absolute',
               top: '2px',
-              left: `calc(${((duration - 3) / (maxDuration - 3)) * 100}% - 10px)`,
+              left: `calc(${((duration - minDuration) / (maxDuration - minDuration)) * 100}% - 10px)`,
               width: '20px',
               height: '20px',
               backgroundColor: 'white',
@@ -2299,8 +2303,8 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
             }} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            <span>3s</span>
-            <span>{Math.floor((3 + maxDuration) / 2)}s</span>
+            <span>{minDuration}s</span>
+            <span>{Math.floor((minDuration + maxDuration) / 2)}s</span>
             <span>{maxDuration}s (max)</span>
           </div>
         </div>

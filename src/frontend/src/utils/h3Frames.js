@@ -8,11 +8,18 @@
  * at the fixed 24 fps so a 15s selection sends 362f instead of 16fps' 240f.
  */
 export const H3_FPS = 24
+export const H3_MIN_FRAMES = 124
+export const H3_MIN_DURATION = 5
 
 export const snapH3Frames = (n) => {
-  let f = Math.max(5, n)
+  if (!Number.isFinite(n)) return H3_MIN_FRAMES
+  let f = Math.max(5, Math.ceil(n))
   while (f % 17 !== 5) f += 1
   return f
 }
 
-export const h3FramesForDuration = (duration) => snapH3Frames(duration * H3_FPS)
+// Clamp to the model's trained minimum of 124 frames (≈5.2s at 24 fps).
+export const h3FramesForDuration = (duration) => {
+  if (!Number.isFinite(duration)) return H3_MIN_FRAMES
+  return Math.max(H3_MIN_FRAMES, snapH3Frames(duration * H3_FPS))
+}

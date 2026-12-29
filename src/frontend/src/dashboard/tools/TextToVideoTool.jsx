@@ -8,7 +8,7 @@ import InfoTooltip from '../../components/InfoTooltip'
 import CameraMotionSelector, { getCameraMotionPrefix } from '../../components/CameraMotionSelector'
 import { getDefaultPrompt, getRandomPrompt } from '../../data/defaultPrompts'
 import { estimateT2VTime } from '../../utils/timeEstimates'
-import { h3FramesForDuration } from '../../utils/h3Frames'
+import { h3FramesForDuration, H3_MIN_DURATION } from '../../utils/h3Frames'
 import MediaImportModal from '../../components/MediaImportModal'
 import useLLMEnhance from '../../hooks/useLLMEnhance'
 import useGeneration from '../../hooks/useGeneration'
@@ -360,10 +360,13 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
     return preset?.max_duration || 30
   }, [modelType, resolution])
 
-  // Clamp duration when max changes
+  const minDuration = isH3Mode(modelType) ? H3_MIN_DURATION : 3
+
+  // Clamp duration when min or max changes
   useEffect(() => {
     if (duration > maxDuration) setDuration(maxDuration)
-  }, [maxDuration, duration])
+    else if (duration < minDuration) setDuration(minDuration)
+  }, [maxDuration, minDuration, duration])
 
   // Persist audio prompt to localStorage on change
   useEffect(() => {
@@ -1517,26 +1520,26 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
           </div>
           <div style={{ position: 'relative', height: '24px', marginBottom: '8px' }}>
             <input
-              type="range" min="3" max={maxDuration} step="1" value={duration}
+              type="range" min={minDuration} max={maxDuration} step="1" value={duration}
               onChange={(e) => setDuration(parseInt(e.target.value, 10))}
               style={{ width: '100%', opacity: 0, position: 'absolute', zIndex: 2, cursor: 'pointer' }}
             />
             <div style={{ position: 'absolute', top: '10px', left: 0, right: 0, height: '4px', backgroundColor: '#333', borderRadius: '2px' }}>
               <div style={{
-                width: `${((duration - 3) / (maxDuration - 3)) * 100}%`,
+                width: `${((duration - minDuration) / (maxDuration - minDuration)) * 100}%`,
                 height: '100%', backgroundColor: 'var(--accent-color, #a855f7)', borderRadius: '2px'
               }} />
             </div>
             <div style={{
               position: 'absolute', top: '2px',
-              left: `calc(${((duration - 3) / (maxDuration - 3)) * 100}% - 10px)`,
+              left: `calc(${((duration - minDuration) / (maxDuration - minDuration)) * 100}% - 10px)`,
               width: '20px', height: '20px', backgroundColor: 'white',
               borderRadius: '50%', boxShadow: '0 2px 4px rgba(0,0,0,0.3)'
             }} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            <span>3s</span>
-            <span>{Math.floor((3 + maxDuration) / 2)}s</span>
+            <span>{minDuration}s</span>
+            <span>{Math.floor((minDuration + maxDuration) / 2)}s</span>
             <span>{maxDuration}s (max)</span>
           </div>
         </div>

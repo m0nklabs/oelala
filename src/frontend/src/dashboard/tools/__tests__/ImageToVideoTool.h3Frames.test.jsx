@@ -54,7 +54,9 @@ vi.mock('../../../components/AISuggestPanel', () => ({ default: () => null }))
 import ImageToVideoTool from '../ImageToVideoTool'
 
 const durationRange = (container) =>
-  container.querySelector('input[type="range"][min="3"]')
+  [...container.querySelectorAll('input[type="range"]')].find(
+    (input) => input.min === '5' || input.min === '3'
+  )
 
 const fileInput = (container) => container.querySelector('input[type="file"]')
 
@@ -82,7 +84,9 @@ describe('ImageToVideoTool H3 duration frames', () => {
     const { container } = render(<ImageToVideoTool />)
     uploadImage(container)
 
-    fireEvent.change(durationRange(container), { target: { value: '15' } })
+    const range = durationRange(container)
+    expect(range.min).toBe('5')
+    fireEvent.change(range, { target: { value: '15' } })
     expect(screen.getByText(/15s \(362f\)/)).toBeTruthy()
 
     submit()
@@ -108,12 +112,30 @@ describe('ImageToVideoTool H3 duration frames', () => {
     expect(payload.fps).toBe(24)
   })
 
+  it('clamps an H3 selection below 5s to 124 frames at 24 fps', async () => {
+    const { container } = render(<ImageToVideoTool />)
+    uploadImage(container)
+
+    const range = durationRange(container)
+    expect(range.min).toBe('5')
+    fireEvent.change(range, { target: { value: '3' } })
+    expect(screen.getByText(/5s \(124f\)/)).toBeTruthy()
+
+    submit()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.frames).toBe(124)
+    expect(payload.fps).toBe(24)
+  })
+
   it('keeps fps-based frames for a non-H3 mode', async () => {
     const { container } = render(<ImageToVideoTool />)
     uploadImage(container)
 
     fireEvent.change(modelSelect(container), { target: { value: 'ltx2' } })
     // LTX-2.3 resets duration to 5s and leaves the saved fps (16) in effect.
+    expect(durationRange(container).min).toBe('3')
     expect(screen.getByText(/5s \(80f\)/)).toBeTruthy()
 
     submit()

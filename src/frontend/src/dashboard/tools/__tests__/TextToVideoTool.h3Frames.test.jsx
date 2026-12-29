@@ -53,7 +53,9 @@ vi.mock('../../../components/AISuggestPanel', () => ({ default: () => null }))
 import TextToVideoTool from '../TextToVideoTool'
 
 const durationRange = (container) =>
-  container.querySelector('input[type="range"][min="3"]')
+  [...container.querySelectorAll('input[type="range"]')].find(
+    (input) => input.min === '5' || input.min === '3'
+  )
 
 const modelSelect = (container) =>
   [...container.querySelectorAll('select')].find((select) =>
@@ -69,7 +71,9 @@ describe('TextToVideoTool H3 duration frames', () => {
   it('sends 362 frames at 24 fps for a 15s H3 selection', async () => {
     const { container } = render(<TextToVideoTool />)
 
-    fireEvent.change(durationRange(container), { target: { value: '15' } })
+    const range = durationRange(container)
+    expect(range.min).toBe('5')
+    fireEvent.change(range, { target: { value: '15' } })
     expect(screen.getByText(/15s \(362f\)/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /Generate Video/i }))
@@ -94,11 +98,28 @@ describe('TextToVideoTool H3 duration frames', () => {
     expect(payload.fps).toBe(24)
   })
 
+  it('clamps an H3 selection below 5s to 124 frames at 24 fps', async () => {
+    const { container } = render(<TextToVideoTool />)
+
+    const range = durationRange(container)
+    expect(range.min).toBe('5')
+    fireEvent.change(range, { target: { value: '3' } })
+    expect(screen.getByText(/5s \(124f\)/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate Video/i }))
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.frames).toBe(124)
+    expect(payload.fps).toBe(24)
+  })
+
   it('keeps fps-based frames for a non-H3 mode', async () => {
     const { container } = render(<TextToVideoTool />)
 
     fireEvent.change(modelSelect(container), { target: { value: 'ltx2' } })
     // LTX-2.3 resets duration to 5s and leaves the saved fps (16) in effect.
+    expect(durationRange(container).min).toBe('3')
     expect(screen.getByText(/5s \(80f\)/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /Generate Video/i }))
