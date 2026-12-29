@@ -106,6 +106,11 @@ When touching an area, read its detail-skill:
   range is ~124–362 frames at 24fps (~5.2–15.1s), 15s → 362 frames, 10s → 243 frames. I2V and T2V
   share the helper. Evidence: issue #372, PR #373 (2026-12-29: selecting 15s produced a ~10s video
   because 15×16=240 snapped to 243 frames).
+- **Cloud job refund invariant**: cloud job tracking must persist the deducted credit amount/cost
+  (`credits_required`) on `active_jobs` before dispatch returns so every failure, cancellation,
+  timeout and expiry refund path can refund exactly what was charged. `_refund_cloud_job_credits()`
+  silently skips at debug level when the field is missing. Evidence: issue #375, PR #376
+  (2026-12-29: a 15-credit MiniMax-H3 cloud job was cancelled with no refund).
 
 ## Maintenance
 
