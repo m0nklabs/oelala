@@ -8,6 +8,7 @@ import InfoTooltip from '../../components/InfoTooltip'
 import CameraMotionSelector, { getCameraMotionPrefix } from '../../components/CameraMotionSelector'
 import { getDefaultPrompt, getRandomPrompt } from '../../data/defaultPrompts'
 import { estimateT2VTime } from '../../utils/timeEstimates'
+import { h3FramesForDuration } from '../../utils/h3Frames'
 import MediaImportModal from '../../components/MediaImportModal'
 import useLLMEnhance from '../../hooks/useLLMEnhance'
 import useGeneration from '../../hooks/useGeneration'
@@ -80,13 +81,6 @@ const h3CanvasDims = (mp, aspect) => {
   const w = Math.round((a * scale) / 32) * 32
   const h = Math.round((b * scale) / 32) * 32
   return `${w}×${h}`
-}
-
-// MiniMax-H3 snaps the frame count to the model's 17k+5 grid at 24 fps
-const snapH3Frames = (n) => {
-  let f = Math.max(5, n)
-  while (f % 17 !== 5) f += 1
-  return f
 }
 
 // T2V Model modes (aligned with I2V MODEL_MODES format). MiniMax-H3 leads,
@@ -641,7 +635,11 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
       negative_prompt: resolved.negativePrompt,
       width: targetWidth,
       height: targetHeight,
-      frames: resolved.duration * resolved.fps,
+      // H3 is fixed at 24 fps (its FPS selector is hidden), so derive its
+      // frames from the selected duration instead of the stale `fps` state.
+      frames: isH3Mode(resolved.modelType)
+        ? h3FramesForDuration(resolved.duration)
+        : resolved.duration * resolved.fps,
       fps: resolved.fps,
       steps: resolved.steps,
       cfg: resolved.cfg,
@@ -1514,7 +1512,7 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
             <label className="grok-section-label" style={{ marginBottom: 0 }}>Duration <InfoTooltip text="Video length in seconds. Longer = more frames = more VRAM/time. 3-5s for testing, 8-20s for production." /></label>
             <span className="nav-badge" style={{ fontSize: '0.8rem' }}>
-              {duration}s ({isH3Mode(modelType) ? `${snapH3Frames(duration * 24)}f` : `${duration * fps}f`})
+              {duration}s ({isH3Mode(modelType) ? `${h3FramesForDuration(duration)}f` : `${duration * fps}f`})
             </span>
           </div>
           <div style={{ position: 'relative', height: '24px', marginBottom: '8px' }}>

@@ -10,6 +10,7 @@ import { useNSFW } from '../../contexts/NSFWContext'
 import { useAuth } from '../../contexts/AuthContext'
 import { getDefaultPrompt, getRandomPrompt } from '../../data/defaultPrompts'
 import { estimateI2VTime } from '../../utils/timeEstimates'
+import { h3FramesForDuration } from '../../utils/h3Frames'
 import CameraMotionSelector, { getCameraMotionPrefix } from '../../components/CameraMotionSelector'
 import MediaImportModal from '../../components/MediaImportModal'
 import { parseComfyWorkflow } from '../../utils/parseComfyMetadata'
@@ -83,13 +84,6 @@ const h3CanvasDims = (mp, aspect) => {
   const w = Math.round((a * scale) / 32) * 32
   const h = Math.round((b * scale) / 32) * 32
   return `${w}×${h}`
-}
-
-// MiniMax-H3 snaps the frame count to the model's 17k+5 grid at 24 fps
-const snapH3Frames = (n) => {
-  let f = Math.max(5, n)
-  while (f % 17 !== 5) f += 1
-  return f
 }
 
 const getI2VComputeTarget = (modelMode) => (
@@ -962,7 +956,11 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
         reader.readAsDataURL(file)
       })
 
-      const numFrames = Math.floor(duration * fps)
+      // H3 is fixed at 24 fps (its FPS selector is hidden), so derive its
+      // frames from the selected duration instead of the stale `fps` state.
+      const numFrames = isH3Mode(modelMode)
+        ? h3FramesForDuration(duration)
+        : Math.floor(duration * fps)
 
       // Build prompt with camera motion prefix
       let finalPrompt = prompt
@@ -2260,7 +2258,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
             <label className="grok-section-label">Duration <InfoTooltip text="Length of the generated video in seconds. Longer = more frames = more VRAM and time. For quick tests, use 3-5 seconds. For production, 8-20 seconds depending on your GPU and resolution." /></label>
             <span className="nav-badge" style={{ fontSize: '0.8rem' }}>
-              {duration}s ({isH3Mode(modelMode) ? `${snapH3Frames(duration * 24)}f` : `${duration * fps}f`})
+              {duration}s ({isH3Mode(modelMode) ? `${h3FramesForDuration(duration)}f` : `${duration * fps}f`})
             </span>
           </div>
           <div style={{ position: 'relative', height: '24px', marginBottom: '8px' }}>
