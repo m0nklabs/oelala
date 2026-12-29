@@ -209,6 +209,7 @@ def test_cloud_adapter_metadata_and_constraints():
     assert constraints.max_input_audios == 3
     assert constraints.max_total_inputs == 12
     assert constraints.max_total_input_bytes == 256 * 1024 * 1024
+    assert constraints.supports_reference_lists is True
 
 
 def test_local_adapter_is_free_while_cloud_adapter_bills():
@@ -329,6 +330,38 @@ def test_reference_size_limit_rejects_oversized_payload(monkeypatch):
         normalize_minimax_h3_references(_req(input_images=[oversized]))
 
 
+def test_r2v_workflow_builder_uses_configured_grid():
+    client = ComfyUIClient()
+    workflow = client.build_cloud_minimax_h3_r2v_workflow(
+        prompt="grid test",
+        ref_image_names=["i0.png"],
+        num_frames=100,
+        frame_step=10,
+        frame_offset=3,
+    )
+    assert _conditioning_node(workflow)["inputs"]["length"] == 103
+
+
+def test_cloud_adapter_passes_configured_grid_to_workflow(monkeypatch):
+    monkeypatch.setenv("H3_FRAME_STEP", "10")
+    monkeypatch.setenv("H3_FRAME_OFFSET", "3")
+    monkeypatch.setenv("H3_MIN_FRAMES", "50")
+    monkeypatch.setenv("H3_MAX_FRAMES", "100")
+    monkeypatch.setenv("H3_FPS", "24")
+    mock_comfyui = MagicMock()
+    mock_comfyui.build_cloud_minimax_h3_r2v_workflow.return_value = {"ok": True}
+    adapter = MiniMaxH3CloudR2VAdapter(comfyui_client_fn=lambda: mock_comfyui)
+    assert adapter.constraints().max_frames == 93
+
+    assert adapter.build_workflow(_req(frames=240, input_images=[_image(0)])) == {
+        "ok": True
+    }
+    kwargs = mock_comfyui.build_cloud_minimax_h3_r2v_workflow.call_args.kwargs
+    assert kwargs["num_frames"] == 93
+    assert kwargs["frame_step"] == 10
+    assert kwargs["frame_offset"] == 3
+
+
 def test_router_validate_controls_enforces_h3_reference_limits():
     router = GenerationRouter(AdapterRegistry())
     adapter = MiniMaxH3CloudR2VAdapter()
@@ -374,6 +407,37 @@ def test_router_validate_controls_enforces_h3_reference_limits():
     for kwargs, message in cases:
         with pytest.raises(ValueError, match=message):
             router.validate_controls(_req(**kwargs), adapter)
+
+
+def test_router_validate_controls_counts_legacy_refs_when_type_cap_is_zero(
+    monkeypatch,
+):
+    router = GenerationRouter(AdapterRegistry())
+    adapter = MiniMaxH3CloudR2VAdapter()
+
+    monkeypatch.setenv("H3_REFERENCE_MAX_VIDEOS", "0")
+    with pytest.raises(ValueError, match="at most 0 reference video"):
+        router.validate_controls(
+            _req(input_images=[_image(0)], input_video=_video(0)), adapter
+        )
+
+    monkeypatch.delenv("H3_REFERENCE_MAX_VIDEOS")
+    monkeypatch.setenv("H3_REFERENCE_MAX_AUDIOS", "0")
+    with pytest.raises(ValueError, match="at most 0 reference audio"):
+        router.validate_controls(
+            _req(input_images=[_image(0)], input_audio=_audio(0)), adapter
+        )
+
+
+def test_router_validate_controls_counts_legacy_ref_bytes(monkeypatch):
+    monkeypatch.setenv("H3_REFERENCE_MAX_TOTAL_BYTES", "100")
+    router = GenerationRouter(AdapterRegistry())
+    adapter = MiniMaxH3CloudR2VAdapter()
+    oversized = "data:video/mp4;base64," + ("A" * 200)
+    with pytest.raises(ValueError, match="reference media is too large"):
+        router.validate_controls(
+            _req(input_images=[_image(0)], input_video=oversized), adapter
+        )
 
 
 def test_router_validate_controls_enforces_reference_byte_limit(monkeypatch):

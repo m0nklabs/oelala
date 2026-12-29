@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import math
 import os
 import shutil
 import subprocess
@@ -89,11 +88,7 @@ def max_sequence_scenes() -> int:
 def snap_h3_frames(duration_seconds: float) -> int:
     """Snap a scene duration to the configured H3 frame grid."""
     cfg = get_h3_config()
-    frames = math.ceil(float(duration_seconds) * cfg.fps)
-    frames = max(1, frames)
-    while frames % cfg.frame_step != cfg.frame_offset:
-        frames += 1
-    return min(cfg.max_frames, max(cfg.min_frames, frames))
+    return cfg.snap_frames(float(duration_seconds) * cfg.fps)
 
 
 def validate_h3_sequence_request(

@@ -1271,10 +1271,14 @@ class ComfyUIClient:
     # image as the first keyframe via MiniMaxH3ImageToVideo.first_frame).
 
     @staticmethod
-    def _align_minimax_h3_frames(num_frames: int) -> int:
-        """Snap a frame count to MiniMax-H3's 17k+5 grid at 24 fps."""
-        n = max(5, int(num_frames))
-        while n % 17 != 5:
+    def _align_minimax_h3_frames(
+        num_frames: int, frame_step: int = 17, frame_offset: int = 5
+    ) -> int:
+        """Snap a frame count up to the configured MiniMax-H3 frame grid."""
+        step = max(1, int(frame_step))
+        offset = max(0, int(frame_offset)) % step
+        n = max(1, int(num_frames))
+        while (n - offset) % step != 0:
             n += 1
         return n
 
@@ -1921,6 +1925,8 @@ class ComfyUIClient:
         model_variant: str = "official",
         video_names: Optional[List[str]] = None,
         audio_names: Optional[List[str]] = None,
+        frame_step: int = 17,
+        frame_offset: int = 5,
     ) -> Optional[Dict[str, Any]]:
         """
         Build MiniMax-H3 Cloud R2V workflow — reference-to-video (+audio).
@@ -1937,7 +1943,7 @@ class ComfyUIClient:
         carries the full list and is preferred. The legacy name is prepended
         only when it is not already present.
         """
-        length = self._align_minimax_h3_frames(num_frames)
+        length = self._align_minimax_h3_frames(num_frames, frame_step, frame_offset)
         if seed < 0:
             seed = random.randint(0, 2**31 - 1)
 
@@ -2051,6 +2057,8 @@ class ComfyUIClient:
         quality_mode: str = "full",
         video_names: Optional[List[str]] = None,
         audio_names: Optional[List[str]] = None,
+        frame_step: int = 17,
+        frame_offset: int = 5,
     ) -> Optional[Dict[str, Any]]:
         """
         Build MiniMax-H3 local (Windows PC ComfyUI) R2V workflow.
@@ -2078,6 +2086,8 @@ class ComfyUIClient:
             quality_mode=quality_mode,
             video_names=video_names,
             audio_names=audio_names,
+            frame_step=frame_step,
+            frame_offset=frame_offset,
         )
 
     def queue_prompt(self, workflow: Dict[str, Any]) -> Optional[str]:

@@ -11,7 +11,7 @@ import useGeneration from '../../hooks/useGeneration'
 import { sendClientLog } from '../../logging'
 import { useAuth } from '../../contexts/AuthContext'
 import { useNSFW } from '../../contexts/NSFWContext'
-import { h3FramesForDuration } from '../../utils/h3Frames'
+import { h3FrameGrid, h3FramesForDuration } from '../../utils/h3Frames'
 import {
   DEFAULT_H3_CONFIG,
   h3CreditCost,
@@ -224,17 +224,25 @@ export default function VideoToVideoTool({
     [h3Config, modelMode]
   )
   const modeIsFree = h3ModeIsFree(modeTiers)
+  const frameBounds = useMemo(() => h3FrameGrid(h3Config), [h3Config])
+  const referenceLimitExceeded =
+    refImages.length > h3Config.max_reference_images ||
+    refVideos.length > h3Config.max_reference_videos ||
+    refAudios.length > h3Config.max_reference_audios ||
+    totalReferences > h3Config.max_reference_total
+  const referenceLimitMessage =
+    `Too many reference files — use at most ${h3Config.max_reference_images} images, ` +
+    `${h3Config.max_reference_videos} videos, ${h3Config.max_reference_audios} audio clips and ` +
+    `${h3Config.max_reference_total} files in total`
   const sequenceActive =
     !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
   const canSubmit =
     hasVisualReference &&
-    totalReferences <= h3Config.max_reference_total &&
-    refImages.length <= h3Config.max_reference_images &&
-    refVideos.length <= h3Config.max_reference_videos &&
-    refAudios.length <= h3Config.max_reference_audios &&
+    !referenceLimitExceeded &&
     !busy &&
     !sequenceActive
-  const canSubmitSequence = hasVisualReference && !busy && !sequenceActive
+  const canSubmitSequence =
+    hasVisualReference && !referenceLimitExceeded && !busy && !sequenceActive
   const estimatedSequenceCredits = useMemo(
     () =>
       scenes.reduce(
@@ -281,7 +289,7 @@ export default function VideoToVideoTool({
           )
         )
         setFrames((prev) =>
-          prev === DEFAULT_H3_CONFIG.min_frames ? next.min_frames : prev
+          prev === DEFAULT_H3_CONFIG.min_frames ? h3FrameGrid(next).min : prev
         )
       } catch {
         // Fall back to the defaults when configuration cannot be fetched.
@@ -605,17 +613,8 @@ export default function VideoToVideoTool({
       setError('Add at least one reference image or video')
       return
     }
-    if (
-      refImages.length > h3Config.max_reference_images ||
-      refVideos.length > h3Config.max_reference_videos ||
-      refAudios.length > h3Config.max_reference_audios ||
-      totalReferences > h3Config.max_reference_total
-    ) {
-      setError(
-        `Too many reference files — use at most ${h3Config.max_reference_images} images, ` +
-        `${h3Config.max_reference_videos} videos, ${h3Config.max_reference_audios} audio clips and ` +
-        `${h3Config.max_reference_total} files in total`
-      )
+    if (referenceLimitExceeded) {
+      setError(referenceLimitMessage)
       return
     }
 
@@ -637,7 +636,7 @@ export default function VideoToVideoTool({
         input_images: inputImages,
         input_audios: inputAudios,
         prompt: prompt.trim() || h3Config.default_prompt,
-        frames: Number(frames) || h3Config.min_frames,
+        frames: Number(frames) || frameBounds.min,
         fps: h3Config.fps,
         aspect_ratio: aspectRatio,
         megapixels: parseFloat(megapixels),
@@ -688,13 +687,17 @@ export default function VideoToVideoTool({
   }
 
   const handleSequenceSubmit = async () => {
-    if (busy || submittingRef.current) return
+    if (busy || submittingRef.current || sequenceActive) return
     if (!user) {
       requestLogin('Log in to generate videos')
       return
     }
     if (!hasVisualReference) {
       setError('Add at least one reference image or video')
+      return
+    }
+    if (referenceLimitExceeded) {
+      setError(referenceLimitMessage)
       return
     }
     if (scenes.length < h3Config.min_scenes) {
@@ -1454,7 +1457,7 @@ export default function VideoToVideoTool({
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
               <label className="grok-section-label">
                 Frames
-                <InfoTooltip text={`MiniMax-H3 snaps the frame count to its configured ${h3Config.frame_step}k+${h3Config.frame_offset} grid at ${h3Config.fps} fps; the configured range is ${h3Config.min_frames}–${h3Config.max_frames} frames.`} />
+                <InfoTooltip text={`MiniMax-H3 snaps the frame count to its configured ${h3Config.frame_step}k+${h3Config.frame_offset} grid at ${h3Config.fps} fps; the effective range is ${frameBounds.min}–${frameBounds.max} frames.`} />
               </label>
               <span className="nav-badge" style={{ fontSize: '0.8rem' }}>
                 {frames}f · ~{(frames / h3Config.fps).toFixed(1)}s · {h3Config.fps} fps fixed
@@ -1463,8 +1466,8 @@ export default function VideoToVideoTool({
           <div style={{ position: 'relative', height: '24px', marginBottom: '8px' }}>
             <input
                 type="range"
-                min={h3Config.min_frames}
-                max={h3Config.max_frames}
+                min={frameBounds.min}
+                max={frameBounds.max}
                 step={h3Config.frame_step}
               value={frames}
               onChange={(e) => setFrames(parseInt(e.target.value, 10))}
@@ -1487,7 +1490,7 @@ export default function VideoToVideoTool({
                   top: 0,
                   left: 0,
                     height: '100%',
-                    width: `${((frames - h3Config.min_frames) / Math.max(1, h3Config.max_frames - h3Config.min_frames)) * 100}%`,
+                    width: `${((frames - frameBounds.min) / Math.max(1, frameBounds.max - frameBounds.min)) * 100}%`,
                   backgroundColor: 'var(--accent-color, #a78bfa)',
                   borderRadius: '2px',
                 }}
@@ -1497,15 +1500,15 @@ export default function VideoToVideoTool({
           <input
               className="form-input"
               type="number"
-              min={h3Config.min_frames}
-              max={h3Config.max_frames}
+              min={frameBounds.min}
+              max={frameBounds.max}
               step={h3Config.frame_step}
             value={frames}
             onChange={(e) => {
                 const v = parseInt(e.target.value, 10)
                 if (!Number.isNaN(v)) {
                   // Snap to the configured grid and clamp to the valid range
-                  let f = Math.min(h3Config.max_frames, Math.max(h3Config.min_frames, v))
+                  let f = Math.min(frameBounds.max, Math.max(frameBounds.min, v))
                   while (
                     (((f - h3Config.frame_offset) % h3Config.frame_step) +
                       h3Config.frame_step) %

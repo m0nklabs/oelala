@@ -179,6 +179,27 @@ class H3Config:
                 return tier.credits
         raise RuntimeError(f"No H3 credit tier matched {frames} frames")
 
+    @property
+    def min_grid_frames(self) -> int:
+        """Lowest frame count at or above min_frames on the configured grid."""
+        return self.min_frames + (
+            (self.frame_offset - self.min_frames) % self.frame_step
+        )
+
+    @property
+    def max_grid_frames(self) -> int:
+        """Highest frame count at or below max_frames on the configured grid."""
+        return self.max_frames - (
+            (self.max_frames - self.frame_offset) % self.frame_step
+        )
+
+    def snap_frames(self, frames: int | float) -> int:
+        """Align a frame count up to the configured grid and clamp to it."""
+        value = max(1, math.ceil(float(frames)))
+        while (value - self.frame_offset) % self.frame_step != 0:
+            value += 1
+        return min(self.max_grid_frames, max(self.min_grid_frames, value))
+
     def to_public_dict(self) -> dict[str, Any]:
         return {
             "fps": self.fps,
@@ -186,6 +207,8 @@ class H3Config:
             "frame_offset": self.frame_offset,
             "min_frames": self.min_frames,
             "max_frames": self.max_frames,
+            "min_grid_frames": self.min_grid_frames,
+            "max_grid_frames": self.max_grid_frames,
             "min_scene_seconds": self.min_scene_seconds,
             "max_scene_seconds": self.max_scene_seconds,
             "default_scene_seconds": self.default_scene_seconds,
@@ -292,6 +315,13 @@ def get_h3_config() -> H3Config:
         raise ValueError("H3_FRAME_OFFSET must be smaller than H3_FRAME_STEP")
     if max_frames < min_frames:
         raise ValueError("H3_MAX_FRAMES must be >= H3_MIN_FRAMES")
+    min_grid = min_frames + ((frame_offset - min_frames) % frame_step)
+    max_grid = max_frames - ((max_frames - frame_offset) % frame_step)
+    if min_grid > max_grid:
+        raise ValueError(
+            "H3_MIN_FRAMES/H3_MAX_FRAMES must include at least one frame "
+            "on the H3 frame grid"
+        )
     if max_scene_seconds < min_scene_seconds:
         raise ValueError("H3_SCENE_MAX_SECONDS must be >= H3_SCENE_MIN_SECONDS")
     if not min_scene_seconds <= default_scene_seconds <= max_scene_seconds:

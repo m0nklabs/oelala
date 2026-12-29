@@ -56,6 +56,7 @@ def test_h3_config_defaults_and_credit_tiers():
     assert cfg.max_reference_raw_bytes == 190 * 1024 * 1024
     assert cfg.sequence_finalize_attempts == 3
     assert cfg.sequence_finalize_retry_seconds == 2.0
+    assert (cfg.min_grid_frames, cfg.max_grid_frames) == (124, 362)
     assert cfg.credits_for_frames("cloud", 124) == 5
     assert cfg.credits_for_frames("cloud", 210) == 8
     assert cfg.credits_for_frames("cloud", 211) == 15
@@ -68,6 +69,7 @@ def test_h3_config_defaults_and_credit_tiers():
     )
     public = cfg.to_public_dict()
     assert public["max_reference_images"] == 9
+    assert (public["min_grid_frames"], public["max_grid_frames"]) == (124, 362)
     assert public["credit_tiers"]["cloud"][-1] == {
         "max_frames": None,
         "credits": 15,
@@ -226,8 +228,18 @@ def test_reference_and_scene_limits_follow_env(monkeypatch):
     monkeypatch.setenv("H3_FRAME_OFFSET", "3")
     monkeypatch.setenv("H3_MIN_FRAMES", "50")
     monkeypatch.setenv("H3_MAX_FRAMES", "100")
-    assert snap_h3_frames(4) == 50
+    assert snap_h3_frames(4) == 53
     assert snap_h3_frames(7) == 73
+    assert snap_h3_frames(10) == 93
+
+
+def test_h3_config_rejects_grid_with_no_valid_frames(monkeypatch):
+    monkeypatch.setenv("H3_FRAME_STEP", "10")
+    monkeypatch.setenv("H3_FRAME_OFFSET", "3")
+    monkeypatch.setenv("H3_MIN_FRAMES", "50")
+    monkeypatch.setenv("H3_MAX_FRAMES", "52")
+    with pytest.raises(ValueError, match="at least one frame"):
+        get_h3_config()
 
 
 def test_adapters_use_runtime_constraints_and_credits(monkeypatch):
@@ -249,7 +261,7 @@ def test_adapters_use_runtime_constraints_and_credits(monkeypatch):
     for adapter in (cloud, local):
         constraints = adapter.constraints()
         assert constraints.allowed_fps == [16]
-        assert constraints.max_frames == 100
+        assert constraints.max_frames == 90
         assert constraints.max_input_images == 2
         assert constraints.max_input_videos == 1
         assert constraints.max_input_audios == 1

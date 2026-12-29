@@ -161,8 +161,11 @@ When touching an area, read its detail-skill:
       failures cancel pending scenes, and the frontend sequence poll clears its error on
       recovery and releases a 404 sequence. Sequence scenes use `get_h3_config().fps`; the router
       enforces `max_total_input_bytes` before credits, GET re-signs stored sequence result URLs,
-      and ffmpeg preflight requires an executable. R2V `input_types` is an auto-match hint only;
-      explicit `adapter_hint` dispatch with audio is covered through the real router.
+        and ffmpeg preflight requires an executable. R2V `input_types` is an auto-match hint only;
+        explicit `adapter_hint` dispatch with audio is covered through the real router. List-capable
+        adapters count legacy singular references even when a type cap is 0; grid bounds are
+        aligned before clamping and passed to the R2V workflow builders; finalize writes/cleanup
+        run off the event loop; sequence submit rechecks runtime reference limits.
       `post_audio_file` is not a generation reference in
       `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
       `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report

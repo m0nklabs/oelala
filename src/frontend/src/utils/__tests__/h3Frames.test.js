@@ -5,6 +5,7 @@ import {
   H3_MAX_FRAMES,
   H3_MIN_DURATION,
   H3_MIN_FRAMES,
+  h3FrameGrid,
   snapH3Frames,
   h3FramesForDuration,
 } from '../h3Frames'
@@ -47,4 +48,19 @@ describe('MiniMax-H3 frame grid', () => {
       expect(h3FramesForDuration(value)).toBe(124)
     }
   )
+
+  it('aligns off-grid bounds before clamping durations', () => {
+    const config = {
+      fps: 24,
+      frame_step: 10,
+      frame_offset: 3,
+      min_frames: 50,
+      max_frames: 100,
+    }
+    expect(h3FrameGrid(config)).toMatchObject({ min: 53, max: 93 })
+    expect(h3FramesForDuration(1, config)).toBe(53)
+    expect(h3FramesForDuration(3, config)).toBe(73)
+    expect(h3FramesForDuration(10, config)).toBe(93)
+    expect(h3FramesForDuration(NaN, config)).toBe(53)
+  })
 })

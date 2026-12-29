@@ -375,16 +375,18 @@ class GenerationRouter:
         image_values = [value for value in req.input_images if value]
         video_values = [value for value in req.input_videos if value]
         audio_values = [value for value in req.input_audios if value]
+        count_legacy_videos = c.max_input_videos > 0 or c.supports_reference_lists
+        count_legacy_audios = c.max_input_audios > 0 or c.supports_reference_lists
         video_count = len(video_values)
         if (
-            c.max_input_videos
+            count_legacy_videos
             and req.input_video
             and req.input_video not in video_values
         ):
             video_count += 1
         audio_count = len(audio_values)
         if (
-            c.max_input_audios
+            count_legacy_audios
             and req.input_audio
             and req.input_audio not in audio_values
         ):
@@ -417,13 +419,13 @@ class GenerationRouter:
                 list(image_values) + list(video_values) + list(audio_values)
             )
             if (
-                c.max_input_videos
+                count_legacy_videos
                 and req.input_video
                 and req.input_video not in video_values
             ):
                 reference_values.append(req.input_video)
             if (
-                c.max_input_audios
+                count_legacy_audios
                 and req.input_audio
                 and req.input_audio not in audio_values
             ):

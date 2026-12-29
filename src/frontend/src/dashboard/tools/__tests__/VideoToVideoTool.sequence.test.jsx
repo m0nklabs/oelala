@@ -74,6 +74,7 @@ const switchToSequence = () => {
           let h3ConfigResponse
           let sequenceStatusResponses
           let sequencePostGate
+          let h3ConfigGate
 
     beforeEach(() => {
       window.sessionStorage.clear()
@@ -82,10 +83,14 @@ const switchToSequence = () => {
             h3ConfigResponse = null
             sequenceStatusResponses = []
             sequencePostGate = null
+            h3ConfigGate = null
       apiFetchMock.mockReset()
       apiFetchMock.mockImplementation(async (url, options) => {
         if (url === '/loras') return jsonResponse({})
-        if (url === '/v2/h3/config') return jsonResponse(h3ConfigResponse || {})
+          if (url === '/v2/h3/config') {
+            if (h3ConfigGate) return h3ConfigGate
+            return jsonResponse(h3ConfigResponse || {})
+          }
         if (url === '/v2/h3/sequence' && options?.method === 'POST') {
           postBodies.push(JSON.parse(options.body))
           if (sequencePostGate) return sequencePostGate
@@ -373,5 +378,33 @@ const switchToSequence = () => {
           })
         )
         await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+      })
+
+      it('disables sequence submit when runtime config lowers reference limits', async () => {
+        let resolveConfig
+        h3ConfigGate = new Promise((resolve) => {
+          resolveConfig = resolve
+        })
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        addImage(container)
+        switchToSequence()
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+        expect(generate.disabled).toBe(false)
+
+        resolveConfig(
+          jsonResponse({
+            max_reference_images: 1,
+            max_reference_total: 1,
+          })
+        )
+        await waitFor(() => expect(generate.disabled).toBe(true))
+        expect(screen.getByText('2/1 files')).toBeTruthy()
       })
     })

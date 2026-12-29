@@ -12420,7 +12420,7 @@ async def _h3_sequence_finalize(sequence_id: str, user: User) -> dict:
             if not video_bytes:
                 raise RuntimeError(f"Scene {idx + 1} video is empty")
             scene_path = tempdir / f"scene_{idx:02d}.mp4"
-            scene_path.write_bytes(video_bytes)
+            await asyncio.to_thread(scene_path.write_bytes, video_bytes)
             input_paths.append(scene_path)
 
         final_name = (
@@ -12463,7 +12463,7 @@ async def _h3_sequence_finalize(sequence_id: str, user: User) -> dict:
             "size_bytes": output_path.stat().st_size,
         }
     finally:
-        shutil.rmtree(tempdir, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, tempdir, ignore_errors=True)
 
 
 async def _h3_sequence_finalize_with_retry(

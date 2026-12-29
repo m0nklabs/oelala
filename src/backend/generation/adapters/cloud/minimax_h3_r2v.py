@@ -90,7 +90,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             max_height=1920,
             min_width=256,
             min_height=256,
-            max_frames=cfg.max_frames,
+            max_frames=cfg.max_grid_frames,
             resolution_step=32,
             resolution_presets=[],  # H3 sizes are set via megapixels, not named presets
             aspect_ratios=[
@@ -116,6 +116,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             max_input_audios=cfg.max_reference_audios,
             max_total_inputs=cfg.max_reference_total,
             max_total_input_bytes=cfg.max_reference_total_bytes,
+            supports_reference_lists=True,
             requires_visual_reference=True,
             allowed_fps=[cfg.fps],
         )
@@ -142,7 +143,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             ref_image_names=ref_image_names,
             width=req.width or 1344,
             height=req.height or 768,
-            num_frames=req.frames or cfg.min_frames,
+            num_frames=cfg.snap_frames(req.frames or cfg.min_frames),
             fps=req.fps or cfg.fps,
             seed=req.seed,
             steps=req.steps or 20,
@@ -153,6 +154,8 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             model_variant=req.model_variant or "official",
             video_names=video_names,
             audio_names=audio_names,
+            frame_step=cfg.frame_step,
+            frame_offset=cfg.frame_offset,
         )
 
     def cost(self, req: GenerationRequest) -> int:
@@ -217,7 +220,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             "prompt": req.prompt[:100],
             "job_type": "minimax_h3_r2v",
             "model": "minimax_h3",
-            "num_frames": req.frames or cfg.min_frames,
+            "num_frames": cfg.snap_frames(req.frames or cfg.min_frames),
             "steps": req.steps or 20,
             "cfg": req.cfg or 1.0,
             "fps": req.fps or cfg.fps,
