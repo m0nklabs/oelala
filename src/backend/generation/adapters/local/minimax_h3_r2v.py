@@ -21,6 +21,7 @@ import uuid
 from typing import Any
 
 from ...adapter import GenerationAdapter, ProgressCallback
+from ...h3_config import get_h3_config
 from ...reference_inputs import (
     data_url_extension,
     normalize_minimax_h3_references,
@@ -61,12 +62,13 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
         self._get_comfyui = comfyui_client_fn
 
     def constraints(self) -> AdapterConstraints:
+        cfg = get_h3_config()
         return AdapterConstraints(
             max_width=1920,
             max_height=1920,
             min_width=256,
             min_height=256,
-            max_frames=362,
+            max_frames=cfg.max_frames,
             resolution_step=32,
             resolution_presets=[],
             aspect_ratios=[
@@ -87,12 +89,12 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
             max_loras=5,
             supports_lightning=False,
             supports_negative_prompt=False,
-            max_input_images=9,
-            max_input_videos=3,
-            max_input_audios=3,
-            max_total_inputs=12,
+            max_input_images=cfg.max_reference_images,
+            max_input_videos=cfg.max_reference_videos,
+            max_input_audios=cfg.max_reference_audios,
+            max_total_inputs=cfg.max_reference_total,
             requires_visual_reference=True,
-            allowed_fps=[24],
+            allowed_fps=[cfg.fps],
         )
 
     @staticmethod
@@ -122,6 +124,7 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
         if self._get_comfyui is None:
             raise RuntimeError("ComfyUI client not available")
         comfyui = self._get_comfyui()
+        cfg = get_h3_config()
         lora_configs = (
             [lr.model_dump(exclude_none=True) for lr in req.loras]
             if req.loras
@@ -132,8 +135,8 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
             video_names=video_names or [],
             ref_image_names=ref_image_names or [],
             audio_names=audio_names or [],
-            num_frames=req.frames or 124,
-            fps=req.fps or 24,
+            num_frames=req.frames or cfg.min_frames,
+            fps=req.fps or cfg.fps,
             seed=req.seed,
             steps=req.steps or 20,
             aspect_ratio=req.aspect_ratio or "16:9",
@@ -143,8 +146,8 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
         )
 
     def cost(self, req: GenerationRequest) -> int:
-        # Local Windows-PC H3 R2V is free; the UI promises "no credits".
-        return 0
+        cfg = get_h3_config()
+        return cfg.credits_for_frames("local", req.frames or cfg.min_frames)
 
     async def execute(
         self,
@@ -156,6 +159,7 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
         client = self._get_comfyui()
         if client is None:
             raise RuntimeError("No enabled local ComfyUI backend for minimax_h3")
+        cfg = get_h3_config()
 
         images, videos, audios = normalize_minimax_h3_references(req)
 
@@ -249,8 +253,8 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
             credits_used=0,
             adapter_name=self.name,
             meta={
-                "frames": req.frames or 124,
-                "fps": req.fps or 24,
+                "frames": req.frames or cfg.min_frames,
+                "fps": req.fps or cfg.fps,
                 "videos": video_names,
                 "video": video_names[0] if video_names else None,
                 "ref_images": ref_image_names,

@@ -711,6 +711,7 @@ app.include_router(tool_profiles_router)  # Tool settings at /api/settings/*
 
 # V2 Unified Generation API
 from src.backend.generation.v2_api import router as v2_generation_router
+from src.backend.generation.h3_config import get_h3_config
 from src.backend.generation.h3_sequence import (
     H3SequenceRequest,
     H3SequenceStore,
@@ -12473,10 +12474,10 @@ async def _run_h3_sequence(
     try:
         if _v2_gen_router is None or _h3_sequence_store is None:
             raise RuntimeError("H3 sequence service is not initialized")
-        poll_interval = max(0.5, float(os.getenv("H3_SEQUENCE_POLL_INTERVAL", "2")))
-        scene_timeout = max(
-            30, int(os.getenv("H3_SEQUENCE_SCENE_TIMEOUT_SECONDS", "3600"))
-        )
+        cfg = get_h3_config()
+        poll_interval = cfg.sequence_poll_interval_seconds
+        scene_timeout = cfg.sequence_scene_timeout_seconds
+        missing_grace = cfg.sequence_missing_grace_seconds
         state = _h3_sequence_store.get(sequence_id)
         if not state:
             raise RuntimeError("H3 sequence state disappeared")
@@ -12533,7 +12534,7 @@ async def _run_h3_sequence(
                     )
                 if completion == "active":
                     last_seen = now
-                elif completion == "missing" and now - last_seen > 60:
+                elif completion == "missing" and now - last_seen > missing_grace:
                     raise RuntimeError(f"Scene {idx + 1} disappeared from job tracking")
                 await asyncio.sleep(poll_interval)
 
@@ -12599,6 +12600,12 @@ async def _run_h3_sequence(
         _h3_sequence_fail(sequence_id, str(exc), current_index)
     finally:
         _h3_sequence_tasks.pop(sequence_id, None)
+
+
+@app.get("/v2/h3/config")
+async def get_h3_public_config():
+    """Runtime H3 configuration consumed by the frontend."""
+    return get_h3_config().to_public_dict()
 
 
 @app.post("/v2/h3/sequence")

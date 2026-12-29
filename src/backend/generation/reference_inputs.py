@@ -9,15 +9,8 @@ same requests.
 
 from __future__ import annotations
 
-import os
-
+from .h3_config import get_h3_config
 from .types import GenerationRequest
-
-MINIMAX_H3_MAX_REF_IMAGES = 9
-MINIMAX_H3_MAX_REF_VIDEOS = 3
-MINIMAX_H3_MAX_REF_AUDIOS = 3
-MINIMAX_H3_MAX_REF_TOTAL = 12
-DEFAULT_MAX_TOTAL_ENCODED_BYTES = 256 * 1024 * 1024
 
 _MIME_EXTENSIONS = {
     "image/jpeg": ".jpg",
@@ -59,17 +52,8 @@ def data_url_extension(value: str, default: str) -> str:
 
 
 def max_reference_total_bytes() -> int:
-    """Encoded-size cap for all shared reference data URLs (env-overridable)."""
-    raw = os.getenv("H3_REFERENCE_MAX_TOTAL_BYTES", "").strip()
-    if raw:
-        try:
-            value = int(raw)
-            if value > 0:
-                return value
-        except ValueError:
-            # Invalid override falls through to the default below.
-            pass
-    return DEFAULT_MAX_TOTAL_ENCODED_BYTES
+    """Encoded-size cap for all shared reference data URLs."""
+    return get_h3_config().max_reference_total_bytes
 
 
 def normalize_minimax_h3_references(
@@ -90,26 +74,27 @@ def normalize_minimax_h3_references(
     if req.input_audio and req.input_audio not in audios:
         audios.insert(0, req.input_audio)
 
-    if len(images) > MINIMAX_H3_MAX_REF_IMAGES:
+    cfg = get_h3_config()
+    if len(images) > cfg.max_reference_images:
         raise ValueError(
             f"MiniMax-H3 reference-to-video accepts at most "
-            f"{MINIMAX_H3_MAX_REF_IMAGES} reference images (got {len(images)})"
+            f"{cfg.max_reference_images} reference images (got {len(images)})"
         )
-    if len(videos) > MINIMAX_H3_MAX_REF_VIDEOS:
+    if len(videos) > cfg.max_reference_videos:
         raise ValueError(
             f"MiniMax-H3 reference-to-video accepts at most "
-            f"{MINIMAX_H3_MAX_REF_VIDEOS} reference videos (got {len(videos)})"
+            f"{cfg.max_reference_videos} reference videos (got {len(videos)})"
         )
-    if len(audios) > MINIMAX_H3_MAX_REF_AUDIOS:
+    if len(audios) > cfg.max_reference_audios:
         raise ValueError(
             f"MiniMax-H3 reference-to-video accepts at most "
-            f"{MINIMAX_H3_MAX_REF_AUDIOS} reference audio clips (got {len(audios)})"
+            f"{cfg.max_reference_audios} reference audio clips (got {len(audios)})"
         )
     total = len(images) + len(videos) + len(audios)
-    if total > MINIMAX_H3_MAX_REF_TOTAL:
+    if total > cfg.max_reference_total:
         raise ValueError(
             f"MiniMax-H3 reference-to-video accepts at most "
-            f"{MINIMAX_H3_MAX_REF_TOTAL} reference files in total (got {total})"
+            f"{cfg.max_reference_total} reference files in total (got {total})"
         )
     if not images and not videos:
         raise ValueError(
@@ -117,7 +102,7 @@ def normalize_minimax_h3_references(
             "image or video (audio cannot be used on its own)"
         )
     encoded_bytes = sum(len(value) for value in images + videos + audios)
-    max_bytes = max_reference_total_bytes()
+    max_bytes = cfg.max_reference_total_bytes
     if encoded_bytes > max_bytes:
         raise ValueError(
             "MiniMax-H3 reference media is too large: "

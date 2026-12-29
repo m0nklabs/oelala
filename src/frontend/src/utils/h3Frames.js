@@ -13,19 +13,32 @@ export const H3_MIN_FRAMES = 124
 export const H3_MIN_DURATION = 5
 export const H3_MAX_FRAMES = 362
 export const H3_MAX_DURATION = 15
+export const H3_FRAME_STEP = 17
+export const H3_FRAME_OFFSET = 5
 
-export const snapH3Frames = (n) => {
-  if (!Number.isFinite(n)) return H3_MIN_FRAMES
-  let f = Math.max(5, Math.ceil(n))
-  while (f % 17 !== 5) f += 1
+const configNumber = (value, fallback) => {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+export const snapH3Frames = (n, config = {}) => {
+  const minFrames = configNumber(config.min_frames, H3_MIN_FRAMES)
+  const step = configNumber(config.frame_step, H3_FRAME_STEP)
+  const offset = configNumber(config.frame_offset, H3_FRAME_OFFSET)
+  if (!Number.isFinite(n)) return minFrames
+  let f = Math.max(1, Math.ceil(n))
+  while ((((f - offset) % step) + step) % step !== 0) f += 1
   return f
 }
 
 // Clamp to the model's trained range of 124–362 frames (≈5.2–15.1s at 24 fps).
-export const h3FramesForDuration = (duration) => {
-  if (!Number.isFinite(duration)) return H3_MIN_FRAMES
+export const h3FramesForDuration = (duration, config = {}) => {
+  const fps = configNumber(config.fps, H3_FPS)
+  const minFrames = configNumber(config.min_frames, H3_MIN_FRAMES)
+  const maxFrames = configNumber(config.max_frames, H3_MAX_FRAMES)
+  if (!Number.isFinite(duration)) return minFrames
   return Math.min(
-    H3_MAX_FRAMES,
-    Math.max(H3_MIN_FRAMES, snapH3Frames(duration * H3_FPS))
+    maxFrames,
+    Math.max(minFrames, snapH3Frames(duration * fps, config))
   )
 }

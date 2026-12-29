@@ -63,17 +63,20 @@ const switchToSequence = () => {
   fireEvent.click(screen.getByRole('button', { name: /Multi-scene sequence/i }))
 }
 
-describe('VideoToVideoTool H3 sequence mode', () => {
-  let postBodies
-  let sequenceResponse
+  describe('VideoToVideoTool H3 sequence mode', () => {
+    let postBodies
+    let sequenceResponse
+    let h3ConfigResponse
 
-  beforeEach(() => {
-    window.sessionStorage.clear()
-    postBodies = []
-    sequenceResponse = null
-    apiFetchMock.mockReset()
-    apiFetchMock.mockImplementation(async (url, options) => {
-      if (url === '/loras') return jsonResponse({})
+    beforeEach(() => {
+      window.sessionStorage.clear()
+      postBodies = []
+      sequenceResponse = null
+      h3ConfigResponse = null
+      apiFetchMock.mockReset()
+      apiFetchMock.mockImplementation(async (url, options) => {
+        if (url === '/loras') return jsonResponse({})
+        if (url === '/v2/h3/config') return jsonResponse(h3ConfigResponse || {})
       if (url === '/v2/h3/sequence' && options?.method === 'POST') {
         postBodies.push(JSON.parse(options.body))
         return jsonResponse({
@@ -208,6 +211,47 @@ describe('VideoToVideoTool H3 sequence mode', () => {
       expect(
         screen.getByRole('button', { name: /Generate Sequence.*local, no credits/ })
       ).toBeTruthy()
+    })
+
+    it('uses runtime H3 config for limits, scene bounds and credits', async () => {
+      h3ConfigResponse = {
+        min_scenes: 2,
+        max_scenes: 3,
+        min_scene_seconds: 6,
+        max_scene_seconds: 8,
+        default_scene_seconds: 6,
+        max_reference_images: 2,
+        max_reference_videos: 1,
+        max_reference_audios: 1,
+        max_reference_total: 3,
+        credit_tiers: {
+          local: [{ max_frames: null, credits: 2 }],
+          cloud: [{ max_frames: null, credits: 9 }],
+        },
+      }
+      render(<VideoToVideoTool />)
+      switchToSequence()
+
+      await waitFor(() => expect(screen.getByText('2/3 scenes')).toBeTruthy())
+      expect(
+        screen.getByText(/Combine up to 2 pictures, 1 videos and 1 audio clips \(3 files total\)/)
+      ).toBeTruthy()
+      expect(screen.getByText('0/3 files')).toBeTruthy()
+      expect(screen.getByLabelText('Scene 1 duration').value).toBe('6')
+      expect(
+        screen.getByText(
+          (_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 18 credits')
+        )
+      ).toBeTruthy()
+      expect(screen.getAllByText('8s · 192f · ~9 credits').length).toBeGreaterThan(0)
+
+      fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
+      expect(
+        screen.getByText(
+          (_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 4 credits')
+        )
+      ).toBeTruthy()
+      expect(screen.queryByText(/no credits/)).toBeNull()
     })
 
     it('requires a visual reference and prompts before starting a sequence', () => {

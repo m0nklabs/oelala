@@ -16,6 +16,7 @@ import uuid
 from typing import Any
 
 from ...adapter import GenerationAdapter, ProgressCallback
+from ...h3_config import get_h3_config
 from ...reference_inputs import (
     data_url_extension,
     normalize_minimax_h3_references,
@@ -83,12 +84,13 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
         self._get_comfyui = comfyui_client_fn
 
     def constraints(self) -> AdapterConstraints:
+        cfg = get_h3_config()
         return AdapterConstraints(
             max_width=1920,  # 2K via the official MP selector (2.0 MP @16:9 → 1920×1088)
             max_height=1920,
             min_width=256,
             min_height=256,
-            max_frames=362,  # trained range is ~124-362 at 24 fps
+            max_frames=cfg.max_frames,
             resolution_step=32,
             resolution_presets=[],  # H3 sizes are set via megapixels, not named presets
             aspect_ratios=[
@@ -109,18 +111,19 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             max_loras=5,
             supports_lightning=False,
             supports_negative_prompt=False,  # MiniMax-H3 has no negative prompt
-            max_input_images=9,
-            max_input_videos=3,
-            max_input_audios=3,
-            max_total_inputs=12,
+            max_input_images=cfg.max_reference_images,
+            max_input_videos=cfg.max_reference_videos,
+            max_input_audios=cfg.max_reference_audios,
+            max_total_inputs=cfg.max_reference_total,
             requires_visual_reference=True,
-            allowed_fps=[24],
+            allowed_fps=[cfg.fps],
         )
 
     def build_workflow(self, req: GenerationRequest) -> dict:
         if self._get_comfyui is None:
             raise RuntimeError("ComfyUI client not available")
         comfyui = self._get_comfyui()
+        cfg = get_h3_config()
 
         lora_dicts = (
             [lr.model_dump(exclude_none=True) for lr in req.loras]
@@ -138,8 +141,8 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             ref_image_names=ref_image_names,
             width=req.width or 1344,
             height=req.height or 768,
-            num_frames=req.frames or 124,
-            fps=req.fps or 24,
+            num_frames=req.frames or cfg.min_frames,
+            fps=req.fps or cfg.fps,
             seed=req.seed,
             steps=req.steps or 20,
             aspect_ratio=req.aspect_ratio or "16:9",
@@ -153,13 +156,8 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
 
     def cost(self, req: GenerationRequest) -> int:
         """MiniMax-H3 R2V cost — same credit formula as H3 I2V."""
-        frames = req.frames or 124
-        if frames <= 124:
-            return 5
-        elif frames <= 210:
-            return 8
-        else:
-            return 15
+        cfg = get_h3_config()
+        return cfg.credits_for_frames("cloud", req.frames or cfg.min_frames)
 
     async def execute(
         self,
@@ -168,6 +166,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
     ) -> GenerationResult:
         prompt_id = str(uuid.uuid4())
         endpoint_id = os.getenv("RUNPOD_MINIMAX_H3_ENDPOINT_ID")
+        cfg = get_h3_config()
 
         if not endpoint_id:
             raise RuntimeError(
@@ -217,10 +216,10 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             "prompt": req.prompt[:100],
             "job_type": "minimax_h3_r2v",
             "model": "minimax_h3",
-            "num_frames": req.frames or 124,
+            "num_frames": req.frames or cfg.min_frames,
             "steps": req.steps or 20,
             "cfg": req.cfg or 1.0,
-            "fps": req.fps or 24,
+            "fps": req.fps or cfg.fps,
             "seed": req.seed,
             "compute_target": "cloud",
         }

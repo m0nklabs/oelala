@@ -20,20 +20,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from .h3_config import get_h3_config
 from .reference_inputs import normalize_minimax_h3_references
 from .types import GenerationRequest, LoraStackItem, MediaType, Operation
 
 logger = logging.getLogger(__name__)
-
-H3_FPS = 24
-H3_MIN_FRAMES = 124
-H3_MAX_FRAMES = 362
-H3_MIN_SCENE_SECONDS = 5.0
-H3_MAX_SCENE_SECONDS = 15.0
-H3_MIN_SCENES = 2
-H3_DEFAULT_MAX_SCENES = 8
 
 H3_SEQUENCE_ADAPTERS = {
     "minimax-h3-cloud-r2v",
@@ -44,14 +37,23 @@ H3_SEQUENCE_ADAPTERS = {
 class H3SequenceSceneInput(BaseModel):
     prompt: str = Field(min_length=1, max_length=8000)
     duration_seconds: float = Field(
-        default=H3_MIN_SCENE_SECONDS,
-        ge=H3_MIN_SCENE_SECONDS,
-        le=H3_MAX_SCENE_SECONDS,
+        default_factory=lambda: get_h3_config().default_scene_seconds
     )
+
+    @field_validator("duration_seconds")
+    @classmethod
+    def _duration_within_config(cls, value: float) -> float:
+        cfg = get_h3_config()
+        if value < cfg.min_scene_seconds or value > cfg.max_scene_seconds:
+            raise ValueError(
+                "duration_seconds must be between "
+                f"{cfg.min_scene_seconds} and {cfg.max_scene_seconds}"
+            )
+        return value
 
 
 class H3SequenceRequest(BaseModel):
-    scenes: list[H3SequenceSceneInput] = Field(min_length=H3_MIN_SCENES)
+    scenes: list[H3SequenceSceneInput]
     input_images: list[str] = Field(default_factory=list)
     input_videos: list[str] = Field(default_factory=list)
     input_audios: list[str] = Field(default_factory=list)
@@ -67,32 +69,46 @@ class H3SequenceRequest(BaseModel):
     loras: list[LoraStackItem] = Field(default_factory=list)
     model_variant: Optional[str] = None
 
+    @field_validator("scenes")
+    @classmethod
+    def _minimum_scene_count(cls, value: list[H3SequenceSceneInput]):
+        cfg = get_h3_config()
+        if len(value) < cfg.min_scenes:
+            raise ValueError(
+                f"An H3 sequence needs at least {cfg.min_scenes} scenes "
+                f"(got {len(value)})"
+            )
+        return value
+
 
 def max_sequence_scenes() -> int:
     """Runtime scene cap; read on every request so env changes apply live."""
-    try:
-        value = int(os.getenv("H3_SEQUENCE_MAX_SCENES", str(H3_DEFAULT_MAX_SCENES)))
-    except ValueError:
-        value = H3_DEFAULT_MAX_SCENES
-    return max(H3_MIN_SCENES, value)
+    return get_h3_config().max_scenes
 
 
 def snap_h3_frames(duration_seconds: float) -> int:
-    """Snap a scene duration to the H3 17k+5 frame grid within 124..362."""
-    frames = math.ceil(float(duration_seconds) * H3_FPS)
-    frames = max(5, frames)
-    while frames % 17 != 5:
+    """Snap a scene duration to the configured H3 frame grid."""
+    cfg = get_h3_config()
+    frames = math.ceil(float(duration_seconds) * cfg.fps)
+    frames = max(1, frames)
+    while frames % cfg.frame_step != cfg.frame_offset:
         frames += 1
-    return min(H3_MAX_FRAMES, max(H3_MIN_FRAMES, frames))
+    return min(cfg.max_frames, max(cfg.min_frames, frames))
 
 
 def validate_h3_sequence_request(
     req: H3SequenceRequest,
 ) -> Tuple[list[str], list[str], list[str], list[dict[str, Any]]]:
     """Validate shared references and scenes; return refs + normalized scenes."""
-    if len(req.scenes) > max_sequence_scenes():
+    cfg = get_h3_config()
+    if len(req.scenes) < cfg.min_scenes:
         raise ValueError(
-            f"An H3 sequence accepts at most {max_sequence_scenes()} scenes "
+            f"An H3 sequence needs at least {cfg.min_scenes} scenes "
+            f"(got {len(req.scenes)})"
+        )
+    if len(req.scenes) > cfg.max_scenes:
+        raise ValueError(
+            f"An H3 sequence accepts at most {cfg.max_scenes} scenes "
             f"(got {len(req.scenes)})"
         )
     if req.adapter_hint not in H3_SEQUENCE_ADAPTERS:
@@ -288,8 +304,10 @@ class H3SequenceStore:
     would stitch them is gone.
     """
 
-    def __init__(self, state_file: str | Path, max_jobs: int = 50) -> None:
+    def __init__(self, state_file: str | Path, max_jobs: int | None = None) -> None:
         self.state_file = Path(state_file)
+        if max_jobs is None:
+            max_jobs = get_h3_config().sequence_max_jobs
         self.max_jobs = max(1, max_jobs)
         self._jobs: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()

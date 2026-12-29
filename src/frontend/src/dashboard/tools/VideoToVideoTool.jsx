@@ -12,26 +12,23 @@ import { sendClientLog } from '../../logging'
 import { useAuth } from '../../contexts/AuthContext'
 import { useNSFW } from '../../contexts/NSFWContext'
 import { h3FramesForDuration } from '../../utils/h3Frames'
+import {
+  DEFAULT_H3_CONFIG,
+  h3CreditCost,
+  h3ModeIsFree,
+  h3SceneDurationOptions,
+  mergeH3Config,
+} from '../../utils/h3Config'
 import MyMediaTool from './MyMediaTool'
 
 // ── MiniMax-H3 Reference-to-Video ───────────────────────────────────────────
 //
-// The user supplies up to 9 reference images, 3 reference videos and 3 audio
-// clips (12 files in total) plus an H3-style prompt. Both adapters (local
-// Windows-PC ComfyUI + RunPod cloud) send all media as base64 data URLs.
+// The user supplies reference images, videos and audio clips within the limits
+// returned by /v2/h3/config. Both adapters (local Windows-PC ComfyUI + RunPod
+// cloud) send all media as base64 data URLs.
 // A reference video's soundtrack counts as an audio reference before standalone
 // audio, matching the H3 Reference-to-Video node's label order.
 
-const MAX_REFERENCE_IMAGES = 9
-const MAX_REFERENCE_VIDEOS = 3
-const MAX_REFERENCE_AUDIOS = 3
-const MAX_REFERENCE_TOTAL = 12
-// Raw file bytes; base64 encoding expands this to ~256 MB for the backend's
-// encoded-size guard (H3_REFERENCE_MAX_TOTAL_BYTES).
-const MAX_REFERENCE_RAW_BYTES = 190 * 1024 * 1024
-const MIN_SEQUENCE_SCENES = 2
-const MAX_SEQUENCE_SCENES = 8
-const SEQUENCE_SCENE_SECONDS = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 const SEQUENCE_ACTIVE_STATUSES = ['queued', 'running', 'stitching']
 const SEQUENCE_SESSION_FIELD = 'oelala_h3_sequence_id'
 
@@ -45,42 +42,32 @@ const isSupportedAudio = (file) =>
   /^audio\//i.test(file.type || '') ||
   /\.(wav|mp3|flac|m4a|aac|ogg|opus)$/i.test(file.name || '')
 
-const REFERENCE_KINDS = {
+const referenceKindsFor = (config) => ({
   images: {
-    max: MAX_REFERENCE_IMAGES,
+    max: config.max_reference_images,
     label: 'reference images',
     formatError: 'Reference images must be PNG, JPEG or WebP',
     isSupported: isSupportedImage,
   },
   videos: {
-    max: MAX_REFERENCE_VIDEOS,
+    max: config.max_reference_videos,
     label: 'reference videos',
     formatError: 'Reference videos must be MP4, WebM, MOV, M4V, MKV or AVI',
     isSupported: isSupportedVideo,
   },
   audios: {
-    max: MAX_REFERENCE_AUDIOS,
+    max: config.max_reference_audios,
     label: 'reference audio clips',
     formatError: 'Reference audio must be WAV, MP3, FLAC, M4A, AAC, OGG or Opus',
     isSupported: isSupportedAudio,
   },
-}
+})
 
 const EMPTY_REFERENCES = { images: [], videos: [], audios: [] }
 
-const DEFAULT_PROMPT =
-  'Use the provided reference media to generate the target video; keep identities, motion, camera and sound coherent.'
-
-// R2V constraints (17k+5 frame grid, fixed 24 fps — same H3 contract as I2V)
-const MIN_FRAMES = 5
-const MAX_FRAMES = 362
-const FRAME_STEP = 17
-const DEFAULT_FRAMES = 124
-const FPS = 24
-
 const MODEL_MODES = [
-  { value: 'local', label: '🪟 Windows PC', desc: 'Reference-to-Video on your own Windows-PC ComfyUI (local, no credits)' },
-  { value: 'cloud', label: '☁️ RunPod', desc: 'Reference-to-Video via the cloud worker (80GB+ GPU, per-generation credits)' },
+  { value: 'local', label: '🪟 Windows PC', desc: 'Reference-to-Video on your own Windows-PC ComfyUI' },
+  { value: 'cloud', label: '☁️ RunPod', desc: 'Reference-to-Video via the cloud worker (80GB+ GPU)' },
 ]
 
 const ADAPTER_BY_MODE = {
@@ -127,11 +114,9 @@ const readFileAsDataUrl = (file) =>
     reader.readAsDataURL(file)
   })
 
-const sceneCost = (durationSeconds) => {
-  const frames = h3FramesForDuration(Number(durationSeconds))
-  if (frames <= 124) return 5
-  if (frames <= 210) return 8
-  return 15
+const sceneCost = (durationSeconds, config, tiers) => {
+  const frames = h3FramesForDuration(Number(durationSeconds), config)
+  return h3CreditCost(tiers, frames)
 }
 
 const parseApiError = async (res) => {
@@ -191,9 +176,9 @@ export default function VideoToVideoTool({
   // Single-clip vs multi-scene sequence mode. Scenes share the references and
   // settings above; each scene adds its own prompt and duration.
   const [generationMode, setGenerationMode] = useState('single')
-  const [scenes, setScenes] = useState([
-    { id: 1, prompt: '', durationSeconds: 5 },
-    { id: 2, prompt: '', durationSeconds: 5 },
+  const [scenes, setScenes] = useState(() => [
+    { id: 1, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds },
+    { id: 2, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds },
   ])
   const nextSceneIdRef = useRef(3)
   const [sequenceJob, setSequenceJob] = useState(null)
@@ -201,7 +186,8 @@ export default function VideoToVideoTool({
   // Generation settings
   const [prompt, setPrompt] = useState('')
   const [modelMode, setModelMode] = useState('cloud')
-  const [frames, setFrames] = useState(DEFAULT_FRAMES)
+  const [frames, setFrames] = useState(DEFAULT_H3_CONFIG.min_frames)
+  const [h3Config, setH3Config] = useState(DEFAULT_H3_CONFIG)
   const [qualityMode, setQualityMode] = useState('draft')
   const [megapixels, setMegapixels] = useState('0.4')
   const [aspectRatio, setAspectRatio] = useState('16:9')
@@ -230,24 +216,31 @@ export default function VideoToVideoTool({
   const busy = loading || submitting
   const totalReferences = refImages.length + refVideos.length + refAudios.length
   const hasVisualReference = refImages.length + refVideos.length > 0
+  const referenceKinds = useMemo(() => referenceKindsFor(h3Config), [h3Config])
+  const sceneSeconds = useMemo(() => h3SceneDurationOptions(h3Config), [h3Config])
+  const modeTiers = useMemo(
+    () => h3Config.credit_tiers?.[modelMode] || [],
+    [h3Config, modelMode]
+  )
+  const modeIsFree = h3ModeIsFree(modeTiers)
   const canSubmit =
     hasVisualReference &&
-    totalReferences <= MAX_REFERENCE_TOTAL &&
-    refImages.length <= MAX_REFERENCE_IMAGES &&
-    refVideos.length <= MAX_REFERENCE_VIDEOS &&
-    refAudios.length <= MAX_REFERENCE_AUDIOS &&
+    totalReferences <= h3Config.max_reference_total &&
+    refImages.length <= h3Config.max_reference_images &&
+    refVideos.length <= h3Config.max_reference_videos &&
+    refAudios.length <= h3Config.max_reference_audios &&
     !busy
-    const sequenceActive =
-      !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
-    const canSubmitSequence = hasVisualReference && !busy && !sequenceActive
-    const usesCredits = modelMode === 'cloud'
-    const estimatedSequenceCredits = useMemo(
-      () =>
-        usesCredits
-          ? scenes.reduce((total, scene) => total + sceneCost(scene.durationSeconds), 0)
-          : 0,
-      [scenes, usesCredits]
-    )
+  const sequenceActive =
+    !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
+  const canSubmitSequence = hasVisualReference && !busy && !sequenceActive
+  const estimatedSequenceCredits = useMemo(
+    () =>
+      scenes.reduce(
+        (total, scene) => total + sceneCost(scene.durationSeconds, h3Config, modeTiers),
+        0
+      ),
+    [scenes, h3Config, modeTiers]
+  )
 
   // Fetch available LoRAs on mount
   useEffect(() => {
@@ -264,6 +257,38 @@ export default function VideoToVideoTool({
       }
     }
     fetchLoras()
+  }, [])
+
+  // Runtime limits and credit pricing come from the backend. Defaults keep the
+  // first render usable; the response overrides every policy value.
+  useEffect(() => {
+    let cancelled = false
+    const fetchH3Config = async () => {
+      try {
+        const res = await apiFetch('/v2/h3/config')
+        if (!res.ok) return
+        const data = await res.json()
+        if (cancelled) return
+        const next = mergeH3Config(data)
+        setH3Config(next)
+        setScenes((prev) =>
+          prev.map((scene) =>
+            scene.durationSeconds === DEFAULT_H3_CONFIG.default_scene_seconds
+              ? { ...scene, durationSeconds: next.default_scene_seconds }
+              : scene
+          )
+        )
+        setFrames((prev) =>
+          prev === DEFAULT_H3_CONFIG.min_frames ? next.min_frames : prev
+        )
+      } catch {
+        // Fall back to the defaults when configuration cannot be fetched.
+      }
+    }
+    fetchH3Config()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   // Restore a sequence after a page refresh. The backend remains the source of
@@ -313,12 +338,16 @@ export default function VideoToVideoTool({
       }
     }
     poll()
-    const timer = setInterval(poll, 3000)
+    const pollMs = Math.max(
+      100,
+      Number(h3Config.sequence_status_poll_seconds) * 1000 || 3000
+    )
+    const timer = setInterval(poll, pollMs)
     return () => {
       cancelled = true
       clearInterval(timer)
     }
-  }, [sequenceJob?.sequence_id, sequenceJob?.status])
+  }, [sequenceJob?.sequence_id, sequenceJob?.status, h3Config.sequence_status_poll_seconds])
 
   // R2V only sees MiniMax-H3 LoRAs (single-stage, same category rule as the
   // isH3 branch in ImageToVideoTool's filteredLoras)
@@ -358,7 +387,7 @@ export default function VideoToVideoTool({
   const addReferences = useCallback((kind, fileList) => {
     const files = Array.from(fileList || [])
     if (!files.length) return
-    const config = REFERENCE_KINDS[kind]
+    const config = referenceKinds[kind]
     const validFiles = files.filter(config.isSupported)
     if (!validFiles.length) {
       setError(config.formatError)
@@ -371,13 +400,13 @@ export default function VideoToVideoTool({
     }
     const total = prev.images.length + prev.videos.length + prev.audios.length
     const roomByType = config.max - prev[kind].length
-    const roomByTotal = MAX_REFERENCE_TOTAL - total
+    const roomByTotal = h3Config.max_reference_total - total
     const room = Math.max(0, Math.min(roomByType, roomByTotal))
     if (room <= 0) {
       setError(
         roomByType <= 0
           ? `Maximum ${config.max} ${config.label}`
-          : `Maximum ${MAX_REFERENCE_TOTAL} reference files in total`
+          : `Maximum ${h3Config.max_reference_total} reference files in total`
       )
       return
     }
@@ -387,9 +416,9 @@ export default function VideoToVideoTool({
       0
     )
     const incomingBytes = incoming.reduce((sum, file) => sum + (file.size || 0), 0)
-    if (existingBytes + incomingBytes > MAX_REFERENCE_RAW_BYTES) {
+    if (existingBytes + incomingBytes > h3Config.max_reference_raw_bytes) {
       setError(
-        `Reference media is too large (limit ${MAX_REFERENCE_RAW_BYTES / (1024 * 1024)} MB total)`
+        `Reference media is too large (limit ${h3Config.max_reference_raw_bytes / (1024 * 1024)} MB total)`
       )
       return
     }
@@ -404,14 +433,19 @@ export default function VideoToVideoTool({
       const reason =
         validFiles.length > accepted.length
           ? roomByTotal < validFiles.length
-            ? `maximum ${MAX_REFERENCE_TOTAL} files total`
+            ? `maximum ${h3Config.max_reference_total} files total`
             : `maximum ${config.max} ${config.label}`
           : 'unsupported format'
       setError(`${skipped} file${skipped === 1 ? '' : 's'} ignored (${reason})`)
     } else {
       setError('')
     }
-  }, [commitReferences])
+  }, [
+    commitReferences,
+    referenceKinds,
+    h3Config.max_reference_total,
+    h3Config.max_reference_raw_bytes,
+  ])
 
   const removeReference = useCallback((kind, idx) => {
     const prev = referencesRef.current
@@ -503,14 +537,14 @@ export default function VideoToVideoTool({
 
   const addScene = () => {
     setScenes((prev) =>
-      prev.length >= MAX_SEQUENCE_SCENES
+      prev.length >= h3Config.max_scenes
         ? prev
         : [
             ...prev,
             {
               id: nextSceneIdRef.current++,
               prompt: '',
-              durationSeconds: 5,
+              durationSeconds: h3Config.default_scene_seconds,
             },
           ]
     )
@@ -518,7 +552,7 @@ export default function VideoToVideoTool({
 
   const removeScene = (idx) => {
     setScenes((prev) =>
-      prev.length <= MIN_SEQUENCE_SCENES
+      prev.length <= h3Config.min_scenes
         ? prev
         : prev.filter((_, i) => i !== idx)
     )
@@ -552,15 +586,15 @@ export default function VideoToVideoTool({
       return
     }
     if (
-      refImages.length > MAX_REFERENCE_IMAGES ||
-      refVideos.length > MAX_REFERENCE_VIDEOS ||
-      refAudios.length > MAX_REFERENCE_AUDIOS ||
-      totalReferences > MAX_REFERENCE_TOTAL
+      refImages.length > h3Config.max_reference_images ||
+      refVideos.length > h3Config.max_reference_videos ||
+      refAudios.length > h3Config.max_reference_audios ||
+      totalReferences > h3Config.max_reference_total
     ) {
       setError(
-        `Too many reference files — use at most ${MAX_REFERENCE_IMAGES} images, ` +
-        `${MAX_REFERENCE_VIDEOS} videos, ${MAX_REFERENCE_AUDIOS} audio clips and ` +
-        `${MAX_REFERENCE_TOTAL} files in total`
+        `Too many reference files — use at most ${h3Config.max_reference_images} images, ` +
+        `${h3Config.max_reference_videos} videos, ${h3Config.max_reference_audios} audio clips and ` +
+        `${h3Config.max_reference_total} files in total`
       )
       return
     }
@@ -582,9 +616,9 @@ export default function VideoToVideoTool({
         input_videos: inputVideos,
         input_images: inputImages,
         input_audios: inputAudios,
-        prompt: prompt.trim() || DEFAULT_PROMPT,
-        frames: Number(frames) || DEFAULT_FRAMES,
-        fps: FPS,
+        prompt: prompt.trim() || h3Config.default_prompt,
+        frames: Number(frames) || h3Config.min_frames,
+        fps: h3Config.fps,
         aspect_ratio: aspectRatio,
         megapixels: parseFloat(megapixels),
         seed: seed === -1 ? Math.floor(Math.random() * 1000000) : seed,
@@ -643,12 +677,12 @@ export default function VideoToVideoTool({
       setError('Add at least one reference image or video')
       return
     }
-    if (scenes.length < MIN_SEQUENCE_SCENES) {
-      setError(`A sequence needs at least ${MIN_SEQUENCE_SCENES} scenes`)
+    if (scenes.length < h3Config.min_scenes) {
+      setError(`A sequence needs at least ${h3Config.min_scenes} scenes`)
       return
     }
-    if (scenes.length > MAX_SEQUENCE_SCENES) {
-      setError(`A sequence can contain at most ${MAX_SEQUENCE_SCENES} scenes`)
+    if (scenes.length > h3Config.max_scenes) {
+      setError(`A sequence can contain at most ${h3Config.max_scenes} scenes`)
       return
     }
     const emptyScene = scenes.findIndex((scene) => !scene.prompt.trim())
@@ -746,13 +780,13 @@ export default function VideoToVideoTool({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
           <Film size={16} />
           <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>MiniMax-H3 Reference-to-Video</span>
-          <span style={{ marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            {totalReferences}/{MAX_REFERENCE_TOTAL} files
-          </span>
-        </div>
-        <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted, #999)' }}>
-          Combine up to {MAX_REFERENCE_IMAGES} pictures, {MAX_REFERENCE_VIDEOS} videos and{' '}
-          {MAX_REFERENCE_AUDIOS} audio clips ({MAX_REFERENCE_TOTAL} files total). Refer to them
+            <span style={{ marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {totalReferences}/{h3Config.max_reference_total} files
+            </span>
+          </div>
+          <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted, #999)' }}>
+            Combine up to {h3Config.max_reference_images} pictures, {h3Config.max_reference_videos} videos and{' '}
+            {h3Config.max_reference_audios} audio clips ({h3Config.max_reference_total} files total). Refer to them
           in the prompt as <code>&lt;Picture N&gt;</code>, <code>&lt;Video N&gt;</code> and{' '}
           <code>&lt;Audio N&gt;</code>. A video&apos;s soundtrack counts as an audio reference
           before standalone audio; at least one picture or video is required. Use sequence mode
@@ -799,9 +833,9 @@ export default function VideoToVideoTool({
             <VideoIcon size={16} />
             Reference Videos (motion, camera, soundtrack)
           </div>
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            {refVideos.length}/{MAX_REFERENCE_VIDEOS}
-          </span>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {refVideos.length}/{h3Config.max_reference_videos}
+            </span>
         </div>
 
         {refVideos.length > 0 && (
@@ -848,7 +882,7 @@ export default function VideoToVideoTool({
           </div>
         )}
 
-        {refVideos.length < MAX_REFERENCE_VIDEOS && totalReferences < MAX_REFERENCE_TOTAL ? (
+          {refVideos.length < h3Config.max_reference_videos && totalReferences < h3Config.max_reference_total ? (
           <div
             className="drop-zone"
             onDragOver={(e) => e.preventDefault()}
@@ -880,9 +914,9 @@ export default function VideoToVideoTool({
           </div>
         ) : (
           <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            {totalReferences >= MAX_REFERENCE_TOTAL
-              ? `Maximum ${MAX_REFERENCE_TOTAL} reference files reached`
-              : `Maximum ${MAX_REFERENCE_VIDEOS} reference videos reached`}
+              {totalReferences >= h3Config.max_reference_total
+                ? `Maximum ${h3Config.max_reference_total} reference files reached`
+                : `Maximum ${h3Config.max_reference_videos} reference videos reached`}
           </p>
         )}
 
@@ -890,10 +924,10 @@ export default function VideoToVideoTool({
           type="button"
           onClick={() => setShowMediaPicker(true)}
           className="btn-secondary"
-          disabled={
-            refVideos.length >= MAX_REFERENCE_VIDEOS ||
-            totalReferences >= MAX_REFERENCE_TOTAL
-          }
+            disabled={
+              refVideos.length >= h3Config.max_reference_videos ||
+              totalReferences >= h3Config.max_reference_total
+            }
           style={{ width: '100%', marginTop: '12px' }}
         >
           📁 Select a reference video from My Creations
@@ -972,9 +1006,9 @@ export default function VideoToVideoTool({
             <ImageIcon size={16} />
             Reference Images (identity, appearance, style)
           </div>
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            {refImages.length}/{MAX_REFERENCE_IMAGES}
-          </span>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {refImages.length}/{h3Config.max_reference_images}
+            </span>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1034,7 +1068,7 @@ export default function VideoToVideoTool({
             </div>
           ))}
 
-          {refImages.length < MAX_REFERENCE_IMAGES && totalReferences < MAX_REFERENCE_TOTAL && (
+            {refImages.length < h3Config.max_reference_images && totalReferences < h3Config.max_reference_total && (
             <button
               onClick={() => refInputRef.current?.click()}
               style={{
@@ -1071,9 +1105,9 @@ export default function VideoToVideoTool({
           }}
         />
 
-        <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-          Up to {MAX_REFERENCE_IMAGES} images — <code>&lt;Picture 1&gt;</code>,{' '}
-          <code>&lt;Picture 2&gt;</code>, ... in the prompt, within the {MAX_REFERENCE_TOTAL}-file
+          <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+            Up to {h3Config.max_reference_images} images — <code>&lt;Picture 1&gt;</code>,{' '}
+            <code>&lt;Picture 2&gt;</code>, ... in the prompt, within the {h3Config.max_reference_total}-file
           combined limit.
         </p>
       </div>
@@ -1085,9 +1119,9 @@ export default function VideoToVideoTool({
             <Music size={16} />
             Reference Audio (optional)
           </div>
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            {refAudios.length}/{MAX_REFERENCE_AUDIOS}
-          </span>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {refAudios.length}/{h3Config.max_reference_audios}
+            </span>
         </div>
 
         {refAudios.length > 0 && (
@@ -1123,7 +1157,7 @@ export default function VideoToVideoTool({
           </div>
         )}
 
-        {refAudios.length < MAX_REFERENCE_AUDIOS && totalReferences < MAX_REFERENCE_TOTAL ? (
+          {refAudios.length < h3Config.max_reference_audios && totalReferences < h3Config.max_reference_total ? (
           <button
             type="button"
             onClick={() => audioInputRef.current?.click()}
@@ -1140,9 +1174,9 @@ export default function VideoToVideoTool({
           </button>
         ) : (
           <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            {totalReferences >= MAX_REFERENCE_TOTAL
-              ? `Maximum ${MAX_REFERENCE_TOTAL} reference files reached`
-              : `Maximum ${MAX_REFERENCE_AUDIOS} reference audio clips reached`}
+              {totalReferences >= h3Config.max_reference_total
+                ? `Maximum ${h3Config.max_reference_total} reference files reached`
+                : `Maximum ${h3Config.max_reference_audios} reference audio clips reached`}
           </p>
         )}
 
@@ -1199,18 +1233,18 @@ export default function VideoToVideoTool({
         ) : (
           <div className="grok-card">
             <div className="grok-card-header">
-              <div className="grok-card-title">
-                Sequence Scenes
-                <InfoTooltip text="Each scene is generated as its own H3 reference clip with the shared references above, in order. The backend stitches the clips into one video with ffmpeg when all scenes finish. Credits are charged per scene; stitching itself is free." />
+                <div className="grok-card-title">
+                  Sequence Scenes
+                  <InfoTooltip text="Each scene is generated as its own H3 reference clip with the shared references above, in order. The backend stitches the clips into one video with ffmpeg when all scenes finish. Credits follow the configured adapter pricing; stitching itself is free." />
+                </div>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                  {scenes.length}/{h3Config.max_scenes} scenes
+                </span>
               </div>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                {scenes.length}/{MAX_SEQUENCE_SCENES} scenes
-              </span>
-            </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
-              {scenes.map((scene, idx) => {
-                const framesForScene = h3FramesForDuration(scene.durationSeconds)
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
+                {scenes.map((scene, idx) => {
+                  const framesForScene = h3FramesForDuration(scene.durationSeconds, h3Config)
                 return (
                   <div
                     key={scene.id}
@@ -1231,24 +1265,26 @@ export default function VideoToVideoTool({
                         style={{ width: 'auto', padding: '4px 8px', fontSize: '0.8rem' }}
                         aria-label={`Scene ${idx + 1} duration`}
                       >
-                          {SEQUENCE_SCENE_SECONDS.map((seconds) => (
-                            <option key={seconds} value={seconds}>
-                              {seconds}s · {h3FramesForDuration(seconds)}f
-                              {usesCredits
-                                ? ` · ~${sceneCost(seconds)} credits`
-                                : ' · local'}
-                            </option>
-                          ))}
+                            {sceneSeconds.map((seconds) => (
+                              <option key={seconds} value={seconds}>
+                                {seconds}s · {h3FramesForDuration(seconds, h3Config)}f
+                                {modeIsFree
+                                  ? modelMode === 'local'
+                                    ? ' · local'
+                                    : ' · no credits'
+                                  : ` · ~${sceneCost(seconds, h3Config, modeTiers)} credits`}
+                              </option>
+                            ))}
                       </select>
                       <button
                         type="button"
                         className="btn ghost sm"
-                        onClick={() => removeScene(idx)}
-                        disabled={sequenceActive || scenes.length <= MIN_SEQUENCE_SCENES}
-                        title={
-                          scenes.length <= MIN_SEQUENCE_SCENES
-                            ? `A sequence needs at least ${MIN_SEQUENCE_SCENES} scenes`
-                            : 'Remove this scene'
+                          onClick={() => removeScene(idx)}
+                          disabled={sequenceActive || scenes.length <= h3Config.min_scenes}
+                          title={
+                            scenes.length <= h3Config.min_scenes
+                              ? `A sequence needs at least ${h3Config.min_scenes} scenes`
+                              : 'Remove this scene'
                         }
                         style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
                       >
@@ -1273,9 +1309,9 @@ export default function VideoToVideoTool({
                         fontSize: '0.85rem',
                       }}
                     />
-                    <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                      {framesForScene} frames · {(framesForScene / 24).toFixed(1)}s at 24 fps
-                    </p>
+                      <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        {framesForScene} frames · {(framesForScene / h3Config.fps).toFixed(1)}s at {h3Config.fps} fps
+                      </p>
                   </div>
                 )
               })}
@@ -1283,33 +1319,34 @@ export default function VideoToVideoTool({
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '12px', flexWrap: 'wrap' }}>
               <button
-                type="button"
-                className="btn ghost sm"
-                onClick={addScene}
-                disabled={sequenceActive || scenes.length >= MAX_SEQUENCE_SCENES}
-                title={
-                  scenes.length >= MAX_SEQUENCE_SCENES
-                    ? `Maximum ${MAX_SEQUENCE_SCENES} scenes`
-                    : 'Add another scene'
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={addScene}
+                  disabled={sequenceActive || scenes.length >= h3Config.max_scenes}
+                  title={
+                    scenes.length >= h3Config.max_scenes
+                      ? `Maximum ${h3Config.max_scenes} scenes`
+                      : 'Add another scene'
                 }
               >
                 <Plus size={14} /> Add scene
-                </button>
-                <span style={{ marginLeft: 'auto', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                  {usesCredits ? (
-                    <>
-                      Total ≈ <strong>{estimatedSequenceCredits}</strong> credits ·{' '}
-                    </>
-                  ) : (
-                    'Local run · no credits · '
-                  )}
-                  {scenes.reduce((total, scene) => total + Number(scene.durationSeconds), 0)}s
-                </span>
-            </div>
+                  </button>
+                  <span style={{ marginLeft: 'auto', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                    {modeIsFree ? (
+                      modelMode === 'local' ? 'Local run · no credits · ' : 'No credits · '
+                    ) : (
+                      <>
+                        Total ≈ <strong>{estimatedSequenceCredits}</strong> credits ·{' '}
+                      </>
+                    )}
+                    {scenes.reduce((total, scene) => total + Number(scene.durationSeconds), 0)}s
+                  </span>
+              </div>
 
-            <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Scenes run one at a time on the H3 reference adapter. Per-scene credits are charged as
-              each generation completes; the automatic ffmpeg stitch adds no extra charge.
+              <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Scenes run one at a time on the H3 reference adapter. Credits follow the configured
+                adapter pricing as each scene completes; the automatic ffmpeg stitch adds no extra
+                charge.
             </p>
           </div>
         )}
@@ -1394,20 +1431,20 @@ export default function VideoToVideoTool({
         {generationMode === 'single' && (
         <div className="form-group">
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <label className="grok-section-label">
-              Frames
-              <InfoTooltip text="MiniMax-H3 snaps the frame count to the 17k+5 grid at a fixed 24 fps (5, 22, 39, ..., 362). 124 frames is about 5.2 seconds; the trained range is roughly 124–362." />
-            </label>
-            <span className="nav-badge" style={{ fontSize: '0.8rem' }}>
-              {frames}f · ~{(frames / FPS).toFixed(1)}s · 24 fps fixed
-            </span>
+              <label className="grok-section-label">
+                Frames
+                <InfoTooltip text={`MiniMax-H3 snaps the frame count to its configured ${h3Config.frame_step}k+${h3Config.frame_offset} grid at ${h3Config.fps} fps; the configured range is ${h3Config.min_frames}–${h3Config.max_frames} frames.`} />
+              </label>
+              <span className="nav-badge" style={{ fontSize: '0.8rem' }}>
+                {frames}f · ~{(frames / h3Config.fps).toFixed(1)}s · {h3Config.fps} fps fixed
+              </span>
           </div>
           <div style={{ position: 'relative', height: '24px', marginBottom: '8px' }}>
             <input
-              type="range"
-              min={MIN_FRAMES}
-              max={MAX_FRAMES}
-              step={FRAME_STEP}
+                type="range"
+                min={h3Config.min_frames}
+                max={h3Config.max_frames}
+                step={h3Config.frame_step}
               value={frames}
               onChange={(e) => setFrames(parseInt(e.target.value, 10))}
               style={{ width: '100%', opacity: 0, position: 'absolute', zIndex: 2, cursor: 'pointer' }}
@@ -1428,8 +1465,8 @@ export default function VideoToVideoTool({
                   position: 'absolute',
                   top: 0,
                   left: 0,
-                  height: '100%',
-                  width: `${((frames - MIN_FRAMES) / (MAX_FRAMES - MIN_FRAMES)) * 100}%`,
+                    height: '100%',
+                    width: `${((frames - h3Config.min_frames) / Math.max(1, h3Config.max_frames - h3Config.min_frames)) * 100}%`,
                   backgroundColor: 'var(--accent-color, #a78bfa)',
                   borderRadius: '2px',
                 }}
@@ -1437,19 +1474,26 @@ export default function VideoToVideoTool({
             </div>
           </div>
           <input
-            className="form-input"
-            type="number"
-            min={MIN_FRAMES}
-            max={MAX_FRAMES}
-            step={FRAME_STEP}
+              className="form-input"
+              type="number"
+              min={h3Config.min_frames}
+              max={h3Config.max_frames}
+              step={h3Config.frame_step}
             value={frames}
             onChange={(e) => {
-              const v = parseInt(e.target.value, 10)
-              if (!Number.isNaN(v)) {
-                // Snap to the 17k+5 grid and clamp to the valid range
-                let f = Math.min(MAX_FRAMES, Math.max(MIN_FRAMES, v))
-                while (f % FRAME_STEP !== MIN_FRAMES % FRAME_STEP) f -= 1
-                setFrames(f)
+                const v = parseInt(e.target.value, 10)
+                if (!Number.isNaN(v)) {
+                  // Snap to the configured grid and clamp to the valid range
+                  let f = Math.min(h3Config.max_frames, Math.max(h3Config.min_frames, v))
+                  while (
+                    (((f - h3Config.frame_offset) % h3Config.frame_step) +
+                      h3Config.frame_step) %
+                      h3Config.frame_step !==
+                    0
+                  ) {
+                    f -= 1
+                  }
+                  setFrames(f)
               }
             }}
             style={{ width: '120px' }}
@@ -1690,8 +1734,8 @@ export default function VideoToVideoTool({
                   }}
                 >
                   <span style={{ width: '20px', opacity: 0.7 }}>{idx + 1}.</span>
-                  <span style={{ fontWeight: 600, minWidth: '58px' }}>
-                    {scene.duration_seconds}s · {scene.frames ?? h3FramesForDuration(scene.duration_seconds)}f
+                    <span style={{ fontWeight: 600, minWidth: '58px' }}>
+                      {scene.duration_seconds}s · {scene.frames ?? h3FramesForDuration(scene.duration_seconds, h3Config)}f
                   </span>
                   <span
                     style={{
@@ -1854,11 +1898,15 @@ export default function VideoToVideoTool({
               Starting sequence...
             </>
           ) : (
-              <>
-                <Wand2 size={18} />
-                Generate Sequence ({scenes.length} scenes ·{' '}
-                {usesCredits ? `~${estimatedSequenceCredits} credits` : 'local, no credits'})
-              </>
+                <>
+                  <Wand2 size={18} />
+                  Generate Sequence ({scenes.length} scenes ·{' '}
+                  {modeIsFree
+                    ? modelMode === 'local'
+                      ? 'local, no credits'
+                      : 'no credits'
+                    : `~${estimatedSequenceCredits} credits`})
+                </>
           )}
         </button>
       )}

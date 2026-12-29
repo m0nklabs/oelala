@@ -23,9 +23,9 @@
 - `H3SequenceStore` pruning clamps the finished-job slice so active sequences above `max_jobs` never keep stale finished records.
 - The RunPod worker deletes the input media saved for each job after it finishes, preventing disk accumulation on warm workers; partial save failures clean up too.
 - Sequence finalization is covered against the real `MediaService.upload` signature, and control validation errors during credit estimation now return HTTP 400 instead of 500.
-- Local Windows-PC sequences no longer show a cloud credit estimate in the scene editor, total or Generate Sequence button.
+- Sequence credit estimates and labels follow the configured local/cloud credit tiers; the local Windows-PC tier defaults to 0 credits.
 - Audio-only MP4 uploads with a generic ISO-BMFF brand are saved as `.m4a`, and the worker's unknown-magic fallback now understands the plural `images`/`videos`/`audios` groups.
 - Sequence creation preflights `find_ffmpeg_binary()` and returns HTTP 503 before dispatching or billing scenes when ffmpeg is unavailable.
 - Added a local-adapter runner test proving `GenerationRouter` registers local H3 scene jobs in `active_jobs`.
-- Local Windows-PC H3 R2V is now free (`cost() == 0`) for single-clip and sequence runs, matching the UI; the cloud adapter keeps its 5/8/15 credit pricing.
+- H3 R2V policy is runtime-configurable through validated `H3_*` env overrides (reference limits, frame grid, scene bounds, timeouts, store cap, default prompt and JSON credit tiers) and exposed at `GET /v2/h3/config`; the frontend consumes that payload instead of hardcoded limits. The local R2V tier defaults to 0 credits and cloud to 5/8/15.
 - V1 `post_audio_file` uploads no longer count as reference images (fixing `/generate-ltx2-i2v-async` rejection), the lowercase `/comfyui/output/` scene fallback resolves against the configured ComfyUI output root, and dispatched credits are recorded before a scene can fail.
