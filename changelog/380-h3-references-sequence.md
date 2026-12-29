@@ -9,3 +9,9 @@
 - `imageio-ffmpeg==0.8.2` is now a web/API dependency so server-side stitching works on hosts without a system ffmpeg; an explicit `FFMPEG_BINARY` or system ffmpeg still takes precedence.
 - Backend version bumped to 1.0.3.
 - The MiniMax-H3 RunPod worker image must be rebuilt to deploy the multi-reference media handler.
+
+### Fixed
+
+- The one-active-sequence-per-user guard is now atomic (`create_if_no_active`), so concurrent sequence submissions cannot both start.
+- Sequence scene storage reads verify the owner, keep the compound `users/{id}` storage bucket contract, and fall back to local outputs when object storage is unavailable.
+- Local ComfyUI execution errors recorded in history now resolve as failed jobs, letting sequence scenes fail promptly instead of polling until timeout.

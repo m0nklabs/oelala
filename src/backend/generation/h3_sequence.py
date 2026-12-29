@@ -361,6 +361,24 @@ class H3SequenceStore:
             self._prune_locked()
             self._persist_locked()
 
+    def create_if_no_active(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Atomically add *state* unless its user already has an active sequence.
+
+        Returns the existing active record when the guard fires, otherwise
+        ``None`` after persisting the new state.
+        """
+        with self._lock:
+            for job in self._jobs.values():
+                if (
+                    job.get("user_id") == state.get("user_id")
+                    and job.get("status") in _ACTIVE_STATUSES
+                ):
+                    return copy.deepcopy(job)
+            self._jobs[state["sequence_id"]] = copy.deepcopy(state)
+            self._prune_locked()
+            self._persist_locked()
+            return None
+
     def get(
         self, sequence_id: str, user_id: Optional[str] = None
     ) -> Optional[dict[str, Any]]:

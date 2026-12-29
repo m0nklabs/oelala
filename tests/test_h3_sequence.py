@@ -131,6 +131,36 @@ def test_sequence_state_does_not_persist_reference_media(tmp_path):
     assert len(images) == 1 and not videos and not audios
 
 
+def test_create_if_no_active_guards_per_user_atomically(tmp_path):
+    req = _request()
+    _, _, _, scenes = validate_h3_sequence_request(req)
+    store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json")
+    first = new_sequence_state(
+        sequence_id="h3seq-a",
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+    second = new_sequence_state(
+        sequence_id="h3seq-b",
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+    other_user = new_sequence_state(
+        sequence_id="h3seq-c",
+        user_id="user-2",
+        req=req,
+        scenes=scenes,
+    )
+
+    assert store.create_if_no_active(first) is None
+    existing = store.create_if_no_active(second)
+    assert existing["sequence_id"] == "h3seq-a"
+    assert store.get("h3seq-b") is None
+    assert store.create_if_no_active(other_user) is None
+
+
 def test_store_marks_interrupted_sequence_failed_on_reload(tmp_path):
     req = _request()
     _, _, _, scenes = validate_h3_sequence_request(req)

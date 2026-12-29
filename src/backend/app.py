@@ -3064,6 +3064,33 @@ def _get_cached_local_result(
     return {k: v for k, v in result.items() if k != "_cached_at"}
 
 
+def _local_job_history_error(job_data: dict) -> Optional[str]:
+    """Return ComfyUI's failure message when a history entry ended in error."""
+    status = job_data.get("status") or {}
+    if not isinstance(status, dict):
+        return None
+    status_str = str(status.get("status_str") or "").lower()
+    messages = status.get("messages") or []
+    for message in messages:
+        if not isinstance(message, (list, tuple)) or len(message) < 2:
+            continue
+        msg_type, payload = message[0], message[1]
+        if msg_type not in ("execution_error", "execution_interrupted"):
+            continue
+        detail = payload if isinstance(payload, dict) else {}
+        error = detail.get("exception_message") or detail.get("exception_type")
+        if not error:
+            error = (
+                "ComfyUI execution interrupted"
+                if msg_type == "execution_interrupted"
+                else "ComfyUI execution failed"
+            )
+        return str(error)
+    if status_str in ("error", "failed"):
+        return "ComfyUI execution failed"
+    return None
+
+
 async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[dict]:
     """Resolve a local ComfyUI job from history and trigger upload when ready."""
     import requests
@@ -3118,6 +3145,26 @@ async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[
         return None
 
     job_data = history[prompt_id]
+    error_msg = _local_job_history_error(job_data)
+    if error_msg:
+        _local_log = format_comfyui_history_log(prompt_id, job_data)
+        record_generation_complete(
+            prompt_id, success=False, error=error_msg, log_text=_local_log
+        )
+        result = {
+            "prompt_id": prompt_id,
+            "status": "failed",
+            "error": error_msg,
+            "compute_target": "local",
+            "url": None,
+            "signed_url": None,
+            "storage_path": None,
+            **job_info,
+            "_cached_at": time.time(),
+        }
+        _local_completed_cache[prompt_id] = result
+        return _get_cached_local_result(prompt_id)
+
     outputs = job_data.get("outputs", {})
 
     output_video = None
@@ -12234,6 +12281,11 @@ def _h3_sequence_scene_status(
         owner = tracked.get("user_id")
         if owner and owner != user_id:
             return "missing", None
+        tracked_status = str(tracked.get("status") or "").lower()
+        if tracked_status in ("failed", "error", "cancelled"):
+            return "failed", {
+                "error": tracked.get("error") or f"Local scene {tracked_status}"
+            }
         if (
             tracked.get("compute_target") == "cloud"
             and tracked.get("_cloud_completed")
@@ -12246,19 +12298,45 @@ def _h3_sequence_scene_status(
     return "missing", None
 
 
+def _h3_sequence_storage_target(
+    storage_path: str, user_id: str
+) -> Optional[tuple[str, str]]:
+    """Split a MediaService storage path into (bucket, key), enforcing ownership.
+
+    MediaService stores user media at ``users/{user_id}/{type}/{file}``. The
+    storage client accepts that compound bucket name and resolves it to the
+    real MinIO bucket plus a key prefixed with the user id.
+    """
+    normalized = str(storage_path).replace("\\", "/").strip("/")
+    if not normalized:
+        return None
+    parts = normalized.split("/", 2)
+    if len(parts) >= 3:
+        if parts[0] == "users" and parts[1] != user_id:
+            raise RuntimeError("Scene video storage path belongs to another user")
+        return f"{parts[0]}/{parts[1]}", parts[2]
+    if len(parts) == 2:
+        return parts[0], parts[1]
+    return None
+
+
 def _h3_sequence_read_scene_bytes(result: dict, user_id: str) -> bytes:
     """Read a completed scene's video from user storage, or local fallback."""
     storage_path = result.get("storage_path")
     if storage_path:
-        normalized = str(storage_path).replace("\\", "/")
-        parts = normalized.split("/", 2)
-        if len(parts) >= 3:
-            bucket, key = f"{parts[0]}/{parts[1]}", parts[2]
-        elif len(parts) == 2:
-            bucket, key = parts[0], parts[1]
+        target = _h3_sequence_storage_target(storage_path, user_id)
+        data = None
+        if target is None:
+            logger.warning(
+                f"⚠️ Unsupported scene storage path, trying local output: {storage_path}"
+            )
         else:
-            raise RuntimeError(f"Unsupported storage path for scene: {storage_path}")
-        data = get_storage_client().get(bucket, key)
+            try:
+                data = get_storage_client().get(*target)
+            except Exception as exc:
+                logger.warning(
+                    f"⚠️ Could not read scene video {storage_path} from storage: {exc}"
+                )
         if data:
             return data
 
@@ -12547,7 +12625,12 @@ async def create_h3_sequence(
         scenes=scenes,
     )
     state["estimated_credits"] = estimated_credits
-    _h3_sequence_store.create(state)
+    existing = _h3_sequence_store.create_if_no_active(state)
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"An H3 sequence is already running: {existing['sequence_id']}"),
+        )
     task = asyncio.create_task(
         _run_h3_sequence(sequence_id, user, request, images, videos, audios)
     )

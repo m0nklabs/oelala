@@ -137,7 +137,12 @@ When touching an area, read its detail-skill:
     stitching needs `imageio-ffmpeg` (in `requirements-web.txt`) or `FFMPEG_BINARY`. Sequence
     state is persisted without media, so active sequences are marked failed on backend restart;
     don't add a second polling path around `_local_completed_cache` / `_cloud_completed_cache` /
-    `active_jobs`. Evidence: H3 reference inputs + sequence feature, 2026-12-29.
+    `active_jobs`. Serialize the one-active-sequence guard through
+    `H3SequenceStore.create_if_no_active` (a check before an `await` is not atomic), and treat
+    ComfyUI history execution errors as failed local results so sequence scenes fail promptly.
+    Storage paths keep the compound `users/{id}` bucket (resolved by `StorageClient._resolve`),
+    verify ownership, and fall back to the local output when storage reads fail.
+    Evidence: H3 reference inputs + sequence feature, 2026-12-29.
 
 ## Maintenance
 
