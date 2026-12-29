@@ -318,6 +318,57 @@ async def test_runner_marks_failed_scene_and_cancels_the_rest(runner_env, monkey
 
 
 @pytest.mark.asyncio
+async def test_runner_counts_dispatched_credits_when_scene_fails(
+    runner_env, monkeypatch
+):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FailingAfterDispatchRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-fail-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "failed",
+                "user_id": user.id,
+                "error": "failed after dispatch",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FailingAfterDispatchRouter())
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "failed"
+    assert "failed after dispatch" in state["error"]
+    assert state["credits_used"] == 5
+    assert len(calls) == 1
+
+
+def test_sequence_reader_resolves_lowercase_comfyui_output(monkeypatch, tmp_path):
+    output_dir = tmp_path / "comfyui-output"
+    output_dir.mkdir()
+    (output_dir / "scene.mp4").write_bytes(b"local-clip")
+    monkeypatch.setattr(app_module, "COMFYUI_OUTPUT_DIR", output_dir)
+
+    assert (
+        app_module._h3_sequence_read_scene_bytes(
+            {"output_video": "/comfyui/output/scene.mp4"}, "user-1"
+        )
+        == b"local-clip"
+    )
+    assert (
+        app_module._h3_sequence_read_scene_bytes(
+            {"output_video": "/ComfyUI/output/scene.mp4"}, "user-1"
+        )
+        == b"local-clip"
+    )
+
+
+@pytest.mark.asyncio
 async def test_create_sequence_guard_is_atomic_under_concurrent_posts(
     monkeypatch, tmp_path
 ):

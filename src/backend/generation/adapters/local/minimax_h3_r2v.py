@@ -143,13 +143,8 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
         )
 
     def cost(self, req: GenerationRequest) -> int:
-        frames = req.frames or 124
-        if frames <= 124:
-            return 5
-        elif frames <= 210:
-            return 8
-        else:
-            return 15
+        # Local Windows-PC H3 R2V is free; the UI promises "no credits".
+        return 0
 
     async def execute(
         self,

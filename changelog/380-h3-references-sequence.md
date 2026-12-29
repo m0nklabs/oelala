@@ -27,3 +27,5 @@
 - Audio-only MP4 uploads with a generic ISO-BMFF brand are saved as `.m4a`, and the worker's unknown-magic fallback now understands the plural `images`/`videos`/`audios` groups.
 - Sequence creation preflights `find_ffmpeg_binary()` and returns HTTP 503 before dispatching or billing scenes when ffmpeg is unavailable.
 - Added a local-adapter runner test proving `GenerationRouter` registers local H3 scene jobs in `active_jobs`.
+- Local Windows-PC H3 R2V is now free (`cost() == 0`) for single-clip and sequence runs, matching the UI; the cloud adapter keeps its 5/8/15 credit pricing.
+- V1 `post_audio_file` uploads no longer count as reference images (fixing `/generate-ltx2-i2v-async` rejection), the lowercase `/comfyui/output/` scene fallback resolves against the configured ComfyUI output root, and dispatched credits are recorded before a scene can fail.

@@ -154,6 +154,11 @@ When touching an area, read its detail-skill:
     local adapter mode shows no credit estimate. Sequence creation preflights ffmpeg (503 before
     billing), the worker sniffs audio-only MP4 as `.m4a` and normalizes plural kind keys, and a
     runner test covers local-adapter job registration through `GenerationRouter`.
+    Local H3 R2V is free by operator decision (`cost() == 0`) for both single clips and
+    sequences; cloud pricing stays 5/8/15. `post_audio_file` is not a generation reference in
+    `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
+    `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report
+    what was charged.
     Evidence: H3 reference inputs + sequence feature, 2026-12-29.
 
 ## Maintenance

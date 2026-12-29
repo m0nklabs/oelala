@@ -1383,6 +1383,22 @@ class TestFormToGenerationRequest:
         assert req.input_video is not None
         assert len(req.input_video) > 5
 
+    @pytest.mark.asyncio
+    async def test_post_audio_file_is_not_a_reference_image(self):
+        image_file = AsyncMock(spec=UploadFile)
+        image_file.read.return_value = b"\x89PNG\r\n\x1a\n" + b"\x00" * 20
+        audio_file = AsyncMock(spec=UploadFile)
+        audio_file.read.return_value = b"ID3" + b"\x00" * 20
+        req = await form_to_generation_request(
+            form={"prompt": "test"},
+            files={"file": image_file, "post_audio_file": audio_file},
+            operation=Operation.GENERATE,
+            target_type=MediaType.VIDEO,
+            adapter_hint="ltx23-cloud-i2v",
+        )
+        assert len(req.input_images) == 1
+        assert audio_file.read.await_count == 0
+
 
 class TestGenerationResultToV1Response:
     """Test V2 GenerationResult → V1 response dict conversion."""

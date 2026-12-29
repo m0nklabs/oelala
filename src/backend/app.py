@@ -803,7 +803,21 @@ def _find_existing_media_path(media_ref: str) -> Optional[str]:
 
     parsed = urlparse(ref)
     ref_path = unquote(parsed.path if parsed.scheme in {"http", "https"} else ref)
-    if ref_path.startswith(("/media/", "/generated/", "/uploads/", "/ComfyUI/output/")):
+    lower_ref_path = ref_path.lower()
+    for prefix in ("/comfyui/output/", "comfyui/output/"):
+        if lower_ref_path.startswith(prefix):
+            relative = ref_path[len(prefix) :]
+            normalized_rel = _normalize_storage_key(relative)
+            base = COMFYUI_OUTPUT_DIR.resolve()
+            candidate = (base / normalized_rel).resolve()
+            try:
+                candidate.relative_to(base)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400, detail="Invalid media path"
+                ) from exc
+            return str(candidate) if candidate.exists() else None
+    if ref_path.startswith(("/media/", "/generated/", "/uploads/")):
         ref_path = ref_path.lstrip("/")
     workspace_root = paths.checkout_root()
     allowed_roots = (
@@ -825,7 +839,7 @@ def _find_existing_media_path(media_ref: str) -> Optional[str]:
         raise HTTPException(status_code=400, detail="Invalid media path")
 
     normalized = _normalize_storage_key(ref_path)
-    for prefix in ("media/", "generated/", "uploads/", "ComfyUI/output/"):
+    for prefix in ("media/", "generated/", "uploads/"):
         if normalized.startswith(prefix):
             candidate = (workspace_root / normalized).resolve()
             for root in allowed_roots:
@@ -12489,9 +12503,13 @@ async def _run_h3_sequence(
             prompt_id = dispatch_result.prompt_id
             credits = int(dispatch_result.credits_used or 0)
 
-            def mark_running(job, _idx=idx, _pid=prompt_id):
+            def mark_running(job, _idx=idx, _pid=prompt_id, _credits=credits):
                 job["scenes"][_idx]["status"] = "running"
                 job["scenes"][_idx]["prompt_id"] = _pid
+                # The router deducts credits before returning from dispatch;
+                # record them now so a later scene failure still reports the
+                # amount that was charged.
+                job["credits_used"] = int(job.get("credits_used") or 0) + _credits
 
             _h3_sequence_store.update(sequence_id, mutator=mark_running)
 
@@ -12531,7 +12549,6 @@ async def _run_h3_sequence(
                 _idx=idx,
                 _pid=prompt_id,
                 _result=scene_result,
-                _credits=credits,
             ):
                 scene_state = job["scenes"][_idx]
                 scene_state["status"] = "completed"
@@ -12554,7 +12571,6 @@ async def _run_h3_sequence(
                 job["progress"]["completed_duration_seconds"] = round(
                     sum(float(item["duration_seconds"]) for item in completed), 2
                 )
-                job["credits_used"] = int(job.get("credits_used") or 0) + _credits
 
             _h3_sequence_store.update(sequence_id, mutator=mark_completed)
 

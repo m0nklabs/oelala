@@ -209,6 +209,15 @@ def test_cloud_adapter_metadata_and_constraints():
     assert constraints.max_total_inputs == 12
 
 
+def test_local_adapter_is_free_while_cloud_adapter_bills():
+    local = MiniMaxH3LocalR2VAdapter(comfyui_client_fn=lambda: None)
+    cloud = MiniMaxH3CloudR2VAdapter()
+    for frames in (124, 210, 362):
+        assert local.cost(_req(frames=frames, input_images=[_image(0)])) == 0
+    for frames, expected in ((124, 5), (210, 8), (362, 15)):
+        assert cloud.cost(_req(frames=frames, input_images=[_image(0)])) == expected
+
+
 def test_cloud_adapter_build_workflow_uses_full_reference_set():
     mock_comfyui = MagicMock()
     mock_comfyui.build_cloud_minimax_h3_r2v_workflow.return_value = {"ok": True}
