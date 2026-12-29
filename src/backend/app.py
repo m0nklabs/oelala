@@ -12234,7 +12234,7 @@ def _h3_sequence_scene_request(
         input_videos=videos,
         input_audios=audios,
         frames=scene["frames"],
-        fps=24,
+        fps=get_h3_config().fps,
         aspect_ratio=sequence_req.aspect_ratio,
         megapixels=sequence_req.megapixels,
         quality_mode=sequence_req.quality_mode,
@@ -12733,6 +12733,22 @@ async def get_h3_sequence(
     job = _h3_sequence_store.get(safe_sequence_id, user.id)
     if job is None:
         raise HTTPException(status_code=404, detail="H3 sequence not found")
+    result = job.get("result")
+    storage_path = result.get("storage_path") if isinstance(result, dict) else None
+    if storage_path:
+        try:
+            job = {
+                **job,
+                "result": {
+                    **result,
+                    "signed_url": get_signed_media_url(storage_path, expires_in=86400),
+                },
+            }
+        except Exception as exc:
+            logger.warning(
+                f"⚠️ Could not refresh signed URL for H3 sequence "
+                f"{safe_sequence_id}: {exc}"
+            )
     return job
 
 

@@ -224,15 +224,16 @@ export default function VideoToVideoTool({
     [h3Config, modelMode]
   )
   const modeIsFree = h3ModeIsFree(modeTiers)
+  const sequenceActive =
+    !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
   const canSubmit =
     hasVisualReference &&
     totalReferences <= h3Config.max_reference_total &&
     refImages.length <= h3Config.max_reference_images &&
     refVideos.length <= h3Config.max_reference_videos &&
     refAudios.length <= h3Config.max_reference_audios &&
-    !busy
-  const sequenceActive =
-    !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
+    !busy &&
+    !sequenceActive
   const canSubmitSequence = hasVisualReference && !busy && !sequenceActive
   const estimatedSequenceCredits = useMemo(
     () =>
@@ -594,7 +595,7 @@ export default function VideoToVideoTool({
   }
 
   const handleSubmit = async () => {
-    if (busy || submittingRef.current) return
+    if (busy || submittingRef.current || sequenceActive) return
     if (!user) {
       requestLogin('Log in to generate videos')
       return
@@ -829,7 +830,7 @@ export default function VideoToVideoTool({
               key={mode.value}
               type="button"
               className={`grok-toggle-btn ${generationMode === mode.value ? 'active' : ''}`}
-              disabled={sequenceActive}
+              disabled={sequenceActive || busy}
               onClick={() => {
                 setGenerationMode(mode.value)
                 setError('')

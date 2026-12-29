@@ -70,23 +70,26 @@ const switchToSequence = () => {
 
   describe('VideoToVideoTool H3 sequence mode', () => {
         let postBodies
-        let sequenceResponse
-        let h3ConfigResponse
-        let sequenceStatusResponses
+          let sequenceResponse
+          let h3ConfigResponse
+          let sequenceStatusResponses
+          let sequencePostGate
 
     beforeEach(() => {
       window.sessionStorage.clear()
       postBodies = []
           sequenceResponse = null
-          h3ConfigResponse = null
-          sequenceStatusResponses = []
+            h3ConfigResponse = null
+            sequenceStatusResponses = []
+            sequencePostGate = null
       apiFetchMock.mockReset()
       apiFetchMock.mockImplementation(async (url, options) => {
         if (url === '/loras') return jsonResponse({})
         if (url === '/v2/h3/config') return jsonResponse(h3ConfigResponse || {})
-      if (url === '/v2/h3/sequence' && options?.method === 'POST') {
-        postBodies.push(JSON.parse(options.body))
-        return jsonResponse({
+        if (url === '/v2/h3/sequence' && options?.method === 'POST') {
+          postBodies.push(JSON.parse(options.body))
+          if (sequencePostGate) return sequencePostGate
+          return jsonResponse({
           sequence_id: 'h3seq-test',
           status: 'queued',
           scenes: [],
@@ -327,5 +330,48 @@ const switchToSequence = () => {
         )
         await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
         expect(screen.queryByText(/Sequence status failed/)).toBeNull()
+      })
+
+      it('disables mode switching while a sequence submit is in flight', async () => {
+        let resolvePost
+        sequencePostGate = new Promise((resolve) => {
+          resolvePost = resolve
+        })
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one', duration_seconds: 5 },
+          { prompt: 'Scene two', duration_seconds: 5 },
+        ])
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(screen.getByRole('button', { name: /Single clip/i }).disabled).toBe(true)
+        expect(
+          screen.getByRole('button', { name: /Multi-scene sequence/i }).disabled
+        ).toBe(true)
+
+        resolvePost(
+          jsonResponse({
+            sequence_id: 'h3seq-test',
+            status: 'queued',
+            scenes: [],
+            progress: {
+              completed_scenes: 0,
+              total_scenes: 2,
+              completed_duration_seconds: 0,
+              total_duration_seconds: 10,
+            },
+            credits_used: 0,
+          })
+        )
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
       })
     })

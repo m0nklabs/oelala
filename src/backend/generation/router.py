@@ -412,6 +412,29 @@ class GenerationRouter:
                 f"{adapter.name} accepts at most {c.max_total_inputs} "
                 f"reference files in total (got {total_inputs})"
             )
+        if c.max_total_input_bytes is not None:
+            reference_values = (
+                list(image_values) + list(video_values) + list(audio_values)
+            )
+            if (
+                c.max_input_videos
+                and req.input_video
+                and req.input_video not in video_values
+            ):
+                reference_values.append(req.input_video)
+            if (
+                c.max_input_audios
+                and req.input_audio
+                and req.input_audio not in audio_values
+            ):
+                reference_values.append(req.input_audio)
+            total_bytes = sum(len(value) for value in reference_values)
+            if total_bytes > c.max_total_input_bytes:
+                raise ValueError(
+                    f"{adapter.name} reference media is too large: "
+                    f"{total_bytes / (1024 * 1024):.1f} MB of encoded data exceeds "
+                    f"the {c.max_total_input_bytes / (1024 * 1024):.0f} MB limit"
+                )
         if c.requires_visual_reference and not (image_count or video_count):
             raise ValueError(
                 f"{adapter.name} requires at least one reference image or video"

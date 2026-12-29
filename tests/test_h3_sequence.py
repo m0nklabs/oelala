@@ -233,11 +233,21 @@ def test_find_ffmpeg_binary_uses_explicit_env_and_rejects_missing(
 ):
     fake = tmp_path / "ffmpeg"
     fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
     monkeypatch.setenv("FFMPEG_BINARY", str(fake))
     assert find_ffmpeg_binary() == str(fake)
 
     monkeypatch.setenv("FFMPEG_BINARY", str(tmp_path / "missing"))
     with pytest.raises(RuntimeError, match="FFMPEG_BINARY"):
+        find_ffmpeg_binary()
+
+
+def test_find_ffmpeg_binary_rejects_non_executable_override(monkeypatch, tmp_path):
+    fake = tmp_path / "ffmpeg"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o644)
+    monkeypatch.setenv("FFMPEG_BINARY", str(fake))
+    with pytest.raises(RuntimeError, match="executable"):
         find_ffmpeg_binary()
 
 

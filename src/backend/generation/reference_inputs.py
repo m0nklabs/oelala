@@ -46,7 +46,10 @@ def data_url_extension(value: str, default: str) -> str:
     """Return a safe file extension for a base64 data URL, else *default*."""
     if not value.startswith("data:"):
         return default
-    header = value[5:].split(",", 1)[0]
+    comma = value.find(",", 5)
+    if comma == -1:
+        return default
+    header = value[5:comma]
     mime = header.split(";", 1)[0].strip().lower()
     return _MIME_EXTENSIONS.get(mime, default)
 

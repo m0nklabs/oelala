@@ -197,9 +197,9 @@ def find_ffmpeg_binary() -> str:
     env = os.getenv("FFMPEG_BINARY") or os.getenv("FFMPEG_PATH")
     if env:
         candidate = Path(env).expanduser()
-        if candidate.is_file():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
-        raise RuntimeError(f"FFMPEG_BINARY does not point to a file: {env}")
+        raise RuntimeError(f"FFMPEG_BINARY does not point to an executable file: {env}")
 
     which = shutil.which("ffmpeg")
     if which:
@@ -209,7 +209,7 @@ def find_ffmpeg_binary() -> str:
         import imageio_ffmpeg
 
         exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and Path(exe).is_file():
+        if exe and Path(exe).is_file() and os.access(exe, os.X_OK):
             return exe
     except Exception:
         # imageio-ffmpeg is optional here; the explicit error below names both

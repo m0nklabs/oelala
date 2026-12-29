@@ -184,6 +184,40 @@ def test_sequence_requires_visual_reference_and_owner(endpoint_env):
     assert missing.status_code == 404
 
 
+def test_get_sequence_refreshes_signed_url(endpoint_env, monkeypatch):
+    client, store, _check_calls = endpoint_env
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(store, req)
+
+    def mark_completed(job):
+        job["status"] = "completed"
+        job["result"] = {
+            "storage_path": "users/user-1/videos/h3seq-test-run.mp4",
+            "url": "/user/media/videos/h3seq-test-run.mp4",
+            "signed_url": "https://storage.example.invalid/expired.mp4?sig=old",
+            "filename": "h3seq-test-run.mp4",
+            "scene_count": 2,
+            "duration_seconds": 10.0,
+            "size_bytes": 2048,
+        }
+
+    store.update(sequence_id, mutator=mark_completed)
+    monkeypatch.setattr(
+        app_module,
+        "get_signed_media_url",
+        lambda storage_path, expires_in=3600: (
+            f"https://storage.example.invalid/fresh.mp4?expires={expires_in}"
+        ),
+    )
+
+    response = client.get(f"/v2/h3/sequence/{sequence_id}")
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["signed_url"].endswith("expires=86400")
+    assert result["url"] == "/user/media/videos/h3seq-test-run.mp4"
+    assert result["storage_path"] == "users/user-1/videos/h3seq-test-run.mp4"
+
+
 @pytest.fixture()
 def runner_env(monkeypatch, tmp_path):
     store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json")
@@ -218,6 +252,21 @@ def _seed_state(store: H3SequenceStore, req: H3SequenceRequest) -> str:
         )
     )
     return sequence_id
+
+
+def test_sequence_scene_request_uses_configured_fps(monkeypatch):
+    monkeypatch.setenv("H3_FPS", "16")
+    monkeypatch.setenv("H3_MIN_FRAMES", "50")
+    monkeypatch.setenv("H3_MAX_FRAMES", "100")
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+
+    scene_req = app_module._h3_sequence_scene_request(
+        req, scenes[0], images, videos, audios
+    )
+
+    assert scene_req.fps == 16
+    assert scene_req.frames == scenes[0]["frames"] == 90
 
 
 @pytest.mark.asyncio

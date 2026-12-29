@@ -115,6 +115,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             max_input_videos=cfg.max_reference_videos,
             max_input_audios=cfg.max_reference_audios,
             max_total_inputs=cfg.max_reference_total,
+            max_total_input_bytes=cfg.max_reference_total_bytes,
             requires_visual_reference=True,
             allowed_fps=[cfg.fps],
         )

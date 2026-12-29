@@ -159,7 +159,11 @@ When touching an area, read its detail-skill:
       timeouts, finalize retry policy, store cap and the JSON credit tiers. Local R2V defaults
       to 0 credits and cloud to 5/8/15. Finalize retries transient storage errors, pre-loop
       failures cancel pending scenes, and the frontend sequence poll clears its error on
-      recovery and releases a 404 sequence. `post_audio_file` is not a generation reference in
+      recovery and releases a 404 sequence. Sequence scenes use `get_h3_config().fps`; the router
+      enforces `max_total_input_bytes` before credits, GET re-signs stored sequence result URLs,
+      and ffmpeg preflight requires an executable. R2V `input_types` is an auto-match hint only;
+      explicit `adapter_hint` dispatch with audio is covered through the real router.
+      `post_audio_file` is not a generation reference in
       `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
       `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report
       what was charged.

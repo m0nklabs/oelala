@@ -148,6 +148,7 @@ def test_data_url_extension_uses_mime_and_fallback():
     assert data_url_extension("data:video/quicktime;base64,abc", ".mp4") == ".mov"
     assert data_url_extension("data:audio/mpeg;base64,abc", ".wav") == ".mp3"
     assert data_url_extension("rawbase64", ".wav") == ".wav"
+    assert data_url_extension("data:image/png", ".png") == ".png"
 
 
 def test_builder_wires_all_reference_types():
@@ -207,6 +208,7 @@ def test_cloud_adapter_metadata_and_constraints():
     assert constraints.max_input_videos == 3
     assert constraints.max_input_audios == 3
     assert constraints.max_total_inputs == 12
+    assert constraints.max_total_input_bytes == 256 * 1024 * 1024
 
 
 def test_local_adapter_is_free_while_cloud_adapter_bills():
@@ -372,6 +374,79 @@ def test_router_validate_controls_enforces_h3_reference_limits():
     for kwargs, message in cases:
         with pytest.raises(ValueError, match=message):
             router.validate_controls(_req(**kwargs), adapter)
+
+
+def test_router_validate_controls_enforces_reference_byte_limit(monkeypatch):
+    monkeypatch.setenv("H3_REFERENCE_MAX_TOTAL_BYTES", "100")
+    router = GenerationRouter(AdapterRegistry())
+    adapter = MiniMaxH3CloudR2VAdapter()
+    oversized = "data:image/png;base64," + ("A" * 200)
+
+    with pytest.raises(ValueError, match="reference media is too large"):
+        router.validate_controls(_req(input_images=[oversized]), adapter)
+
+
+@pytest.mark.asyncio
+async def test_router_dispatch_with_real_h3_adapter_accepts_audio_reference():
+    client = _fake_local_client()
+    adapter = MiniMaxH3LocalR2VAdapter(comfyui_client_fn=lambda: client)
+    registry = AdapterRegistry()
+    registry.register(adapter)
+    router = GenerationRouter(registry)
+    req = _req(
+        adapter_hint="minimax-h3-local-r2v",
+        input_images=[_image(0)],
+        input_audios=[_audio(0, "audio/mpeg")],
+    )
+
+    result = await router.dispatch(req, SimpleNamespace(id="user-1"))
+
+    assert result.prompt_id == "local-pid"
+    assert result.status == "queued_local"
+    assert client.upload_audio_from_bytes.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_router_dispatch_rejects_oversized_references_before_credits(
+    monkeypatch,
+):
+    monkeypatch.setenv("H3_REFERENCE_MAX_TOTAL_BYTES", "100")
+    calls = []
+
+    class RecordingAdapter(MiniMaxH3CloudR2VAdapter):
+        def __init__(self):
+            super().__init__()
+            self.executed = False
+
+        async def execute(self, req, progress_callback=None):
+            self.executed = True
+            raise AssertionError("oversized references must not execute")
+
+    adapter = RecordingAdapter()
+    registry = AdapterRegistry()
+    registry.register(adapter)
+    router = GenerationRouter(registry)
+
+    async def check_credits(user, credits):
+        calls.append(("check", credits))
+
+    async def deduct_credits(user, amount, job_id, description):
+        calls.append(("deduct", amount))
+        return True
+
+    req = _req(
+        adapter_hint="minimax-h3-cloud-r2v",
+        input_images=["data:image/png;base64," + ("A" * 200)],
+    )
+    with pytest.raises(ValueError, match="reference media is too large"):
+        await router.dispatch(
+            req,
+            SimpleNamespace(id="user-1"),
+            check_credits_fn=check_credits,
+            deduct_credits_fn=deduct_credits,
+        )
+    assert calls == []
+    assert adapter.executed is False
 
 
 @pytest.mark.asyncio
