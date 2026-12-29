@@ -64,10 +64,11 @@ def max_reference_total_bytes() -> int:
     if raw:
         try:
             value = int(raw)
-            if value > 0:
-                return value
-        except ValueError:
-            pass
+              if value > 0:
+                  return value
+          except ValueError:
+              # Invalid override falls through to the default below.
+              pass
     return DEFAULT_MAX_TOTAL_ENCODED_BYTES
 
 
