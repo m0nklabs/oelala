@@ -8,7 +8,7 @@ import InfoTooltip from '../../components/InfoTooltip'
 import CameraMotionSelector, { getCameraMotionPrefix } from '../../components/CameraMotionSelector'
 import { getDefaultPrompt, getRandomPrompt } from '../../data/defaultPrompts'
 import { estimateT2VTime } from '../../utils/timeEstimates'
-import { h3FramesForDuration, H3_MIN_DURATION } from '../../utils/h3Frames'
+import { h3FramesForDuration, H3_MIN_DURATION, H3_MAX_DURATION } from '../../utils/h3Frames'
 import MediaImportModal from '../../components/MediaImportModal'
 import useLLMEnhance from '../../hooks/useLLMEnhance'
 import useGeneration from '../../hooks/useGeneration'
@@ -355,7 +355,7 @@ export default function TextToVideoTool({ onOutput: _onOutput, onRefreshHistory:
   // Max duration: MiniMax-H3 is capped to its trained frame range, other
   // models follow the resolution preset limits.
   const maxDuration = useMemo(() => {
-    if (isH3Mode(modelType)) return 15 // 362f @24fps ≈ 15.1s — trained range ~124–362
+    if (isH3Mode(modelType)) return H3_MAX_DURATION // 362f @24fps ≈ 15.1s — trained range ~124–362
     const preset = RESOLUTION_PRESETS[resolution]
     return preset?.max_duration || 30
   }, [modelType, resolution])

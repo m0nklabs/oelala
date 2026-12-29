@@ -10,7 +10,7 @@ import { useNSFW } from '../../contexts/NSFWContext'
 import { useAuth } from '../../contexts/AuthContext'
 import { getDefaultPrompt, getRandomPrompt } from '../../data/defaultPrompts'
 import { estimateI2VTime } from '../../utils/timeEstimates'
-import { h3FramesForDuration, H3_MIN_DURATION } from '../../utils/h3Frames'
+import { h3FramesForDuration, H3_MIN_DURATION, H3_MAX_DURATION } from '../../utils/h3Frames'
 import CameraMotionSelector, { getCameraMotionPrefix } from '../../components/CameraMotionSelector'
 import MediaImportModal from '../../components/MediaImportModal'
 import { parseComfyWorkflow } from '../../utils/parseComfyMetadata'
@@ -558,7 +558,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
 
   // Calculate max duration based on resolution and model mode
   const maxDuration = useMemo(() => {
-    if (isH3Mode(modelMode)) return 15 // 362f @24fps ≈ 15.1s — trained range ~124–362
+    if (isH3Mode(modelMode)) return H3_MAX_DURATION // 362f @24fps ≈ 15.1s — trained range ~124–362
     const preset = RESOLUTION_PRESETS[resolution]
     if (!preset) return 30
     if (modelMode === 'ltx2') {
