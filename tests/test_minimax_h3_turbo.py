@@ -226,7 +226,7 @@ def test_eros_int8_turbo_is_a_four_step_variant():
 
 
 def test_dasiwa_variants():
-    """DaSiWa turbo runs few euler steps; the non-turbo file keeps full steps."""
+    """DaSiWa turbo runs few euler steps; non-turbo is floored at full steps."""
     client = ComfyUIClient()
     turbo = client.build_cloud_minimax_h3_t2v_workflow(
         prompt="test prompt",
@@ -248,7 +248,7 @@ def test_dasiwa_variants():
         aspect_ratio="16:9",
         megapixels=0.4,
         num_frames=73,
-        steps=20,
+        steps=6,
         seed=42,
         quality_mode="standard",
         model_variant="dasiwa",
