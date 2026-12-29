@@ -111,6 +111,12 @@ When touching an area, read its detail-skill:
   timeout and expiry refund path can refund exactly what was charged. `_refund_cloud_job_credits()`
   silently skips at debug level when the field is missing. Evidence: issue #375, PR #376
   (2026-12-29: a 15-credit MiniMax-H3 cloud job was cancelled with no refund).
+- **Cloud refund reconciliation invariant**: a transient refund failure must not lose credits or
+  double-credit. Keep terminal-failed cloud jobs with `credits_required > 0` and no
+  `_credit_refunded` flag in `active_jobs` and `cloud_jobs.json` until the refund succeeds; skip
+  cleanup/dismissal while they are pending, and check `CreditManager.has_refund_transaction()` for
+  the job's `reference_id` before retrying `manager.refund()` so an applied-but-unacknowledged
+  refund is never issued twice. Evidence: issue #377.
 
 ## Maintenance
 

@@ -43,6 +43,7 @@ USER_ID = "11111111-2222-3333-4444-555555555555"
 def credit_manager(monkeypatch):
     manager = MagicMock()
     manager.refund = AsyncMock()
+    manager.has_refund_transaction = AsyncMock(return_value=False)
     monkeypatch.setattr(backend, "get_credit_manager", lambda: manager)
     return manager
 
@@ -243,6 +244,190 @@ async def test_refund_cloud_job_does_not_double_refund(monkeypatch, credit_manag
     assert await backend._refund_cloud_job_credits(prompt_id, job_info) is False
 
     credit_manager.refund.assert_awaited_once()
+    credit_manager.has_refund_transaction.assert_awaited_once()
+
+
+async def test_refund_cloud_job_retries_after_transient_failure(
+    monkeypatch, credit_manager
+):
+    prompt_id = "cloud-refund-transient"
+    job_info = _cloud_job_info(prompt_id)
+    active_jobs = {prompt_id: job_info}
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    credit_manager.refund = AsyncMock(side_effect=[RuntimeError("db down"), None])
+
+    assert await backend._refund_cloud_job_credits(prompt_id, job_info) is False
+    assert not job_info.get("_credit_refunded")
+    assert not active_jobs[prompt_id].get("_credit_refunded")
+    assert credit_manager.refund.await_count == 1
+
+    assert await backend._refund_cloud_job_credits(prompt_id, job_info) is True
+    assert job_info["_credit_refunded"] is True
+    assert active_jobs[prompt_id]["_credit_refunded"] is True
+    assert credit_manager.refund.await_count == 2
+    assert credit_manager.has_refund_transaction.await_count == 2
+
+
+async def test_existing_refund_transaction_prevents_second_refund(
+    monkeypatch, credit_manager
+):
+    prompt_id = "cloud-refund-existing-transaction"
+    job_info = _cloud_job_info(prompt_id)
+    active_jobs = {prompt_id: job_info}
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    credit_manager.has_refund_transaction = AsyncMock(return_value=True)
+
+    assert await backend._refund_cloud_job_credits(prompt_id, job_info) is False
+
+    credit_manager.refund.assert_not_awaited()
+    assert active_jobs[prompt_id]["_credit_refunded"] is True
+    assert credit_manager.has_refund_transaction.await_args.kwargs == {
+        "user_id": USER_ID,
+        "reference_id": prompt_id,
+    }
+
+
+async def test_refund_skips_when_idempotency_lookup_fails(monkeypatch, credit_manager):
+    prompt_id = "cloud-refund-lookup-failure"
+    job_info = _cloud_job_info(prompt_id)
+    active_jobs = {prompt_id: job_info}
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    credit_manager.has_refund_transaction = AsyncMock(
+        side_effect=RuntimeError("transaction lookup unavailable")
+    )
+
+    assert await backend._refund_cloud_job_credits(prompt_id, job_info) is False
+
+    credit_manager.refund.assert_not_awaited()
+    assert not job_info.get("_credit_refunded")
+    assert not active_jobs[prompt_id].get("_credit_refunded")
+
+
+def _pending_refund_job():
+    return {
+        "user_id": USER_ID,
+        "credits_required": 15,
+        "compute_target": "cloud",
+        "runpod_job_id": "rp-reconcile-test",
+        "_cloud_completed": True,
+        "_cloud_status": "CANCELLED",
+        "_cloud_error": "RunPod job CANCELLED",
+    }
+
+
+async def test_reconcile_retries_unrefunded_failed_cloud_job(
+    monkeypatch, credit_manager
+):
+    prompt_id = "cloud-reconcile-pending"
+    job_info = _pending_refund_job()
+    active_jobs = {prompt_id: job_info}
+    persist_calls = []
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(
+        backend, "_persist_cloud_jobs", lambda: persist_calls.append(True)
+    )
+    monkeypatch.setattr(backend, "CLOUD_REFUND_RETRY_BASE_SECONDS", 0)
+    monkeypatch.setattr(backend, "CLOUD_REFUND_RETRY_MAX_SECONDS", 0)
+    credit_manager.refund = AsyncMock(side_effect=[RuntimeError("transient"), None])
+
+    assert await backend._reconcile_pending_cloud_refunds() == 0
+    assert not job_info.get("_credit_refunded")
+    assert job_info["_refund_attempts"] == 1
+    assert credit_manager.refund.await_count == 1
+
+    assert await backend._reconcile_pending_cloud_refunds() == 1
+    assert job_info["_credit_refunded"] is True
+    assert credit_manager.refund.await_count == 2
+    assert credit_manager.refund.await_args.kwargs == {
+        "user_id": USER_ID,
+        "amount": 15,
+        "reference_id": prompt_id,
+        "reason": "RunPod job CANCELLED",
+    }
+    assert persist_calls
+
+
+async def test_reconcile_does_not_double_refund_across_polls(
+    monkeypatch, credit_manager
+):
+    prompt_id = "cloud-reconcile-no-double"
+    job_info = _pending_refund_job()
+    active_jobs = {prompt_id: job_info}
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(backend, "_persist_cloud_jobs", lambda: None)
+    monkeypatch.setattr(backend, "CLOUD_REFUND_RETRY_BASE_SECONDS", 0)
+    monkeypatch.setattr(backend, "CLOUD_REFUND_RETRY_MAX_SECONDS", 0)
+
+    assert await backend._reconcile_pending_cloud_refunds() == 1
+    assert await backend._reconcile_pending_cloud_refunds() == 0
+    assert await backend._reconcile_pending_cloud_refunds() == 0
+    assert await backend._refund_cloud_job_credits(prompt_id, job_info) is False
+
+    credit_manager.refund.assert_awaited_once()
+    credit_manager.has_refund_transaction.assert_awaited_once()
+    assert job_info["_credit_refunded"] is True
+
+
+async def test_pending_refund_survives_persist_and_restore_then_reconciles(
+    tmp_path, monkeypatch, credit_manager
+):
+    prompt_id = "cloud-pending-refund-restore"
+    job_info = _pending_refund_job()
+    job_info["created_at"] = "20261229_012915"
+    cloud_jobs_file = tmp_path / "cloud_jobs.json"
+    monkeypatch.setattr(backend, "CLOUD_JOBS_FILE", cloud_jobs_file)
+    monkeypatch.setattr(backend, "active_jobs", {prompt_id: job_info})
+
+    backend._persist_cloud_jobs()
+
+    saved = json.loads(cloud_jobs_file.read_text())
+    assert saved[prompt_id]["credits_required"] == 15
+    assert saved[prompt_id]["_cloud_completed"] is True
+    assert saved[prompt_id]["_cloud_status"] == "CANCELLED"
+    assert saved[prompt_id]["_cloud_error"] == "RunPod job CANCELLED"
+
+    monkeypatch.setattr(backend, "active_jobs", {})
+    assert backend._restore_cloud_jobs() == 1
+    restored = backend.active_jobs[prompt_id]
+    assert restored["credits_required"] == 15
+    assert restored["_cloud_completed"] is True
+    assert restored["_cloud_status"] == "CANCELLED"
+    assert restored["_cloud_error"] == "RunPod job CANCELLED"
+
+    assert await backend._reconcile_pending_cloud_refunds() == 1
+
+    assert restored["_credit_refunded"] is True
+    credit_manager.refund.assert_awaited_once()
+    kwargs = credit_manager.refund.await_args.kwargs
+    assert kwargs["user_id"] == USER_ID
+    assert kwargs["amount"] == 15
+    assert kwargs["reference_id"] == prompt_id
+    assert kwargs["reason"] == "RunPod job CANCELLED"
+    assert not cloud_jobs_file.exists()
+
+
+async def test_dismiss_keeps_pending_refund_job_until_refund_succeeds(
+    monkeypatch, credit_manager
+):
+    prompt_id = "cloud-dismiss-pending-refund"
+    job_info = _pending_refund_job()
+    active_jobs = {prompt_id: job_info}
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(backend, "_persist_cloud_jobs", lambda: None)
+    credit_manager.refund = AsyncMock(side_effect=RuntimeError("db down"))
+
+    result = await backend.cancel_job(prompt_id)
+
+    assert result == {"success": True, "prompt_id": prompt_id}
+    assert prompt_id in active_jobs
+    assert not job_info.get("_credit_refunded")
+
+    credit_manager.refund = AsyncMock()
+    result = await backend.cancel_job(prompt_id)
+
+    assert result == {"success": True, "prompt_id": prompt_id}
+    assert prompt_id not in active_jobs
+    credit_manager.refund.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -279,6 +464,7 @@ def cloud_status_env(monkeypatch):
     ws_manager.broadcast_to_user = AsyncMock()
     manager = MagicMock()
     manager.refund = AsyncMock()
+    manager.has_refund_transaction = AsyncMock(return_value=False)
 
     monkeypatch.setattr(backend, "_runpod", runpod)
     monkeypatch.setattr(backend, "active_jobs", active_jobs)
@@ -478,6 +664,7 @@ async def test_restored_cloud_job_can_still_refund(tmp_path, monkeypatch):
     )
     manager = MagicMock()
     manager.refund = AsyncMock()
+    manager.has_refund_transaction = AsyncMock(return_value=False)
     ws_manager = MagicMock()
     ws_manager.broadcast_to_user = AsyncMock()
     monkeypatch.setattr(backend, "_runpod", runpod)

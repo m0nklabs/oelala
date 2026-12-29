@@ -752,6 +752,31 @@ class CreditManager:
             reference_id=reference_id,
         )
 
+    async def has_refund_transaction(self, user_id: str, reference_id: str) -> bool:
+        """Return whether a refund for ``reference_id`` is already logged.
+
+        Used as an idempotency guard before retrying a refund. Raises when the
+        lookup fails so callers never mistake an unavailable check for "no
+        refund exists" and credit the user a second time.
+        """
+        client = await self.get_client()
+        response = await client.get(
+            "/credit_transactions",
+            params={
+                "user_id": f"eq.{user_id}",
+                "type": "eq.refund",
+                "reference_id": f"eq.{reference_id}",
+                "select": "id",
+                "limit": 1,
+            },
+        )
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"Failed to check refund transaction for {reference_id}: "
+                f"{response.status_code} {response.text}"
+            )
+        return bool(response.json())
+
     # -------------------------------------------------------------------------
     # Transaction Log
     # -------------------------------------------------------------------------
