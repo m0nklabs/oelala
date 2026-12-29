@@ -140,12 +140,12 @@ async def test_track_cloud_credits_catches_up_early_failure_refund(
     assert kwargs["amount"] == 15
     assert kwargs["reference_id"] == prompt_id
     assert kwargs["reason"] == f"RunPod job {status}"
-    assert persist_calls == [True]
+    assert persist_calls == [None, True]
 
     # A repeated tracking call must not refund a second time.
     await backend.track_v2_cloud_credits(prompt_id, 15)
     credit_manager.refund.assert_awaited_once()
-    assert persist_calls == [True, True]
+    assert persist_calls == [None, True, True]
 
 
 async def test_track_cloud_credits_skips_catch_up_when_already_refunded(
@@ -169,6 +169,51 @@ async def test_track_cloud_credits_skips_catch_up_when_already_refunded(
 
     assert job_info["credits_required"] == 15
     credit_manager.refund.assert_not_awaited()
+
+
+async def test_track_cloud_credits_persists_before_refund_and_survives_raise(
+    monkeypatch, caplog
+):
+    prompt_id = "cloud-catch-up-raise"
+    job_info = {
+        "user_id": USER_ID,
+        "compute_target": "cloud",
+        "runpod_job_id": "rp-catch-up-raise",
+        "_cloud_completed": True,
+        "_cloud_status": "CANCELLED",
+        "_cloud_error": "RunPod job CANCELLED",
+    }
+    active_jobs = {prompt_id: job_info}
+    events = []
+    snapshots = []
+
+    def fake_persist():
+        events.append("persist")
+        snapshots.append(
+            (
+                job_info.get("credits_required"),
+                bool(job_info.get("_credit_refunded")),
+            )
+        )
+
+    async def raising_refund(target_prompt_id, job, reason):
+        events.append("refund")
+        assert target_prompt_id == prompt_id
+        assert snapshots[-1] == (15, False)
+        raise RuntimeError("refund exploded")
+
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(backend, "_persist_cloud_jobs", fake_persist)
+    monkeypatch.setattr(backend, "_refund_cloud_job_credits", raising_refund)
+
+    with caplog.at_level("ERROR"):
+        await backend.track_v2_cloud_credits(prompt_id, 15)
+
+    assert events == ["persist", "refund", "persist"]
+    assert snapshots == [(15, False), (15, False)]
+    assert job_info["credits_required"] == 15
+    assert job_info.get("_credit_refunded", False) is False
+    assert "Cloud credit catch-up failed" in caplog.text
 
 
 async def test_refund_cloud_job_uses_persisted_credits(monkeypatch, credit_manager):

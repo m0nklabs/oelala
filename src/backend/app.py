@@ -3330,14 +3330,21 @@ async def track_v2_cloud_credits(prompt_id: str, amount: int) -> None:
     if not job or job.get("compute_target") != "cloud":
         return
     job["credits_required"] = amount
+    # Persist before any catch-up await so the deducted amount is durable even
+    # if the process restarts or the refund fails while awaiting.
+    _persist_cloud_jobs()
     if (
         job.get("_cloud_completed")
         and job.get("_cloud_status") in _CLOUD_TERMINAL_FAILURE_STATUSES
         and not job.get("_credit_refunded")
     ):
         reason = job.get("_cloud_error") or "Cloud generation failed - credits refunded"
-        await _refund_cloud_job_credits(prompt_id, job, reason)
-    _persist_cloud_jobs()
+        try:
+            await _refund_cloud_job_credits(prompt_id, job, reason)
+        except Exception as exc:
+            logger.error(f"❌ Cloud credit catch-up failed for {prompt_id}: {exc}")
+        finally:
+            _persist_cloud_jobs()
 
 
 def record_generation_complete(

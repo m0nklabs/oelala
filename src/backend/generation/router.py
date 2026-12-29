@@ -517,11 +517,16 @@ class GenerationRouter:
                 and result.compute_target == ComputeTarget.CLOUD
                 and self._track_cloud_credits_fn is not None
             ):
-                tracked = self._track_cloud_credits_fn(
-                    result.prompt_id, credits_required
-                )
-                if inspect.isawaitable(tracked):
-                    await tracked
+                try:
+                    tracked = self._track_cloud_credits_fn(
+                        result.prompt_id, credits_required
+                    )
+                    if inspect.isawaitable(tracked):
+                        await tracked
+                except Exception as exc:
+                    logger.error(
+                        f"⚠️ Failed to track cloud credits for {result.prompt_id}: {exc}"
+                    )
 
         logger.info(
             f"✅ Dispatched via {adapter.name}: prompt_id={result.prompt_id}, "
