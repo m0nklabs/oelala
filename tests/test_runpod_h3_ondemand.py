@@ -214,6 +214,10 @@ def test_download_model_uses_current_huggingface_hub_signature(
     monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hf)
     monkeypatch.setattr(handler_module, "HF_TOKEN", None)
     monkeypatch.setattr(
+        handler_module, "_check_download_capacity", lambda size_gb: True
+    )
+    monkeypatch.setattr(handler_module, "_find_cached_model", lambda filename: None)
+    monkeypatch.setattr(
         handler_module,
         "_download_from_url",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("HF fallback used")),
