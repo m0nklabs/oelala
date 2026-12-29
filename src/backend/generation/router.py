@@ -15,6 +15,7 @@ Handles:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import random
 from typing import Any, Callable, Optional
@@ -122,15 +123,15 @@ class GenerationRouter:
         *,
         comfyui_upload_fn: Optional[Callable] = None,
         track_local_job_fn: Optional[Callable[..., None]] = None,
-        track_cloud_credits_fn: Optional[Callable[[str, int], None]] = None,
+        track_cloud_credits_fn: Optional[Callable[[str, int], Any]] = None,
     ) -> None:
         self.registry = registry
         # Callable: async (b64_data: str, filename: str) -> str (ComfyUI filename)
         self._comfyui_upload_fn = comfyui_upload_fn
         self._track_local_job_fn = track_local_job_fn
-        # Callable: sync (prompt_id: str, credits: int) -> None. Lets the host
-        # persist the deducted credit cost on a tracked cloud job so failure,
-        # cancellation, timeout and expiry paths can refund exactly that amount.
+        # Callable: (prompt_id: str, credits: int) -> None, sync or async. Lets
+        # the host persist the deducted credit cost on a tracked cloud job so
+        # failure, cancellation, timeout and expiry paths can refund it.
         self._track_cloud_credits_fn = track_cloud_credits_fn
 
     def _register_local_job(
@@ -516,7 +517,11 @@ class GenerationRouter:
                 and result.compute_target == ComputeTarget.CLOUD
                 and self._track_cloud_credits_fn is not None
             ):
-                self._track_cloud_credits_fn(result.prompt_id, credits_required)
+                tracked = self._track_cloud_credits_fn(
+                    result.prompt_id, credits_required
+                )
+                if inspect.isawaitable(tracked):
+                    await tracked
 
         logger.info(
             f"✅ Dispatched via {adapter.name}: prompt_id={result.prompt_id}, "

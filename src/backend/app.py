@@ -3310,17 +3310,33 @@ def track_v2_local_job(prompt_id: str, job_info: dict) -> None:
     record_generation_start(prompt_id, active_jobs[prompt_id])
 
 
-def track_v2_cloud_credits(prompt_id: str, amount: int) -> None:
+_CLOUD_TERMINAL_FAILURE_STATUSES = frozenset(
+    {"FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"}
+)
+
+
+async def track_v2_cloud_credits(prompt_id: str, amount: int) -> None:
     """Persist the deducted credit cost on a tracked cloud job for refunds.
 
     Cloud jobs are submitted (and persisted) before the router deducts credits,
     so the amount is attached here after a successful deduction. Every refund
     path reads ``credits_required`` from this record (issue #375).
+
+    The background poller can observe a terminal failure in the window between
+    submission and deduction. Now that the amount is known, catch up the refund
+    exactly once for an already-failed job instead of leaving it unrefunded.
     """
     job = active_jobs.get(prompt_id)
     if not job or job.get("compute_target") != "cloud":
         return
     job["credits_required"] = amount
+    if (
+        job.get("_cloud_completed")
+        and job.get("_cloud_status") in _CLOUD_TERMINAL_FAILURE_STATUSES
+        and not job.get("_credit_refunded")
+    ):
+        reason = job.get("_cloud_error") or "Cloud generation failed - credits refunded"
+        await _refund_cloud_job_credits(prompt_id, job, reason)
     _persist_cloud_jobs()
 
 

@@ -8,6 +8,7 @@ restart. These tests pin the helper path, persistence/restore round trip and the
 end-to-end status-handling path without RunPod, Supabase or a GPU.
 """
 
+import asyncio
 import importlib
 import json
 import sys
@@ -54,7 +55,7 @@ def _cloud_job_info(prompt_id):
     }
 
 
-def test_track_cloud_credits_persists_and_restores(tmp_path, monkeypatch):
+async def test_track_cloud_credits_persists_and_restores(tmp_path, monkeypatch):
     prompt_id = "cloud-persist-1"
     job_info = {
         "user_id": USER_ID,
@@ -67,7 +68,7 @@ def test_track_cloud_credits_persists_and_restores(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "active_jobs", active_jobs)
     monkeypatch.setattr(backend, "CLOUD_JOBS_FILE", cloud_jobs_file)
 
-    backend.track_v2_cloud_credits(prompt_id, 15)
+    await backend.track_v2_cloud_credits(prompt_id, 15)
 
     assert active_jobs[prompt_id]["credits_required"] == 15
     saved = json.loads(cloud_jobs_file.read_text())
@@ -78,17 +79,95 @@ def test_track_cloud_credits_persists_and_restores(tmp_path, monkeypatch):
     assert backend.active_jobs[prompt_id]["credits_required"] == 15
 
 
-def test_track_cloud_credits_leaves_local_jobs_untouched(tmp_path, monkeypatch):
+async def test_track_cloud_credits_leaves_local_jobs_untouched(tmp_path, monkeypatch):
     prompt_id = "local-job-1"
     active_jobs = {prompt_id: {"user_id": USER_ID, "compute_target": "local"}}
     cloud_jobs_file = tmp_path / "cloud_jobs.json"
     monkeypatch.setattr(backend, "active_jobs", active_jobs)
     monkeypatch.setattr(backend, "CLOUD_JOBS_FILE", cloud_jobs_file)
 
-    backend.track_v2_cloud_credits(prompt_id, 15)
+    await backend.track_v2_cloud_credits(prompt_id, 15)
 
     assert "credits_required" not in active_jobs[prompt_id]
     assert not cloud_jobs_file.exists()
+
+
+async def test_production_deduct_credits_returns_bool_contract(monkeypatch):
+    """The router's truthiness check matches production credits_api behavior."""
+    from credits_api import deduct_credits
+
+    manager = MagicMock()
+    manager.deduct = AsyncMock()
+    monkeypatch.setattr("credits_api.get_credit_manager", lambda: manager)
+    user = SimpleNamespace(id=USER_ID)
+
+    assert await deduct_credits(user, 15, "cloud-job", "ltx23") is True
+
+    manager.deduct = AsyncMock(side_effect=RuntimeError("credit backend down"))
+    assert await deduct_credits(user, 15, "cloud-job", "ltx23") is False
+
+
+@pytest.mark.parametrize("status", ["FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"])
+async def test_track_cloud_credits_catches_up_early_failure_refund(
+    monkeypatch, credit_manager, status
+):
+    prompt_id = f"cloud-early-{status.lower()}"
+    job_info = {
+        "user_id": USER_ID,
+        "compute_target": "cloud",
+        "runpod_job_id": "rp-early-failure",
+        "_cloud_completed": True,
+        "_cloud_status": status,
+        "_cloud_error": f"RunPod job {status}",
+    }
+    active_jobs = {prompt_id: job_info}
+    persist_calls = []
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(
+        backend,
+        "_persist_cloud_jobs",
+        lambda: persist_calls.append(job_info.get("_credit_refunded")),
+    )
+
+    await backend.track_v2_cloud_credits(prompt_id, 15)
+
+    assert job_info["credits_required"] == 15
+    assert job_info["_credit_refunded"] is True
+    credit_manager.refund.assert_awaited_once()
+    kwargs = credit_manager.refund.await_args.kwargs
+    assert kwargs["user_id"] == USER_ID
+    assert kwargs["amount"] == 15
+    assert kwargs["reference_id"] == prompt_id
+    assert kwargs["reason"] == f"RunPod job {status}"
+    assert persist_calls == [True]
+
+    # A repeated tracking call must not refund a second time.
+    await backend.track_v2_cloud_credits(prompt_id, 15)
+    credit_manager.refund.assert_awaited_once()
+    assert persist_calls == [True, True]
+
+
+async def test_track_cloud_credits_skips_catch_up_when_already_refunded(
+    monkeypatch, credit_manager
+):
+    prompt_id = "cloud-early-already-refunded"
+    job_info = {
+        "user_id": USER_ID,
+        "compute_target": "cloud",
+        "runpod_job_id": "rp-early-refunded",
+        "_cloud_completed": True,
+        "_cloud_status": "CANCELLED",
+        "_cloud_error": "RunPod job CANCELLED",
+        "_credit_refunded": True,
+    }
+    active_jobs = {prompt_id: job_info}
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(backend, "_persist_cloud_jobs", MagicMock())
+
+    await backend.track_v2_cloud_credits(prompt_id, 15)
+
+    assert job_info["credits_required"] == 15
+    credit_manager.refund.assert_not_awaited()
 
 
 async def test_refund_cloud_job_uses_persisted_credits(monkeypatch, credit_manager):
@@ -257,3 +336,138 @@ async def test_restored_cloud_job_can_still_refund(tmp_path, monkeypatch):
     assert kwargs["amount"] == 15
     assert kwargs["reference_id"] == prompt_id
     assert backend.active_jobs[prompt_id]["_credit_refunded"] is True
+
+
+async def test_submit_to_runpod_stamps_cloud_target_and_hook_persists_credits(
+    monkeypatch, tmp_path
+):
+    prompt_id = "cloud-submit-hook"
+    active_jobs = {}
+    cloud_jobs_file = tmp_path / "cloud_jobs.json"
+    fake_job = SimpleNamespace(id="rp-submit-test", endpoint_id="ep-submit-test")
+    runpod = MagicMock()
+    runpod.submit_workflow = AsyncMock(return_value=fake_job)
+    monkeypatch.setattr(backend, "_runpod", runpod)
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(backend, "CLOUD_JOBS_FILE", cloud_jobs_file)
+    monkeypatch.setattr(backend, "save_gen_start_artifacts", MagicMock())
+
+    await backend._submit_to_runpod(
+        workflow={"1": {"class_type": "KSamplerAdvanced", "inputs": {}}},
+        user_id=USER_ID,
+        prompt_id=prompt_id,
+        job_info={"user_id": USER_ID, "prompt": "test", "job_type": "cloud_i2i"},
+        endpoint_id="ep-submit-test",
+    )
+
+    assert active_jobs[prompt_id]["compute_target"] == "cloud"
+    saved = json.loads(cloud_jobs_file.read_text())
+    assert saved[prompt_id]["compute_target"] == "cloud"
+
+    await backend.track_v2_cloud_credits(prompt_id, 15)
+
+    assert active_jobs[prompt_id]["credits_required"] == 15
+    saved = json.loads(cloud_jobs_file.read_text())
+    assert saved[prompt_id]["credits_required"] == 15
+
+
+async def test_router_cloud_dispatch_tracks_credits_through_real_hook(
+    monkeypatch, tmp_path
+):
+    from generation.adapters.cloud.ltx23_t2v import LTX23CloudT2VAdapter
+    from generation.registry import AdapterRegistry
+    from generation.router import GenerationRouter
+    from generation.types import GenerationRequest, MediaType, Operation
+
+    active_jobs = {}
+    cloud_jobs_file = tmp_path / "cloud_jobs.json"
+    fake_job = SimpleNamespace(id="rp-ltx-test", endpoint_id="ep-ltx-test")
+    runpod = MagicMock()
+    runpod.submit_workflow = AsyncMock(return_value=fake_job)
+    fake_comfyui = MagicMock()
+    fake_comfyui.build_cloud_ltx23_t2v_workflow.return_value = {
+        "1": {"class_type": "KSamplerAdvanced", "inputs": {"steps": 8}}
+    }
+    monkeypatch.setenv("RUNPOD_LTX23_ENDPOINT_ID", "ep-ltx-test")
+    monkeypatch.setattr(backend, "_runpod", runpod)
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(backend, "CLOUD_JOBS_FILE", cloud_jobs_file)
+    monkeypatch.setattr(backend, "save_gen_start_artifacts", MagicMock())
+
+    adapter = LTX23CloudT2VAdapter(
+        submit_to_runpod_fn=backend._submit_to_runpod,
+        comfyui_client_fn=lambda: fake_comfyui,
+    )
+    registry = AdapterRegistry()
+    registry.register(adapter)
+    router = GenerationRouter(
+        registry,
+        track_cloud_credits_fn=backend.track_v2_cloud_credits,
+    )
+    req = GenerationRequest(
+        operation=Operation.GENERATE,
+        target_type=MediaType.VIDEO,
+        prompt="a test clip",
+        width=768,
+        height=512,
+        frames=97,
+        adapter_hint=adapter.name,
+    )
+    deduct = AsyncMock(return_value=True)
+
+    result = await router.dispatch(
+        req,
+        SimpleNamespace(id=USER_ID),
+        check_credits_fn=AsyncMock(),
+        deduct_credits_fn=deduct,
+    )
+
+    prompt_id = result.prompt_id
+    stored = active_jobs[prompt_id]
+    assert stored["compute_target"] == "cloud"
+    assert stored["credits_required"] == 8
+    saved = json.loads(cloud_jobs_file.read_text())
+    assert saved[prompt_id]["credits_required"] == 8
+    deduct.assert_awaited_once()
+    assert deduct.await_args.args[1] == 8
+
+
+def test_startup_wires_cloud_credit_tracking_into_router(monkeypatch):
+    router_cls = MagicMock(name="GenerationRouter")
+    init_v2_api = MagicMock()
+    init_v1_compat = MagicMock()
+    backfill = AsyncMock(return_value=0)
+    comfyui_client = MagicMock(is_available=lambda: False)
+
+    with (
+        patch.object(backend, "face_train_service", None),
+        patch.object(
+            backend,
+            "get_comfyui_client",
+            MagicMock(return_value=comfyui_client),
+        ),
+        patch.object(backend, "ws_manager", None),
+        patch.object(backend, "job_queue_manager", None),
+        patch.object(backend, "progress_monitor", None),
+        patch.object(backend, "llm_queue_manager", None),
+        patch.object(
+            backend, "webhook_service", MagicMock(start_retry_worker=AsyncMock())
+        ),
+        patch.object(backend, "_runpod", None),
+        patch.object(backend, "_cloud_job_poller", AsyncMock()),
+        patch.object(backend, "_local_job_poller", AsyncMock()),
+        patch("websocket_handler.backfill_generation_times_from_comfyui", backfill),
+        patch(
+            "src.backend.generation.factory.create_registry",
+            return_value=MagicMock(),
+        ),
+        patch("src.backend.generation.router.GenerationRouter", router_cls),
+        patch("src.backend.generation.v2_api.init_v2_api", init_v2_api),
+        patch("src.backend.generation.v1_compat.init_v1_compat", init_v1_compat),
+    ):
+        asyncio.run(backend.startup_event())
+
+    router_cls.assert_called_once()
+    kwargs = router_cls.call_args.kwargs
+    assert kwargs["track_cloud_credits_fn"] is backend.track_v2_cloud_credits
+    assert kwargs["track_local_job_fn"] is backend.track_v2_local_job
