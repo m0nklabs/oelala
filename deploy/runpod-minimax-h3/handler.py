@@ -158,6 +158,42 @@ MINIMAX_H3_MODELS = [
         "description": "H3 Eros Max v1.0 raw ref2va int8 non-turbo (model_variant='eros_int8'; TenStrip HF primary, Civitai fallback)",
         "startup_required": False,
     },
+    # Legacy beta5 entries keep in-flight/old-backend workflows working while the
+    # worker image is rolled out before the PRD backend switches to v1.0
+    # filenames. Remove once no backend emits beta5 names.
+    {
+        "filename": "h3ErosMax_beta5_3185144.safetensors",
+        "repo": "bomehika/oelala-models",
+        "hf_path": "diffusion_models/h3ErosMax_beta5_3185144.safetensors",
+        "url": "https://civitai.com/api/download/models/3294059",
+        "token_env": "CIVITAI_TOKEN",
+        "target_dir": "diffusion_models",
+        "size_gb": 13.67,
+        "description": "H3 Eros Max beta5 TURBO-hybrid (legacy rollout compatibility; HF mirror primary, Civitai fallback)",
+        "startup_required": False,
+    },
+    {
+        "filename": "h3ErosMax_beta5_3185154.safetensors",
+        "repo": "bomehika/oelala-models",
+        "hf_path": "diffusion_models/h3ErosMax_beta5_3185154.safetensors",
+        "url": "https://civitai.com/api/download/models/3294059?fileId=3185154",
+        "token_env": "CIVITAI_TOKEN",
+        "target_dir": "diffusion_models",
+        "size_gb": 20.97,
+        "description": "H3 Eros Max beta5 non-turbo int8 (legacy rollout compatibility; HF mirror primary, Civitai fallback)",
+        "startup_required": False,
+    },
+    {
+        "filename": "h3ErosMax_beta5_3178732.safetensors",
+        "repo": "bomehika/oelala-models",
+        "hf_path": "diffusion_models/h3ErosMax_beta5_3178732.safetensors",
+        "url": "https://civitai.com/api/download/models/3294059?fileId=3178732",
+        "token_env": "CIVITAI_TOKEN",
+        "target_dir": "diffusion_models",
+        "size_gb": 20.97,
+        "description": "H3 Eros Max beta5 turbo int8 (legacy rollout compatibility; HF mirror primary, Civitai fallback)",
+        "startup_required": False,
+    },
     {
         "filename": "DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135.safetensors",
         "repo": "bomehika/oelala-models",

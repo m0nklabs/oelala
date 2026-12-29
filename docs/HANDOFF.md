@@ -32,7 +32,8 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
   `eros_int8` (v1.0 raw ref2va int8 non-turbo), `dasiwa_turbo`, `dasiwa`.
   Turbo variants run draft/standard as 4/8 euler steps with **no** turbo LoRA and no
   sigma-shift node; non-turbo variants keep the caller's step count with
-  `res_multistep`. A variant never silently swaps checkpoints.
+  `res_multistep` (floored to 20 via `min_steps` for `eros_int8` and `dasiwa`).
+  A variant never silently swaps checkpoints.
 - `quality_mode` + `model_variant` flow: frontend selectors → `/v2/generate`
   (`GenerationRequest`) → cloud adapters → builder. The legacy V1 form mapper was
   **dropping both fields** (`_PASSTHROUGH_FIELDS`) — fixed.
