@@ -1531,6 +1531,7 @@ async def startup_event():
             v2_registry,
             comfyui_upload_fn=_comfyui_upload_b64,
             track_local_job_fn=track_v2_local_job,
+            track_cloud_credits_fn=track_v2_cloud_credits,
         )
         init_v2_api(
             registry=v2_registry,
@@ -3307,6 +3308,43 @@ def track_v2_local_job(prompt_id: str, job_info: dict) -> None:
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     record_generation_start(prompt_id, active_jobs[prompt_id])
+
+
+_CLOUD_TERMINAL_FAILURE_STATUSES = frozenset(
+    {"FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"}
+)
+
+
+async def track_v2_cloud_credits(prompt_id: str, amount: int) -> None:
+    """Persist the deducted credit cost on a tracked cloud job for refunds.
+
+    Cloud jobs are submitted (and persisted) before the router deducts credits,
+    so the amount is attached here after a successful deduction. Every refund
+    path reads ``credits_required`` from this record (issue #375).
+
+    The background poller can observe a terminal failure in the window between
+    submission and deduction. Now that the amount is known, catch up the refund
+    exactly once for an already-failed job instead of leaving it unrefunded.
+    """
+    job = active_jobs.get(prompt_id)
+    if not job or job.get("compute_target") != "cloud":
+        return
+    job["credits_required"] = amount
+    # Persist before any catch-up await so the deducted amount is durable even
+    # if the process restarts or the refund fails while awaiting.
+    _persist_cloud_jobs()
+    if (
+        job.get("_cloud_completed")
+        and job.get("_cloud_status") in _CLOUD_TERMINAL_FAILURE_STATUSES
+        and not job.get("_credit_refunded")
+    ):
+        reason = job.get("_cloud_error") or "Cloud generation failed - credits refunded"
+        try:
+            await _refund_cloud_job_credits(prompt_id, job, reason)
+        except Exception as exc:
+            logger.error(f"❌ Cloud credit catch-up failed for {prompt_id}: {exc}")
+        finally:
+            _persist_cloud_jobs()
 
 
 def record_generation_complete(

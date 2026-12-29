@@ -587,6 +587,121 @@ class TestRouterDispatch:
         result = await router.dispatch(req, MagicMock(id="user-123"))
         assert result.status == "queued_local"
 
+    @pytest.mark.asyncio
+    async def test_dispatch_cloud_records_deducted_credits(self, populated_registry):
+        tracked = []
+        cloud_router = GenerationRouter(
+            populated_registry,
+            track_cloud_credits_fn=lambda prompt_id, amount: tracked.append(
+                (prompt_id, amount)
+            ),
+        )
+        req = GenerationRequest(
+            operation=Operation.EDIT,
+            target_type=MediaType.IMAGE,
+            input_images=["base64data"],
+            adapter_hint="fake-cloud-adapter",
+        )
+        mock_deduct = AsyncMock(return_value=True)
+
+        result = await cloud_router.dispatch(
+            req,
+            MagicMock(id="user-123"),
+            check_credits_fn=AsyncMock(),
+            deduct_credits_fn=mock_deduct,
+        )
+
+        assert result.compute_target == ComputeTarget.CLOUD
+        assert result.prompt_id == "cloud-prompt-id"
+        assert tracked == [("cloud-prompt-id", 15)]
+        mock_deduct.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_dispatch_cloud_skips_tracking_when_deduction_fails(
+        self, populated_registry
+    ):
+        tracked = []
+        cloud_router = GenerationRouter(
+            populated_registry,
+            track_cloud_credits_fn=lambda prompt_id, amount: tracked.append(
+                (prompt_id, amount)
+            ),
+        )
+        req = GenerationRequest(
+            operation=Operation.EDIT,
+            target_type=MediaType.IMAGE,
+            input_images=["base64data"],
+            adapter_hint="fake-cloud-adapter",
+        )
+
+        await cloud_router.dispatch(
+            req,
+            MagicMock(id="user-123"),
+            check_credits_fn=AsyncMock(),
+            deduct_credits_fn=AsyncMock(return_value=False),
+        )
+
+        assert tracked == []
+
+    @pytest.mark.asyncio
+    async def test_dispatch_cloud_hook_error_does_not_fail_dispatch(
+        self, populated_registry, caplog
+    ):
+        async def raising_hook(prompt_id, amount):
+            raise RuntimeError("disk full")
+
+        cloud_router = GenerationRouter(
+            populated_registry,
+            track_cloud_credits_fn=raising_hook,
+        )
+        req = GenerationRequest(
+            operation=Operation.EDIT,
+            target_type=MediaType.IMAGE,
+            input_images=["base64data"],
+            adapter_hint="fake-cloud-adapter",
+        )
+        mock_deduct = AsyncMock(return_value=True)
+
+        with caplog.at_level("ERROR"):
+            result = await cloud_router.dispatch(
+                req,
+                MagicMock(id="user-123"),
+                check_credits_fn=AsyncMock(),
+                deduct_credits_fn=mock_deduct,
+            )
+
+        assert result.status == "queued_cloud"
+        assert result.prompt_id == "cloud-prompt-id"
+        assert result.compute_target == ComputeTarget.CLOUD
+        mock_deduct.assert_awaited_once()
+        assert "Failed to track cloud credits for cloud-prompt-id" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_dispatch_local_does_not_record_cloud_credits(
+        self, populated_registry
+    ):
+        tracked = []
+        local_router = GenerationRouter(
+            populated_registry,
+            track_cloud_credits_fn=lambda prompt_id, amount: tracked.append(
+                (prompt_id, amount)
+            ),
+        )
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            adapter_hint="fake-adapter",
+        )
+
+        await local_router.dispatch(
+            req,
+            MagicMock(id="user-123"),
+            check_credits_fn=AsyncMock(),
+            deduct_credits_fn=AsyncMock(return_value=True),
+        )
+
+        assert tracked == []
+
 
 # ═══════════════════════════════════════════════════════════════════
 # LoRA Utils
