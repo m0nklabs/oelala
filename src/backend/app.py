@@ -4160,6 +4160,13 @@ async def get_comfyui_queue(user: Optional[User] = Depends(get_optional_user)):
     if not user:
         return empty_queue
 
+    running = []
+    pending = []
+
+    # Local ComfyUI may be idle-stopped by caretaker, in which case the wake
+    # proxy answers non-200 (e.g. 503 comfy_not_running). Treat any failure or
+    # malformed payload as an empty local queue instead of failing the whole
+    # route: cloud (RunPod), training and remote-backend jobs must stay visible.
     try:
         # Keep the blocking ComfyUI/wake-proxy call off the event loop. A slow
         # or stuck proxy must not starve storage/media requests on this single
@@ -4168,224 +4175,234 @@ async def get_comfyui_queue(user: Optional[User] = Depends(get_optional_user)):
             requests.get, "http://localhost:8188/queue", timeout=5
         )
         if resp.status_code != 200:
-            raise HTTPException(status_code=502, detail="ComfyUI not responding")
+            logger.warning(
+                f"⚠️ Local ComfyUI queue unavailable (HTTP {resp.status_code}); "
+                "continuing with cloud/training/remote jobs"
+            )
+        else:
+            data = resp.json()
+            if not isinstance(data, dict):
+                raise ValueError("local ComfyUI queue response is not a JSON object")
 
-        data = resp.json()
+            # Parse queue data
+            for item in data.get("queue_running", []):
+                if len(item) >= 2:
+                    prompt_id = item[1]
+                    active_job = active_jobs.get(prompt_id)
+                    if not active_job or active_job.get("user_id") != user.id:
+                        continue
+                    job_info = {
+                        "prompt_id": prompt_id,
+                        "status": "running",
+                        "queue_position": 0,
+                    }
+                    job_info.update(active_job)
+                    running.append(job_info)
 
-        # Parse queue data
+            for idx, item in enumerate(data.get("queue_pending", [])):
+                if len(item) >= 2:
+                    prompt_id = item[1]
+                    active_job = active_jobs.get(prompt_id)
+                    if not active_job or active_job.get("user_id") != user.id:
+                        continue
+                    job_info = {
+                        "prompt_id": prompt_id,
+                        "status": "pending",
+                        "queue_position": idx + 1,
+                    }
+                    job_info.update(active_job)
+                    pending.append(job_info)
+    except requests.exceptions.RequestException as e:
         running = []
-        for item in data.get("queue_running", []):
-            if len(item) >= 2:
-                prompt_id = item[1]
-                active_job = active_jobs.get(prompt_id)
-                if not active_job or active_job.get("user_id") != user.id:
-                    continue
-                job_info = {
-                    "prompt_id": prompt_id,
-                    "status": "running",
-                    "queue_position": 0,
-                }
-                job_info.update(active_job)
-                running.append(job_info)
-
         pending = []
-        for idx, item in enumerate(data.get("queue_pending", [])):
-            if len(item) >= 2:
-                prompt_id = item[1]
-                active_job = active_jobs.get(prompt_id)
-                if not active_job or active_job.get("user_id") != user.id:
-                    continue
-                job_info = {
-                    "prompt_id": prompt_id,
-                    "status": "pending",
-                    "queue_position": idx + 1,
-                }
-                job_info.update(active_job)
-                pending.append(job_info)
+        logger.warning(
+            f"⚠️ Local ComfyUI queue unavailable ({type(e).__name__}: {e}); "
+            "continuing with cloud/training/remote jobs"
+        )
+    except (ValueError, TypeError, AttributeError) as e:
+        running = []
+        pending = []
+        logger.warning(
+            "⚠️ Local ComfyUI returned malformed queue data "
+            f"({type(e).__name__}: {e}); continuing with cloud/training/remote jobs"
+        )
 
-        # ── Remote ComfyUI backends (compute node inventory) ──────────────
-        # Local jobs may run on any enabled 'comfyui' backend from the compute
-        # inventory (e.g. a second server running MiniMax-H3), not just the
-        # ai-kvm2 default server. Surface each backend this user's active local
-        # jobs are tagged with in the queue indicator alongside local/cloud
-        # ones. The default server is already polled above, so backends whose
-        # resolved client equals it are skipped.
-        remote_running = []
-        remote_pending = []
-        try:
-            from src.backend.comfyui_client import get_comfyui_client_for_backend
-            from src.backend.generation.compute_backends import get_backend
+    # ── Remote ComfyUI backends (compute node inventory) ──────────────
+    # Local jobs may run on any enabled 'comfyui' backend from the compute
+    # inventory (e.g. a second server running MiniMax-H3), not just the
+    # ai-kvm2 default server. Surface each backend this user's active local
+    # jobs are tagged with in the queue indicator alongside local/cloud
+    # ones. The default server is already polled above, so backends whose
+    # resolved client equals it are skipped.
+    remote_running = []
+    remote_pending = []
+    try:
+        from src.backend.comfyui_client import get_comfyui_client_for_backend
+        from src.backend.generation.compute_backends import get_backend
 
-            default_base = get_comfyui_client().base_url
-            # Group this user's active local (non-cloud) jobs by backend.
-            by_backend: dict = {}
-            for pid, info in active_jobs.items():
-                if info.get("user_id") != user.id:
-                    continue
-                if info.get("compute_target") == "cloud":
-                    continue
-                bid = info.get("backend_id")
-                if bid:
-                    by_backend.setdefault(bid, {})[pid] = info
-
-            if by_backend:
-                for bid, jobs in by_backend.items():
-                    backend = get_backend(bid)
-                    if backend is None or backend.type != "comfyui":
-                        continue
-                    client = get_comfyui_client_for_backend(backend)
-                    if client is None or client.base_url == default_base:
-                        # Resolves to the default server — polled above.
-                        continue
-                    queue_resp = await asyncio.to_thread(
-                        requests.get, f"{client.base_url}/queue", timeout=5
-                    )
-                    if queue_resp.status_code != 200:
-                        continue
-                    queue = queue_resp.json()
-                    seen = set()
-                    for item in queue.get("queue_running", []):
-                        if len(item) >= 2 and item[1] in jobs:
-                            pid = item[1]
-                            seen.add(pid)
-                            job_info = {
-                                "prompt_id": pid,
-                                "status": "running",
-                                "queue_position": 0,
-                                "server": backend.name,
-                            }
-                            job_info.update(jobs[pid])
-                            remote_running.append(job_info)
-                    for idx, item in enumerate(queue.get("queue_pending", [])):
-                        if len(item) >= 2 and item[1] in jobs:
-                            pid = item[1]
-                            seen.add(pid)
-                            job_info = {
-                                "prompt_id": pid,
-                                "status": "pending",
-                                "queue_position": idx + 1,
-                                "server": backend.name,
-                            }
-                            job_info.update(jobs[pid])
-                            remote_pending.append(job_info)
-                    # Locally tracked jobs no longer on this backend's queue →
-                    # treat as pending (still to be released).
-                    for pid in jobs:
-                        if pid not in seen:
-                            job_info = {
-                                "prompt_id": pid,
-                                "status": "pending",
-                                "queue_position": 0,
-                                "server": backend.name,
-                            }
-                            job_info.update(jobs[pid])
-                            remote_pending.append(job_info)
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to poll remote ComfyUI backends: {e}")
-
-        # Include face LoRA training jobs in the queue
-        training = []
-        if face_train_service:
-            for job in face_train_service.list_jobs():
-                if job.get("user_id") and job.get("user_id") != user.id:
-                    continue
-                if job.get("status") in ("pending", "running"):
-                    progress = 0
-                    if job.get("steps_total", 0) > 0:
-                        progress = round(
-                            (job.get("steps_done", 0) / job["steps_total"]) * 100
-                        )
-                    training.append(
-                        {
-                            "prompt_id": f"train_{job['id']}",
-                            "job_id": job["id"],
-                            "status": job["status"],
-                            "job_type": "face_lora_training",
-                            "name": job.get("name", ""),
-                            "trigger": job.get("trigger", ""),
-                            "steps_done": job.get("steps_done", 0),
-                            "steps_total": job.get("steps_total", 0),
-                            "progress": progress,
-                            "images_count": job.get("images_count", 0),
-                            "created_at": job.get("created_at"),
-                            "started_at": job.get("started_at"),
-                        }
-                    )
-
-        # Include cloud (RunPod) jobs from active_jobs tracking
-        cloud_running = []
-        cloud_failed = []
-        for pid, info in list(active_jobs.items()):
+        default_base = get_comfyui_client().base_url
+        # Group this user's active local (non-cloud) jobs by backend.
+        by_backend: dict = {}
+        for pid, info in active_jobs.items():
             if info.get("user_id") != user.id:
                 continue
-            if info.get("compute_target") != "cloud":
+            if info.get("compute_target") == "cloud":
                 continue
-            cloud_status = info.get("_cloud_status", "IN_QUEUE")
-            cloud_job = {
-                "prompt_id": pid,
-                "compute_target": "cloud",
-                "runpod_job_id": info.get("runpod_job_id"),
-                "prompt": info.get("prompt", ""),
-                "resolution": info.get("resolution", ""),
-                "aspect_ratio": info.get("aspect_ratio", ""),
-                "num_frames": info.get("num_frames"),
-                "model_name": info.get("model_name") or info.get("model") or "Cloud",
-                "queue_position": 0,
-            }
-            # Completed-successfully jobs are hidden from queue
-            if info.get("_cloud_completed") and cloud_status not in (
-                "FAILED",
-                "CANCELLED",
-                "TIMED_OUT",
-            ):
+            bid = info.get("backend_id")
+            if bid:
+                by_backend.setdefault(bid, {})[pid] = info
+
+        if by_backend:
+            for bid, jobs in by_backend.items():
+                backend = get_backend(bid)
+                if backend is None or backend.type != "comfyui":
+                    continue
+                client = get_comfyui_client_for_backend(backend)
+                if client is None or client.base_url == default_base:
+                    # Resolves to the default server — polled above.
+                    continue
+                queue_resp = await asyncio.to_thread(
+                    requests.get, f"{client.base_url}/queue", timeout=5
+                )
+                if queue_resp.status_code != 200:
+                    continue
+                queue = queue_resp.json()
+                seen = set()
+                for item in queue.get("queue_running", []):
+                    if len(item) >= 2 and item[1] in jobs:
+                        pid = item[1]
+                        seen.add(pid)
+                        job_info = {
+                            "prompt_id": pid,
+                            "status": "running",
+                            "queue_position": 0,
+                            "server": backend.name,
+                        }
+                        job_info.update(jobs[pid])
+                        remote_running.append(job_info)
+                for idx, item in enumerate(queue.get("queue_pending", [])):
+                    if len(item) >= 2 and item[1] in jobs:
+                        pid = item[1]
+                        seen.add(pid)
+                        job_info = {
+                            "prompt_id": pid,
+                            "status": "pending",
+                            "queue_position": idx + 1,
+                            "server": backend.name,
+                        }
+                        job_info.update(jobs[pid])
+                        remote_pending.append(job_info)
+                # Locally tracked jobs no longer on this backend's queue →
+                # treat as pending (still to be released).
+                for pid in jobs:
+                    if pid not in seen:
+                        job_info = {
+                            "prompt_id": pid,
+                            "status": "pending",
+                            "queue_position": 0,
+                            "server": backend.name,
+                        }
+                        job_info.update(jobs[pid])
+                        remote_pending.append(job_info)
+    except Exception as e:
+        logger.warning(f"⚠️ Failed to poll remote ComfyUI backends: {e}")
+
+    # Include face LoRA training jobs in the queue
+    training = []
+    if face_train_service:
+        for job in face_train_service.list_jobs():
+            if job.get("user_id") and job.get("user_id") != user.id:
                 continue
-            # Failed/cancelled/timed-out → show as failed so user can dismiss
-            if cloud_status in ("FAILED", "CANCELLED", "TIMED_OUT") or info.get(
-                "_cloud_completed"
-            ):
-                cloud_job["status"] = "failed"
-                cloud_job["error"] = info.get(
-                    "_cloud_error", f"RunPod job {cloud_status}"
+            if job.get("status") in ("pending", "running"):
+                progress = 0
+                if job.get("steps_total", 0) > 0:
+                    progress = round(
+                        (job.get("steps_done", 0) / job["steps_total"]) * 100
+                    )
+                training.append(
+                    {
+                        "prompt_id": f"train_{job['id']}",
+                        "job_id": job["id"],
+                        "status": job["status"],
+                        "job_type": "face_lora_training",
+                        "name": job.get("name", ""),
+                        "trigger": job.get("trigger", ""),
+                        "steps_done": job.get("steps_done", 0),
+                        "steps_total": job.get("steps_total", 0),
+                        "progress": progress,
+                        "images_count": job.get("images_count", 0),
+                        "created_at": job.get("created_at"),
+                        "started_at": job.get("started_at"),
+                    }
                 )
-                cloud_failed.append(cloud_job)
-            elif cloud_status in ("IN_QUEUE", "IN_PROGRESS"):
-                # Show as pending/running based on local cache. Do NOT timeout here —
-                # timeouts only fire when RunPod is actually polled via get_job_status,
-                # to avoid killing jobs that are IN_PROGRESS but not yet polled.
-                queue_age = max(
-                    0.0, time.time() - float(info.get("_start_time") or time.time())
-                )
-                cloud_job["status"] = (
-                    "running" if cloud_status == "IN_PROGRESS" else "pending"
-                )
-                cloud_job["queue_age_seconds"] = int(queue_age)
-                if cloud_status == "IN_PROGRESS":
-                    cloud_running.append(cloud_job)
-                else:
-                    pending.append(cloud_job)
-            else:
-                # Only real in-progress cloud jobs belong in the running list.
-                cloud_job["status"] = "running"
-                cloud_running.append(cloud_job)
 
-        all_running = running + cloud_running + remote_running
-        all_pending = pending + remote_pending
-
-        return {
-            "running": all_running,
-            "pending": all_pending,
-            "failed": cloud_failed,
-            "training": training,
-            "total_running": len(all_running),
-            "total_pending": len(all_pending),
-            "total_failed": len(cloud_failed),
-            "total_training": len(training),
+    # Include cloud (RunPod) jobs from active_jobs tracking
+    cloud_running = []
+    cloud_failed = []
+    for pid, info in list(active_jobs.items()):
+        if info.get("user_id") != user.id:
+            continue
+        if info.get("compute_target") != "cloud":
+            continue
+        cloud_status = info.get("_cloud_status", "IN_QUEUE")
+        cloud_job = {
+            "prompt_id": pid,
+            "compute_target": "cloud",
+            "runpod_job_id": info.get("runpod_job_id"),
+            "prompt": info.get("prompt", ""),
+            "resolution": info.get("resolution", ""),
+            "aspect_ratio": info.get("aspect_ratio", ""),
+            "num_frames": info.get("num_frames"),
+            "model_name": info.get("model_name") or info.get("model") or "Cloud",
+            "queue_position": 0,
         }
-    except requests.exceptions.RequestException as e:
-        logger.error(f"Failed to get ComfyUI queue: {e}")
-        raise HTTPException(
-            status_code=502, detail=f"ComfyUI connection failed: {str(e)}"
-        )
+        # Completed-successfully jobs are hidden from queue
+        if info.get("_cloud_completed") and cloud_status not in (
+            "FAILED",
+            "CANCELLED",
+            "TIMED_OUT",
+        ):
+            continue
+        # Failed/cancelled/timed-out → show as failed so user can dismiss
+        if cloud_status in ("FAILED", "CANCELLED", "TIMED_OUT") or info.get(
+            "_cloud_completed"
+        ):
+            cloud_job["status"] = "failed"
+            cloud_job["error"] = info.get("_cloud_error", f"RunPod job {cloud_status}")
+            cloud_failed.append(cloud_job)
+        elif cloud_status in ("IN_QUEUE", "IN_PROGRESS"):
+            # Show as pending/running based on local cache. Do NOT timeout here —
+            # timeouts only fire when RunPod is actually polled via get_job_status,
+            # to avoid killing jobs that are IN_PROGRESS but not yet polled.
+            queue_age = max(
+                0.0, time.time() - float(info.get("_start_time") or time.time())
+            )
+            cloud_job["status"] = (
+                "running" if cloud_status == "IN_PROGRESS" else "pending"
+            )
+            cloud_job["queue_age_seconds"] = int(queue_age)
+            if cloud_status == "IN_PROGRESS":
+                cloud_running.append(cloud_job)
+            else:
+                pending.append(cloud_job)
+        else:
+            # Only real in-progress cloud jobs belong in the running list.
+            cloud_job["status"] = "running"
+            cloud_running.append(cloud_job)
+
+    all_running = running + cloud_running + remote_running
+    all_pending = pending + remote_pending
+
+    return {
+        "running": all_running,
+        "pending": all_pending,
+        "failed": cloud_failed,
+        "training": training,
+        "total_running": len(all_running),
+        "total_pending": len(all_pending),
+        "total_failed": len(cloud_failed),
+        "total_training": len(training),
+    }
 
 
 @app.get("/comfyui/job/{prompt_id}")
