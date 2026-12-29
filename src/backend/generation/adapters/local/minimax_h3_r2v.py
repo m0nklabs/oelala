@@ -91,6 +91,7 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
             max_input_videos=3,
             max_input_audios=3,
             max_total_inputs=12,
+            requires_visual_reference=True,
             allowed_fps=[24],
         )
 

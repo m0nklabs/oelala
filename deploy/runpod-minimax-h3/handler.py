@@ -666,8 +666,23 @@ def _sniff_media_extension(data: bytes, fallback: str, kind: str) -> str:
     if data.startswith(b"ID3"):
         return ".mp3"
     if len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0:
+        # MPEG audio frame sync: ADTS AAC has reserved (00) layer bits, while
+        # MP3/MP2/MP1 set a non-zero layer.
+        layer = (data[1] >> 1) & 0x03
+        if layer == 0:
+            return ".aac"
         return ".mp3"
     if data.startswith(b"\x1a\x45\xdf\xa3"):
+        # Matroska and WebM share the EBML header; the DocType string
+        # distinguishes them.
+        probe = data[:256].lower()
+        if b"matroska" in probe:
+            return ".mkv"
+        if b"webm" in probe:
+            return ".webm"
+        suffix = Path(fallback).suffix.lower()
+        if suffix == ".mkv":
+            return ".mkv"
         return ".webm"
     if len(data) >= 12 and data[4:8] == b"ftyp":
         brand = data[8:12]

@@ -77,6 +77,7 @@ class AdapterConstraints(BaseModel):
     max_input_videos: int = 0
     max_input_audios: int = 0
     max_total_inputs: Optional[int] = None
+    requires_visual_reference: bool = False
     allowed_fps: list[int] = Field(default_factory=list)
     max_duration_seconds: Optional[float] = None
 

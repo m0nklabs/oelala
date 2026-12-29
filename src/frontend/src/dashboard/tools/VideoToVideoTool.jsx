@@ -26,10 +26,14 @@ const MAX_REFERENCE_IMAGES = 9
 const MAX_REFERENCE_VIDEOS = 3
 const MAX_REFERENCE_AUDIOS = 3
 const MAX_REFERENCE_TOTAL = 12
+// Raw file bytes; base64 encoding expands this to ~256 MB for the backend's
+// encoded-size guard (H3_REFERENCE_MAX_TOTAL_BYTES).
+const MAX_REFERENCE_RAW_BYTES = 190 * 1024 * 1024
 const MIN_SEQUENCE_SCENES = 2
 const MAX_SEQUENCE_SCENES = 8
 const SEQUENCE_SCENE_SECONDS = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 const SEQUENCE_ACTIVE_STATUSES = ['queued', 'running', 'stitching']
+const SEQUENCE_STORAGE_KEY = 'oelala_h3_sequence_id'
 
 const isSupportedImage = (file) =>
   /^image\/(png|jpeg|webp)$/i.test(file.type || '') ||
@@ -141,6 +145,29 @@ const parseApiError = async (res) => {
   return `HTTP ${res.status}`
 }
 
+const readStoredSequenceId = () => {
+  try {
+    return typeof window !== 'undefined'
+      ? window.sessionStorage.getItem(SEQUENCE_STORAGE_KEY)
+      : null
+  } catch {
+    return null
+  }
+}
+
+const writeStoredSequenceId = (sequenceId) => {
+  try {
+    if (typeof window === 'undefined') return
+    if (sequenceId) {
+      window.sessionStorage.setItem(SEQUENCE_STORAGE_KEY, sequenceId)
+    } else {
+      window.sessionStorage.removeItem(SEQUENCE_STORAGE_KEY)
+    }
+  } catch {
+    // Storage can be unavailable in private modes; persistence is optional.
+  }
+}
+
 export default function VideoToVideoTool({
   onOutput: _onOutput,
   onJobSubmitted,
@@ -235,8 +262,36 @@ export default function VideoToVideoTool({
     fetchLoras()
   }, [])
 
+  // Restore a sequence after a page refresh. The backend remains the source of
+  // truth; sessionStorage only keeps the id of the user's current sequence.
+  useEffect(() => {
+    const storedId = readStoredSequenceId()
+    if (!storedId) return undefined
+    let cancelled = false
+    const restore = async () => {
+      try {
+        const res = await apiFetch(`/v2/h3/sequence/${storedId}`)
+        if (res.ok) {
+          const data = await res.json()
+          if (!cancelled) {
+            setSequenceJob(data)
+            setGenerationMode('sequence')
+          }
+        } else if (res.status === 404) {
+          writeStoredSequenceId(null)
+        }
+      } catch {
+        // Leave the tool usable when restore fails; a new submit can retry.
+      }
+    }
+    restore()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // Poll the backend sequence while it runs/stitches. The full sequence state is
-  // owned by the backend, so a page refresh can resume polling from a known ID.
+  // owned by the backend and restored from sessionStorage after a refresh.
   useEffect(() => {
     if (!sequenceJob?.sequence_id) return undefined
     if (!SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)) return undefined
@@ -322,7 +377,19 @@ export default function VideoToVideoTool({
       )
       return
     }
-    const accepted = validFiles.slice(0, room).map((file) => ({
+    const incoming = validFiles.slice(0, room)
+    const existingBytes = [...prev.images, ...prev.videos, ...prev.audios].reduce(
+      (sum, ref) => sum + (ref.file?.size || 0),
+      0
+    )
+    const incomingBytes = incoming.reduce((sum, file) => sum + (file.size || 0), 0)
+    if (existingBytes + incomingBytes > MAX_REFERENCE_RAW_BYTES) {
+      setError(
+        `Reference media is too large (limit ${MAX_REFERENCE_RAW_BYTES / (1024 * 1024)} MB total)`
+      )
+      return
+    }
+    const accepted = incoming.map((file) => ({
       file,
       previewUrl: URL.createObjectURL(file),
     }))
@@ -589,6 +656,7 @@ export default function VideoToVideoTool({
     submittingRef.current = true
     setError('')
     setSequenceJob(null)
+    writeStoredSequenceId(null)
     setQueued(null)
     setSubmitting(true)
     try {
@@ -626,9 +694,24 @@ export default function VideoToVideoTool({
         throw new Error(await parseApiError(res))
       }
       const data = await res.json()
+      writeStoredSequenceId(data.sequence_id)
       setSequenceJob({ ...data, status: data.status || 'queued' })
     } catch (e) {
       const message = e?.message || 'Failed to start sequence'
+      const activeId = String(message).match(/h3seq-[A-Za-z0-9_-]+/)?.[0]
+      if (activeId) {
+        writeStoredSequenceId(activeId)
+        try {
+          const res = await apiFetch(`/v2/h3/sequence/${activeId}`)
+          if (res.ok) {
+            setSequenceJob(await res.json())
+            setGenerationMode('sequence')
+            return
+          }
+        } catch {
+          // Fall through to the original submit error.
+        }
+      }
       setError(message)
       await sendClientLog({
         level: 'error',

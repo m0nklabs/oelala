@@ -9,12 +9,15 @@ same requests.
 
 from __future__ import annotations
 
+import os
+
 from .types import GenerationRequest
 
 MINIMAX_H3_MAX_REF_IMAGES = 9
 MINIMAX_H3_MAX_REF_VIDEOS = 3
 MINIMAX_H3_MAX_REF_AUDIOS = 3
 MINIMAX_H3_MAX_REF_TOTAL = 12
+DEFAULT_MAX_TOTAL_ENCODED_BYTES = 256 * 1024 * 1024
 
 _MIME_EXTENSIONS = {
     "image/jpeg": ".jpg",
@@ -53,6 +56,19 @@ def data_url_extension(value: str, default: str) -> str:
     header = value[5:].split(",", 1)[0]
     mime = header.split(";", 1)[0].strip().lower()
     return _MIME_EXTENSIONS.get(mime, default)
+
+
+def max_reference_total_bytes() -> int:
+    """Encoded-size cap for all shared reference data URLs (env-overridable)."""
+    raw = os.getenv("H3_REFERENCE_MAX_TOTAL_BYTES", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return DEFAULT_MAX_TOTAL_ENCODED_BYTES
 
 
 def normalize_minimax_h3_references(
@@ -98,5 +114,13 @@ def normalize_minimax_h3_references(
         raise ValueError(
             "MiniMax-H3 reference-to-video requires at least one reference "
             "image or video (audio cannot be used on its own)"
+        )
+    encoded_bytes = sum(len(value) for value in images + videos + audios)
+    max_bytes = max_reference_total_bytes()
+    if encoded_bytes > max_bytes:
+        raise ValueError(
+            "MiniMax-H3 reference media is too large: "
+            f"{encoded_bytes / (1024 * 1024):.1f} MB of encoded data exceeds "
+            f"the {max_bytes / (1024 * 1024):.0f} MB limit"
         )
     return images, videos, audios

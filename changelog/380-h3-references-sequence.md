@@ -15,3 +15,7 @@
 - The one-active-sequence-per-user guard is now atomic (`create_if_no_active`), so concurrent sequence submissions cannot both start.
 - Sequence scene storage reads verify the owner, keep the compound `users/{id}` storage bucket contract, and fall back to local outputs when object storage is unavailable.
 - Local ComfyUI execution errors recorded in history now resolve as failed jobs, letting sequence scenes fail promptly instead of polling until timeout.
+- `GenerationRouter` now enforces adapter reference-media limits (`max_input_images`, videos, audio and total) and the H3 visual-reference requirement before executing or deducting credits.
+- Shared H3 reference payloads are capped at 256 MB encoded (`H3_REFERENCE_MAX_TOTAL_BYTES`) with a 190 MB raw-size frontend check; oversized sets fail before upload.
+- The sequence runner sets `user_id` explicitly, accepts URL-only completed scene results, and preserves explicit failure status/error fields over stale job metadata.
+- The worker media sniffer distinguishes ADTS AAC from MP3 and Matroska from WebM; the frontend restores the active/completed sequence from sessionStorage after a page refresh.

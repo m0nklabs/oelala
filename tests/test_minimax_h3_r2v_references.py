@@ -3,6 +3,7 @@
 import os
 import sys
 import base64
+from types import SimpleNamespace
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock
@@ -20,6 +21,8 @@ from generation.reference_inputs import (  # noqa: E402
     data_url_extension,
     normalize_minimax_h3_references,
 )
+from generation.registry import AdapterRegistry  # noqa: E402
+from generation.router import GenerationRouter  # noqa: E402
 from generation.types import (  # noqa: E402
     GenerationRequest,
     MediaType,
@@ -306,3 +309,127 @@ async def test_local_adapter_accepts_image_only_references():
     assert (
         client.build_local_minimax_h3_r2v_workflow.call_args.kwargs["video_names"] == []
     )
+
+
+def test_reference_size_limit_rejects_oversized_payload(monkeypatch):
+    monkeypatch.setenv("H3_REFERENCE_MAX_TOTAL_BYTES", "1024")
+    oversized = "data:image/png;base64," + ("A" * 2048)
+    with pytest.raises(ValueError, match="too large"):
+        normalize_minimax_h3_references(_req(input_images=[oversized]))
+
+
+def test_router_validate_controls_enforces_h3_reference_limits():
+    router = GenerationRouter(AdapterRegistry())
+    adapter = MiniMaxH3CloudR2VAdapter()
+    valid = _req(
+        input_images=[_image(0)],
+        input_videos=[_video(0)],
+        input_audios=[_audio(0)],
+    )
+    assert router.validate_controls(valid, adapter).frames == 124
+
+    cases = [
+        (
+            {"input_images": [_image(i) for i in range(10)]},
+            "at most 9 reference image",
+        ),
+        (
+            {
+                "input_images": [_image(0)],
+                "input_videos": [_video(i) for i in range(4)],
+            },
+            "at most 3 reference video",
+        ),
+        (
+            {
+                "input_images": [_image(0)],
+                "input_audios": [_audio(i) for i in range(4)],
+            },
+            "at most 3 reference audio",
+        ),
+        (
+            {
+                "input_images": [_image(i) for i in range(9)],
+                "input_videos": [_video(i) for i in range(3)],
+                "input_audios": [_audio(0)],
+            },
+            "at most 12 reference files",
+        ),
+        (
+            {"input_audios": [_audio(0)]},
+            "requires at least one reference image or video",
+        ),
+    ]
+    for kwargs, message in cases:
+        with pytest.raises(ValueError, match=message):
+            router.validate_controls(_req(**kwargs), adapter)
+
+
+@pytest.mark.asyncio
+async def test_router_dispatch_rejects_invalid_references_before_execute():
+    class RecordingAdapter(MiniMaxH3CloudR2VAdapter):
+        def __init__(self):
+            super().__init__()
+            self.executed = False
+
+        async def execute(self, req, progress_callback=None):
+            self.executed = True
+            raise AssertionError("invalid references must not execute")
+
+    adapter = RecordingAdapter()
+    registry = AdapterRegistry()
+    registry.register(adapter)
+    router = GenerationRouter(registry)
+    calls = []
+
+    async def check_credits(user, credits):
+        calls.append(("check", credits))
+
+    async def deduct_credits(user, amount, job_id, description):
+        calls.append(("deduct", amount))
+        return True
+
+    req = _req(
+        adapter_hint="minimax-h3-cloud-r2v",
+        input_images=[_image(0)],
+        input_videos=[_video(i) for i in range(4)],
+    )
+    with pytest.raises(ValueError, match="at most 3 reference video"):
+        await router.dispatch(
+            req,
+            SimpleNamespace(id="user-1"),
+            check_credits_fn=check_credits,
+            deduct_credits_fn=deduct_credits,
+        )
+    assert calls == []
+    assert adapter.executed is False
+
+
+def test_comfyui_upload_bytes_methods_accept_explicit_filenames(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"name": "uploaded.bin"}
+
+    def fake_post(url, files=None, data=None, timeout=None):
+        calls.append(
+            {
+                "url": url,
+                "filename": files["image"][0],
+                "content_type": files["image"][2],
+                "timeout": timeout,
+            }
+        )
+        return FakeResponse()
+
+    monkeypatch.setattr("comfyui_client.requests.post", fake_post)
+    client = ComfyUIClient(host="comfyui.test.internal", port=8188)
+    assert client.upload_image_from_bytes(b"img", filename="ref.webp") == "uploaded.bin"
+    assert client.upload_audio_from_bytes(b"aud", filename="ref.aac") == "uploaded.bin"
+    assert calls[0]["filename"] == "ref.webp"
+    assert calls[0]["url"].endswith("/upload/image")
+    assert calls[1]["filename"] == "ref.aac"
+    assert calls[1]["content_type"] == "audio/aac"

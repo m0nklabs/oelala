@@ -90,6 +90,10 @@ def test_worker_saves_reference_images_videos_and_audio(
         "audio.wav": base64.b64encode(b"RIFF\x24\x00\x00\x00WAVE").decode(),
         "audio.mp3": "data:audio/mpeg;base64,"
         + base64.b64encode(b"ID3payload").decode(),
+        "audio.aac": "data:audio/aac;base64,"
+        + base64.b64encode(b"\xff\xf1\x50\x80payload").decode(),
+        "video.mkv": "data:video/x-matroska;base64,"
+        + base64.b64encode(b"\x1a\x45\xdf\xa3matroskapayload").decode(),
     }
     saved = handler_module.save_input_media(media, "references")
     assert set(saved) == set(media)
@@ -101,6 +105,8 @@ def test_worker_saves_reference_images_videos_and_audio(
     assert saved["video.mp4"].endswith(".mp4")
     assert saved["audio.wav"].endswith(".wav")
     assert saved["audio.mp3"].endswith(".mp3")
+    assert saved["audio.aac"].endswith(".aac")
+    assert saved["video.mkv"].endswith(".mkv")
 
 
 def test_worker_replaces_all_media_placeholders(handler_module, tmp_path, monkeypatch):

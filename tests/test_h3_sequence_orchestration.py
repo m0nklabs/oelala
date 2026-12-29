@@ -186,12 +186,19 @@ async def test_runner_generates_scenes_in_order_and_stitches(runner_env, monkeyp
             index = len(calls) + 1
             calls.append(scene_req)
             prompt_id = f"pid-{index}"
-            app_module._cloud_completed_cache[prompt_id] = {
-                "status": "completed",
-                "user_id": user.id,
-                "storage_path": f"users/{user.id}/videos/scene{index}.mp4",
-                "url": f"/user/media/videos/scene{index}.mp4",
-            }
+            if index == 2:
+                app_module._cloud_completed_cache[prompt_id] = {
+                    "status": "completed",
+                    "user_id": user.id,
+                    "url": "/user/media/videos/scene2.mp4",
+                }
+            else:
+                app_module._cloud_completed_cache[prompt_id] = {
+                    "status": "completed",
+                    "user_id": user.id,
+                    "storage_path": f"users/{user.id}/videos/scene{index}.mp4",
+                    "url": f"/user/media/videos/scene{index}.mp4",
+                }
             return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
 
     monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
@@ -507,10 +514,17 @@ async def test_resolve_local_job_result_marks_history_error_failed(monkeypatch):
         lambda *args, **kwargs: SimpleNamespace(status_code=200, json=lambda: history),
     )
     result = await app_module._resolve_local_job_result(
-        prompt_id, {"user_id": "user-1", "compute_target": "local"}
+        prompt_id,
+        {
+            "user_id": "user-1",
+            "compute_target": "local",
+            "status": "running",
+            "error": "stale error",
+        },
     )
     assert result["status"] == "failed"
     assert "CUDA OOM" in result["error"]
+    assert result["error"] != "stale error"
     assert app_module._local_completed_cache[prompt_id]["status"] == "failed"
 
 
@@ -546,6 +560,7 @@ async def test_runner_uses_real_router_dispatch_contract(runner_env, monkeypatch
             return 5 if (req.frames or 0) <= 124 else 8
 
         async def execute(self, req, progress_callback=None):
+            captured_user_ids.append(req.user_id)
             prompt_id = f"pid-real-{req.frames}"
             app_module._cloud_completed_cache[prompt_id] = {
                 "status": "completed",
@@ -562,6 +577,7 @@ async def test_runner_uses_real_router_dispatch_contract(runner_env, monkeypatch
 
     registry = AdapterRegistry()
     registry.register(FakeCloudR2VAdapter())
+    captured_user_ids = []
     tracked = []
 
     async def track_cloud_credits(prompt_id, credits):
@@ -597,6 +613,7 @@ async def test_runner_uses_real_router_dispatch_contract(runner_env, monkeypatch
     state = runner_env.get(sequence_id)
     assert state["status"] == "completed"
     assert state["credits_used"] == 13
+    assert captured_user_ids == ["user-1", "user-1"]
     assert check_calls == [5, 8]
     assert [entry[0] for entry in deduct_calls] == [5, 8]
     assert [entry[1] for entry in tracked] == [5, 8]

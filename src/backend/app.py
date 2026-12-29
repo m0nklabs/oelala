@@ -3152,6 +3152,7 @@ async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[
             prompt_id, success=False, error=error_msg, log_text=_local_log
         )
         result = {
+            **job_info,
             "prompt_id": prompt_id,
             "status": "failed",
             "error": error_msg,
@@ -3159,7 +3160,6 @@ async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[
             "url": None,
             "signed_url": None,
             "storage_path": None,
-            **job_info,
             "_cached_at": time.time(),
         }
         _local_completed_cache[prompt_id] = result
@@ -12478,7 +12478,7 @@ async def _run_h3_sequence(
             _h3_sequence_store.update(sequence_id, mutator=mark_queued)
             scene_req = _h3_sequence_scene_request(
                 sequence_req, scene, images, videos, audios
-            )
+            ).model_copy(update={"user_id": user.id})
             dispatch_result = await _v2_gen_router.dispatch(
                 scene_req,
                 user,
@@ -12519,7 +12519,9 @@ async def _run_h3_sequence(
                 await asyncio.sleep(poll_interval)
 
             if not scene_result or not (
-                scene_result.get("storage_path") or scene_result.get("output_video")
+                scene_result.get("storage_path")
+                or scene_result.get("output_video")
+                or scene_result.get("url")
             ):
                 raise RuntimeError(f"Scene {idx + 1} produced no usable video")
 

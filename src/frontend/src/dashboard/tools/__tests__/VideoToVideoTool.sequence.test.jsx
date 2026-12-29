@@ -68,6 +68,7 @@ describe('VideoToVideoTool H3 sequence mode', () => {
   let sequenceResponse
 
   beforeEach(() => {
+    window.sessionStorage.clear()
     postBodies = []
     sequenceResponse = null
     apiFetchMock.mockReset()
@@ -150,6 +151,23 @@ describe('VideoToVideoTool H3 sequence mode', () => {
     )
     expect(screen.getByText(/2 scenes · 10\.0s/)).toBeTruthy()
     expect(screen.getByRole('link', { name: /Download stitched video/i }).getAttribute('href')).toBe(
+      'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+    )
+    expect(window.sessionStorage.getItem('oelala_h3_sequence_id')).toBe('h3seq-test')
+  })
+
+  it('restores a sequence from sessionStorage after a page refresh', async () => {
+    sequenceResponse = completedSequence([
+      { prompt: 'Scene one prompt', duration_seconds: 5 },
+      { prompt: 'Scene two prompt', duration_seconds: 5 },
+    ])
+    window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+    const { container } = render(<VideoToVideoTool />)
+
+    await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+    expect(screen.getByText('h3seq-test')).toBeTruthy()
+    expect(screen.getByText('2/8 scenes')).toBeTruthy()
+    expect(container.querySelector('video').getAttribute('src')).toBe(
       'https://storage.example.invalid/h3seq-test.mp4?sig=1'
     )
   })

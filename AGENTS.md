@@ -142,6 +142,12 @@ When touching an area, read its detail-skill:
     ComfyUI history execution errors as failed local results so sequence scenes fail promptly.
     Storage paths keep the compound `users/{id}` bucket (resolved by `StorageClient._resolve`),
     verify ownership, and fall back to the local output when storage reads fail.
+    `GenerationRouter.validate_controls` enforces the adapter's input-media limits and
+    `requires_visual_reference` before execute/deduct; shared references are capped by
+    `H3_REFERENCE_MAX_TOTAL_BYTES` (256 MB encoded default) with a matching frontend raw-size
+    check. The worker sniffs ADTS AAC layer bits and Matroska/WebM DocType rather than trusting
+    the MP3/WebM defaults, and the frontend restores the current sequence id from
+    sessionStorage after a refresh.
     Evidence: H3 reference inputs + sequence feature, 2026-12-29.
 
 ## Maintenance

@@ -134,4 +134,15 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     expect(screen.queryByText('Audio 1')).toBeNull()
     expect(screen.getByText(/Reference audio removed: audio requires an image or video reference/)).toBeTruthy()
   })
+
+  it('rejects references that exceed the total size limit', () => {
+    const { container } = render(<VideoToVideoTool />)
+    const huge = makeFile('huge.png', 'image/png')
+    Object.defineProperty(huge, 'size', { value: 191 * 1024 * 1024 })
+    addFiles(container, 'image/png,image/jpeg,image/webp', [huge])
+
+    expect(screen.getByText(/Reference media is too large/)).toBeTruthy()
+    expect(screen.queryByText('Picture 1')).toBeNull()
+    expect(screen.getByText('0/12 files')).toBeTruthy()
+  })
 })
