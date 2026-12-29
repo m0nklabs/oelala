@@ -96,13 +96,15 @@ When touching an area, read its detail-skill:
   ComfyUI queue poll (e.g. wake-proxy 503 `comfy_not_running`, connection error) must degrade to an
   empty local queue and still return HTTP 200 with cloud/tracked jobs — never 502 the whole route.
   Local ComfyUI availability is reported separately by `/health`. Evidence: issue #370, PR #371
-  (2026-12-29: five RunPod cloud jobs were invisible in the UI because the route 502'd).
+  (2026-12-29: five RunPod cloud jobs went invisible while the route 502'd; issue #370 recorded the
+  first three at filing time, two more were submitted before the live fix).
 - **MiniMax-H3 frame invariant**: H3 payload frames must come from the selected duration on the
-  fixed 24fps grid via the shared `snapH3Frames(duration * 24)` helper in
-  `src/frontend/src/utils/h3Frames.js` (and `h3FramesForDuration` for duration display), never from
-  the hidden/default `fps` state (16) that both I2V and T2V used before forcing `fps=24`. H3 range
-  is ~124–362 frames at 24fps (~5.2–15.1s); 15s → 362 frames, 10s → 243 frames. I2V and T2V share
-  the helper. Evidence: issue #372, PR #373 (2026-12-29: selecting 15s produced a ~10s video
+  fixed 24fps grid via the shared `h3FramesForDuration(duration)` helper in
+  `src/frontend/src/utils/h3Frames.js` (snaps on the 24fps 17k+5 grid via `snapH3Frames`, clamps
+  to the 124-frame minimum, and drives duration display too), never from the hidden/default `fps`
+  state (16) that both I2V and T2V used before forcing `fps=24`. H3 minimum duration is 5s; the
+  range is ~124–362 frames at 24fps (~5.2–15.1s), 15s → 362 frames, 10s → 243 frames. I2V and T2V
+  share the helper. Evidence: issue #372, PR #373 (2026-12-29: selecting 15s produced a ~10s video
   because 15×16=240 snapped to 243 frames).
 
 ## Maintenance
