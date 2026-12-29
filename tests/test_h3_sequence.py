@@ -154,6 +154,7 @@ def test_store_marks_interrupted_sequence_failed_on_reload(tmp_path):
     assert job["status"] == "failed"
     assert "Backend restarted" in job["error"]
     assert job["scenes"][0]["status"] == "failed"
+    assert job["scenes"][1]["status"] == "cancelled"
     assert (
         json.loads(state_file.read_text())["jobs"]["h3seq-test000002"]["status"]
         == "failed"

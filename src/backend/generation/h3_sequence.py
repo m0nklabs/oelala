@@ -319,6 +319,9 @@ class H3SequenceStore:
                         if scene.get("status") in {"queued", "running"}:
                             scene["status"] = "failed"
                             scene["error"] = "Sequence interrupted by a backend restart"
+                        elif scene.get("status") == "pending":
+                            scene["status"] = "cancelled"
+                            scene["error"] = "Sequence interrupted by a backend restart"
                     job["updated_at"] = _utcnow_iso()
                     changed = True
                 self._jobs[sequence_id] = job
