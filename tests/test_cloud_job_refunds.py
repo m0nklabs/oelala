@@ -12,6 +12,7 @@ import asyncio
 import importlib
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -273,6 +274,10 @@ async def test_failed_cancelled_cloud_job_status_refunds_once(cloud_status_env, 
         cloud_status_env.active_jobs[cloud_status_env.prompt_id]["_credit_refunded"]
         is True
     )
+    tracked = cloud_status_env.active_jobs[cloud_status_env.prompt_id]
+    assert tracked["_cloud_completed"] is True
+    assert tracked["_cloud_status"] == status
+    assert tracked["_cloud_error"] == f"RunPod job {status}"
     cloud_status_env.manager.refund.assert_awaited_once()
     kwargs = cloud_status_env.manager.refund.await_args.kwargs
     assert kwargs["user_id"] == USER_ID
@@ -286,6 +291,117 @@ async def test_failed_cancelled_cloud_job_status_refunds_once(cloud_status_env, 
     )
     assert again["status"] == "failed"
     cloud_status_env.manager.refund.assert_awaited_once()
+
+
+@pytest.mark.parametrize("status", ["FAILED", "CANCELLED", "TIMED_OUT"])
+async def test_handler_early_failure_then_tracking_catches_up_refund(
+    cloud_status_env, status
+):
+    """The handler-produced race state must be exactly what catch-up refunds."""
+    prompt_id = cloud_status_env.prompt_id
+    cloud_status_env.job_info.pop("credits_required", None)
+    cloud_status_env.runpod.get_job_status = AsyncMock(
+        return_value=SimpleNamespace(
+            status=status,
+            error=f"RunPod job {status}",
+            output=None,
+        )
+    )
+
+    result = await backend._handle_cloud_job_status(
+        prompt_id, cloud_status_env.job_info
+    )
+
+    assert result["status"] == "failed"
+    assert prompt_id in backend._cloud_completed_cache
+    tracked = cloud_status_env.active_jobs[prompt_id]
+    assert tracked["_cloud_completed"] is True
+    assert tracked["_cloud_status"] == status
+    assert tracked["_cloud_error"] == f"RunPod job {status}"
+    assert "_credit_refunded" not in tracked
+    cloud_status_env.manager.refund.assert_not_awaited()
+
+    await backend.track_v2_cloud_credits(prompt_id, 15)
+
+    assert tracked["credits_required"] == 15
+    assert tracked["_credit_refunded"] is True
+    cloud_status_env.manager.refund.assert_awaited_once()
+    kwargs = cloud_status_env.manager.refund.await_args.kwargs
+    assert kwargs["user_id"] == USER_ID
+    assert kwargs["amount"] == 15
+    assert kwargs["reference_id"] == prompt_id
+    assert kwargs["reason"] == f"RunPod job {status}"
+
+    # Duplicate status polling and duplicate tracking stay idempotent.
+    again = await backend._handle_cloud_job_status(prompt_id, tracked)
+    assert again["status"] == "failed"
+    await backend.track_v2_cloud_credits(prompt_id, 15)
+    cloud_status_env.manager.refund.assert_awaited_once()
+
+
+async def test_handler_purged_404_then_tracking_catches_up_refund(cloud_status_env):
+    prompt_id = cloud_status_env.prompt_id
+    cloud_status_env.job_info.pop("credits_required", None)
+    cloud_status_env.runpod.get_job_status = AsyncMock(
+        side_effect=RuntimeError("404 Not Found")
+    )
+
+    result = await backend._handle_cloud_job_status(
+        prompt_id, cloud_status_env.job_info
+    )
+
+    error_msg = (
+        f"RunPod job expired/purged (404): {cloud_status_env.job_info['runpod_job_id']}"
+    )
+    assert result["status"] == "failed"
+    assert result["error"] == error_msg
+    tracked = cloud_status_env.active_jobs[prompt_id]
+    assert tracked["_cloud_completed"] is True
+    assert tracked["_cloud_status"] == "EXPIRED"
+    assert tracked["_cloud_error"] == error_msg
+    assert "_credit_refunded" not in tracked
+    cloud_status_env.manager.refund.assert_not_awaited()
+
+    await backend.track_v2_cloud_credits(prompt_id, 15)
+
+    assert tracked["_credit_refunded"] is True
+    cloud_status_env.manager.refund.assert_awaited_once()
+    kwargs = cloud_status_env.manager.refund.await_args.kwargs
+    assert kwargs["amount"] == 15
+    assert kwargs["reason"] == error_msg
+
+
+async def test_handler_queue_timeout_then_tracking_catches_up_refund(
+    cloud_status_env, monkeypatch
+):
+    prompt_id = cloud_status_env.prompt_id
+    cloud_status_env.job_info.pop("credits_required", None)
+    cloud_status_env.job_info["_start_time"] = time.time() - 1000
+    monkeypatch.setattr(backend, "CLOUD_QUEUE_TIMEOUT_SECONDS", 10)
+    cloud_status_env.runpod.get_job_status = AsyncMock(
+        return_value=SimpleNamespace(status="IN_QUEUE", error=None, output=None)
+    )
+
+    result = await backend._handle_cloud_job_status(
+        prompt_id, cloud_status_env.job_info
+    )
+
+    assert result["status"] == "failed"
+    assert result["error"].startswith("RunPod job stuck in queue for ")
+    tracked = cloud_status_env.active_jobs[prompt_id]
+    assert tracked["_cloud_completed"] is True
+    assert tracked["_cloud_status"] == "TIMED_OUT"
+    assert tracked["_cloud_error"] == result["error"]
+    assert "_credit_refunded" not in tracked
+    cloud_status_env.manager.refund.assert_not_awaited()
+
+    await backend.track_v2_cloud_credits(prompt_id, 15)
+
+    assert tracked["_credit_refunded"] is True
+    cloud_status_env.manager.refund.assert_awaited_once()
+    kwargs = cloud_status_env.manager.refund.await_args.kwargs
+    assert kwargs["amount"] == 15
+    assert kwargs["reason"] == tracked["_cloud_error"]
 
 
 async def test_restored_cloud_job_can_still_refund(tmp_path, monkeypatch):
