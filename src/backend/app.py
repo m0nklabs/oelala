@@ -714,6 +714,7 @@ from src.backend.generation.v2_api import router as v2_generation_router
 from src.backend.generation.h3_sequence import (
     H3SequenceRequest,
     H3SequenceStore,
+    find_ffmpeg_binary,
     new_sequence_state,
     stitch_videos,
     validate_h3_sequence_request,
@@ -12605,6 +12606,11 @@ async def create_h3_sequence(
             status_code=409,
             detail=(f"An H3 sequence is already running: {existing['sequence_id']}"),
         )
+
+    try:
+        find_ffmpeg_binary()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
     try:
         estimated_credits = _h3_sequence_estimate_credits(

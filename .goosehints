@@ -151,7 +151,9 @@ When touching an area, read its detail-skill:
     jobs above `max_jobs` cannot retain finished ones. The worker deletes saved input media in
     its handler `finally` block (warm workers), sequence finalization is tested against the real
     `MediaService.upload` signature, control-validation `ValueError` maps to HTTP 400, and the
-    local adapter mode shows no credit estimate.
+    local adapter mode shows no credit estimate. Sequence creation preflights ffmpeg (503 before
+    billing), the worker sniffs audio-only MP4 as `.m4a` and normalizes plural kind keys, and a
+    runner test covers local-adapter job registration through `GenerationRouter`.
     Evidence: H3 reference inputs + sequence feature, 2026-12-29.
 
 ## Maintenance

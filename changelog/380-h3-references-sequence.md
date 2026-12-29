@@ -24,3 +24,6 @@
 - The RunPod worker deletes the input media saved for each job after it finishes, preventing disk accumulation on warm workers; partial save failures clean up too.
 - Sequence finalization is covered against the real `MediaService.upload` signature, and control validation errors during credit estimation now return HTTP 400 instead of 500.
 - Local Windows-PC sequences no longer show a cloud credit estimate in the scene editor, total or Generate Sequence button.
+- Audio-only MP4 uploads with a generic ISO-BMFF brand are saved as `.m4a`, and the worker's unknown-magic fallback now understands the plural `images`/`videos`/`audios` groups.
+- Sequence creation preflights `find_ffmpeg_binary()` and returns HTTP 503 before dispatching or billing scenes when ffmpeg is unavailable.
+- Added a local-adapter runner test proving `GenerationRouter` registers local H3 scene jobs in `active_jobs`.

@@ -190,6 +190,21 @@ def test_worker_cleans_partially_saved_media_on_failure(
     assert not (input_dir / "partial.png").exists()
 
 
+def test_worker_sniffs_audio_mp4_and_plural_kind_fallbacks(handler_module):
+    ftyp_audio = b"\x00\x00\x00\x18ftypisom"
+    assert (
+        handler_module._sniff_media_extension(ftyp_audio, "audio.m4a", "audios")
+        == ".m4a"
+    )
+    assert (
+        handler_module._sniff_media_extension(ftyp_audio, "video.mp4", "videos")
+        == ".mp4"
+    )
+    assert handler_module._sniff_media_extension(b"unknown", "blob", "images") == ".png"
+    assert handler_module._sniff_media_extension(b"unknown", "blob", "videos") == ".mp4"
+    assert handler_module._sniff_media_extension(b"unknown", "blob", "audios") == ".wav"
+
+
 def test_ensure_workflow_models_downloads_only_referenced_entries(
     handler_module, monkeypatch
 ):

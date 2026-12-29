@@ -645,6 +645,7 @@ def wait_for_cuda() -> bool:
 
 def _sniff_media_extension(data: bytes, fallback: str, kind: str) -> str:
     """Detect the container/codec extension so ComfyUI loaders accept the file."""
+    kind_key = {"images": "image", "videos": "video", "audios": "audio"}.get(kind, kind)
     if data.startswith(b"\xff\xd8\xff"):
         return ".jpg"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -690,6 +691,10 @@ def _sniff_media_extension(data: bytes, fallback: str, kind: str) -> str:
             return ".m4a"
         if brand == b"qt  ":
             return ".mov"
+        if kind_key == "audio":
+            # Audio-only MP4 files often carry a generic ISO-BMFF brand;
+            # ComfyUI's LoadAudio filters input files by extension.
+            return ".m4a"
         return ".mp4"
     suffix = Path(fallback).suffix.lower()
     if suffix in {
@@ -715,7 +720,7 @@ def _sniff_media_extension(data: bytes, fallback: str, kind: str) -> str:
         ".opus",
     }:
         return suffix
-    return {"image": ".png", "video": ".mp4", "audio": ".wav"}.get(kind, ".bin")
+    return {"image": ".png", "video": ".mp4", "audio": ".wav"}.get(kind_key, ".bin")
 
 
 def save_input_media(media: Dict[str, str], kind: str = "media") -> Dict[str, str]:

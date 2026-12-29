@@ -58,6 +58,7 @@ def endpoint_env(monkeypatch, tmp_path):
     monkeypatch.setattr(app_module, "_v2_gen_router", SimpleNamespace())
     monkeypatch.setattr(app_module, "_run_h3_sequence", fake_runner)
     monkeypatch.setattr(app_module, "_h3_sequence_estimate_credits", lambda *a, **k: 10)
+    monkeypatch.setattr(app_module, "find_ffmpeg_binary", lambda: "/usr/bin/ffmpeg")
     monkeypatch.setattr(app_module, "check_credits", fake_check)
     monkeypatch.setattr(app_module, "_h3_sequence_tasks", {})
 
@@ -122,6 +123,29 @@ def test_create_sequence_maps_control_validation_errors_to_400(
     )
     assert response.status_code == 400
     assert "adapter rejects these controls" in response.json()["detail"]
+
+
+def test_create_sequence_requires_ffmpeg(endpoint_env, monkeypatch):
+    client, store, check_calls = endpoint_env
+
+    def missing_ffmpeg():
+        raise RuntimeError("ffmpeg is not available")
+
+    monkeypatch.setattr(app_module, "find_ffmpeg_binary", missing_ffmpeg)
+    response = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "One", "duration_seconds": 5},
+                {"prompt": "Two", "duration_seconds": 5},
+            ],
+            "input_images": [_image()],
+        },
+    )
+    assert response.status_code == 503
+    assert "ffmpeg" in response.json()["detail"].lower()
+    assert check_calls == []
+    assert store.active_for_user("user-1") is None
 
 
 def test_sequence_requires_visual_reference_and_owner(endpoint_env):
@@ -709,3 +733,111 @@ async def test_runner_uses_real_router_dispatch_contract(runner_env, monkeypatch
     assert check_calls == [5, 8]
     assert [entry[0] for entry in deduct_calls] == [5, 8]
     assert [entry[1] for entry in tracked] == [5, 8]
+
+
+@pytest.mark.asyncio
+async def test_runner_tracks_local_adapter_jobs_through_real_dispatch(
+    runner_env, monkeypatch
+):
+    registered = []
+
+    class FakeClient:
+        def register_job(self, **kwargs):
+            registered.append(kwargs)
+
+    fake_client = FakeClient()
+
+    class FakeLocalR2VAdapter(GenerationAdapter):
+        name = "minimax-h3-local-r2v"
+        model_family = "minimax_h3"
+        supported_ops = {Operation.GENERATE}
+        input_types = {
+            MediaType.TEXT,
+            MediaType.IMAGE,
+            MediaType.VIDEO,
+            MediaType.AUDIO,
+        }
+        output_type = MediaType.VIDEO
+        compute = ComputeTarget.LOCAL
+        lora_format = LoraFormat.SINGLE_STAGE
+
+        def __init__(self):
+            self._get_comfyui = lambda: fake_client
+
+        def constraints(self):
+            return AdapterConstraints(
+                max_input_images=9,
+                max_input_videos=3,
+                max_input_audios=3,
+                max_total_inputs=12,
+                requires_visual_reference=True,
+                max_frames=362,
+                allowed_fps=[24],
+            )
+
+        def build_workflow(self, req):
+            return {"test": True}
+
+        def cost(self, req):
+            return 0
+
+        async def execute(self, req, progress_callback=None):
+            prompt_id = f"pid-local-{req.frames}"
+            app_module._local_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": req.user_id,
+                "storage_path": f"users/{req.user_id}/videos/{prompt_id}.mp4",
+            }
+            return GenerationResult(
+                prompt_id=prompt_id,
+                status="queued_local",
+                compute_target=ComputeTarget.LOCAL,
+                credits_used=0,
+                adapter_name=self.name,
+            )
+
+    registry = AdapterRegistry()
+    registry.register(FakeLocalR2VAdapter())
+    router = GenerationRouter(
+        registry, track_local_job_fn=app_module.track_v2_local_job
+    )
+    monkeypatch.setattr(app_module, "_v2_gen_router", router)
+    check_calls = []
+
+    async def fake_check(user, credits):
+        check_calls.append(credits)
+
+    async def fake_deduct(user, amount, job_id, description):
+        return True
+
+    monkeypatch.setattr(app_module, "check_credits", fake_check)
+    monkeypatch.setattr(app_module, "deduct_credits", fake_deduct)
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=10),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-local-r2v",
+    )
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+
+    await app_module._run_h3_sequence(
+        sequence_id, _make_user(), req, images, videos, audios
+    )
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert state["compute_target"] == "local"
+    assert state["credits_used"] == 0
+    assert check_calls == [0, 0]
+    assert [entry["prompt_id"] for entry in registered] == [
+        "pid-local-124",
+        "pid-local-243",
+    ]
+    assert [entry["user_id"] for entry in registered] == ["user-1", "user-1"]
+    for prompt_id in ("pid-local-124", "pid-local-243"):
+        assert app_module.active_jobs[prompt_id]["compute_target"] == "local"
+        assert app_module.active_jobs[prompt_id]["user_id"] == "user-1"
