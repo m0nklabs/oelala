@@ -83,11 +83,11 @@ def test_h3_variant_checkpoints_are_cataloged(by_filename):
 
 
 def test_eros_checkpoints_keep_upstream_names(by_filename):
-    """Mirrored Civitai files must keep the upstream name (trailing file id)."""
+    """Eros v1.0 checkpoints keep the upstream TenStrip names and Civitai source."""
     for filename in (
-        "h3ErosMax_beta5_3185144.safetensors",
-        "h3ErosMax_beta5_3178732.safetensors",
-        "h3ErosMax_beta5_3185154.safetensors",
+        "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
+        "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
+        "10Eros_Max_raw_v1.0_ref2va_int8.safetensors",
     ):
         entry = by_filename.get(filename)
         assert entry, f"{filename} missing from catalog"

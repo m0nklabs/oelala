@@ -16,7 +16,7 @@
 | Local ComfyUI | `comfyui` (systemd, :8188), always-on, DisTorch2 multi-GPU |
 | H3 cloud worker | RunPod endpoint `oelala-minimax-h3`, template `fpfo4gmnrw`, image `20260930-*`, gpuIds `AMPERE_48,AMPERE_80` |
 | Other workers | `oelala-ltx23`, `oelala-i2i` — deployed with the same download-fallback loop |
-| Model mirror (checkpoints) | **public** HF repo `bomehika/oelala-models` (5 H3 finetunes, 97.9 GB) |
+| Model mirror (checkpoints) | **public** HF repo `bomehika/oelala-models` (Dasiwa + legacy Eros beta5, 97.9 GB); Eros Max v1.0 on upstream `TenStrip/10Eros-Max` |
 | LoRA mirrors | private `m0nk111/oelala-loras`, flat public dump `Serenak/chilloutmix` |
 
 Secrets stay in `.env` (never committed): `HF_LORA_TOKEN` (private mirrors),
@@ -27,11 +27,13 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
 ## 2. What this session changed
 
 **MiniMax-H3 model variants (cloud)**
-- `MINIMAX_H3_VARIANTS` in `comfyui_client.py`: `official`, `eros` (beta5 turbo-hybrid
-  fp8/w4a8), `eros_int8_turbo`, `eros_int8` (non-turbo), `dasiwa_turbo`, `dasiwa`.
+- `MINIMAX_H3_VARIANTS` in `comfyui_client.py`: `official`, `eros` (v1.0 hybrid
+  8-step Turbo int8 HQ), `eros_int8_turbo` (v1.0 ref2va Orthfix Turbo int8),
+  `eros_int8` (v1.0 raw ref2va int8 non-turbo), `dasiwa_turbo`, `dasiwa`.
   Turbo variants run draft/standard as 4/8 euler steps with **no** turbo LoRA and no
   sigma-shift node; non-turbo variants keep the caller's step count with
-  `res_multistep`. A variant never silently swaps checkpoints.
+  `res_multistep` (floored to 20 via `min_steps` for `eros_int8` and `dasiwa`).
+  A variant never silently swaps checkpoints.
 - `quality_mode` + `model_variant` flow: frontend selectors → `/v2/generate`
   (`GenerationRequest`) → cloud adapters → builder. The legacy V1 form mapper was
   **dropping both fields** (`_PASSTHROUGH_FIELDS`) — fixed.

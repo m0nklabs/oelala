@@ -88,7 +88,11 @@ QUANT_TOKENS = [
 # (regex on filename, family, base_model). First match wins; anything else is
 # reported with family "unknown" instead of a guess.
 FAMILY_PATTERNS = [
-    (r"(?i)minimax[-_]h3|h3erosmax|dasiwaminimaxh3", "minimax_h3", "MiniMax-H3"),
+    (
+        r"(?i)minimax[-_]h3|h3erosmax|10eros_max|dasiwaminimaxh3",
+        "minimax_h3",
+        "MiniMax-H3",
+    ),
     (
         r"(?i)wan2\.?2|^wan2_2|^wan2\.2_|wan_2\.1|umt5_xxl_fp16|clip_vision_h",
         "wan22",

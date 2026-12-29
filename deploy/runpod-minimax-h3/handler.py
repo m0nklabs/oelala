@@ -126,6 +126,42 @@ MINIMAX_H3_MODELS = [
         "startup_required": False,
     },
     {
+        "filename": "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
+        "repo": "TenStrip/10Eros-Max",
+        "hf_path": "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
+        "url": "https://civitai.com/api/download/models/3481735?fileId=3388588",
+        "token_env": "CIVITAI_TOKEN",
+        "target_dir": "diffusion_models",
+        "size_gb": 22.89,
+        "description": "H3 Eros Max v1.0 hybrid 8-step Turbo int8 HQ (model_variant='eros'; TenStrip HF primary, Civitai fallback)",
+        "startup_required": False,
+    },
+    {
+        "filename": "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
+        "repo": "TenStrip/10Eros-Max",
+        "hf_path": "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors",
+        "url": "https://civitai.com/api/download/models/3481735?fileId=3402056",
+        "token_env": "CIVITAI_TOKEN",
+        "target_dir": "diffusion_models",
+        "size_gb": 20.2,
+        "description": "H3 Eros Max v1.0 ref2va Orthfix 8-step Turbo int8 (model_variant='eros_int8_turbo'; TenStrip HF primary, Civitai fallback)",
+        "startup_required": False,
+    },
+    {
+        "filename": "10Eros_Max_raw_v1.0_ref2va_int8.safetensors",
+        "repo": "TenStrip/10Eros-Max",
+        "hf_path": "10Eros_Max_raw_v1.0_ref2va_int8.safetensors",
+        "url": "https://civitai.com/api/download/models/3481735?fileId=3417670",
+        "token_env": "CIVITAI_TOKEN",
+        "target_dir": "diffusion_models",
+        "size_gb": 20.2,
+        "description": "H3 Eros Max v1.0 raw ref2va int8 non-turbo (model_variant='eros_int8'; TenStrip HF primary, Civitai fallback)",
+        "startup_required": False,
+    },
+    # Legacy beta5 entries keep in-flight/old-backend workflows working while the
+    # worker image is rolled out before the PRD backend switches to v1.0
+    # filenames. Remove once no backend emits beta5 names.
+    {
         "filename": "h3ErosMax_beta5_3185144.safetensors",
         "repo": "bomehika/oelala-models",
         "hf_path": "diffusion_models/h3ErosMax_beta5_3185144.safetensors",
@@ -133,7 +169,7 @@ MINIMAX_H3_MODELS = [
         "token_env": "CIVITAI_TOKEN",
         "target_dir": "diffusion_models",
         "size_gb": 13.67,
-        "description": "H3 Eros Max beta5 TURBO-hybrid (NSFW finetune, turbo fused, model_variant='eros'; HF mirror primary, Civitai fallback)",
+        "description": "H3 Eros Max beta5 TURBO-hybrid (legacy rollout compatibility; HF mirror primary, Civitai fallback)",
         "startup_required": False,
     },
     {
@@ -144,7 +180,7 @@ MINIMAX_H3_MODELS = [
         "token_env": "CIVITAI_TOKEN",
         "target_dir": "diffusion_models",
         "size_gb": 20.97,
-        "description": "H3 Eros Max beta5 non-turbo int8 (all 200 quantized layers 8-bit; model_variant='eros_int8')",
+        "description": "H3 Eros Max beta5 non-turbo int8 (legacy rollout compatibility; HF mirror primary, Civitai fallback)",
         "startup_required": False,
     },
     {
@@ -155,7 +191,7 @@ MINIMAX_H3_MODELS = [
         "token_env": "CIVITAI_TOKEN",
         "target_dir": "diffusion_models",
         "size_gb": 20.97,
-        "description": "H3 Eros Max beta5 turbo int8 (model_variant='eros_int8_turbo')",
+        "description": "H3 Eros Max beta5 turbo int8 (legacy rollout compatibility; HF mirror primary, Civitai fallback)",
         "startup_required": False,
     },
     {
@@ -390,7 +426,6 @@ def download_model(model: Dict[str, Any]) -> bool:
             "repo_id": repo,
             "filename": hf_path,
             "local_dir": str(local_dir),
-            "local_dir_use_symlinks": False,
         }
         if HF_TOKEN:
             kwargs["token"] = HF_TOKEN

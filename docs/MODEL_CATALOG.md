@@ -4,9 +4,9 @@
 > run the generator or `--check`. Local root resolved via systemd,
 > mirrors read via the HuggingFace API (read-only).
 
-Entries: **219** — checkpoint: 7, diffusion_model: 12, lora: 131, other: 45, text_encoder: 14, upscaler: 4, vae: 6
+Entries: **222** — checkpoint: 7, diffusion_model: 15, lora: 131, other: 45, text_encoder: 14, upscaler: 4, vae: 6
 
-Families: flux: 3, flux2: 4, krea2: 1, ltx23: 18, minimax_h3: 13, qwen_image_edit: 4, sdxl: 20, unknown: 117, wan22: 18, wan2_2: 21
+Families: flux: 3, flux2: 4, krea2: 1, ltx23: 18, minimax_h3: 16, qwen_image_edit: 4, sdxl: 20, unknown: 117, wan22: 18, wan2_2: 21
 
 Windows-PC probe during generation: unreachable during generation (marked unverified).
 
@@ -60,6 +60,9 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 
 | filename | role | dir | GB | quant | cloud | local | windows | mirror |
 |---|---|---|---|---|---|---|---|---|
+| 10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors | diffusion_model | diffusion_models | 22.89 | int8 | on_demand_download | — | unverified | — |
+| 10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors | diffusion_model | diffusion_models | 20.20 | int8 | on_demand_download | — | unverified | — |
+| 10Eros_Max_raw_v1.0_ref2va_int8.safetensors | diffusion_model | diffusion_models | 20.20 | int8 | on_demand_download | — | unverified | — |
 | DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
 | DasiwaMinimaxH3_dasiwaHybridV2_3203130.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
 | h3ErosMax_beta5_3178732.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |

@@ -71,7 +71,7 @@ def test_startup_models_are_only_the_shared_core(handler_module):
         "minimax_h3_audio_vae_fp32.safetensors",
     }
     assert "minimax_h3_fl2va_pruned_int8_convrot.safetensors" not in startup
-    assert "h3ErosMax_beta5_3185144.safetensors" not in startup
+    assert "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors" not in startup
 
 
 def test_ensure_workflow_models_downloads_only_referenced_entries(
@@ -88,7 +88,9 @@ def test_ensure_workflow_models_downloads_only_referenced_entries(
     workflow = {
         "1": {
             "class_type": "UNETLoader",
-            "inputs": {"unet_name": "h3ErosMax_beta5_3185144.safetensors"},
+            "inputs": {
+                "unet_name": "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+            },
         },
         "2": {
             "class_type": "LoraLoaderModelOnly",
@@ -102,7 +104,7 @@ def test_ensure_workflow_models_downloads_only_referenced_entries(
     downloaded, missing = handler_module.ensure_workflow_models(workflow)
 
     assert downloaded == [
-        "h3ErosMax_beta5_3185144.safetensors",
+        "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors",
         "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
     ]
     assert missing == []
@@ -114,12 +116,14 @@ def test_ensure_workflow_models_reports_failures(handler_module, monkeypatch):
     workflow = {
         "1": {
             "class_type": "UNETLoader",
-            "inputs": {"unet_name": "h3ErosMax_beta5_3185144.safetensors"},
+            "inputs": {
+                "unet_name": "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+            },
         }
     }
     downloaded, missing = handler_module.ensure_workflow_models(workflow)
     assert downloaded == []
-    assert missing == ["h3ErosMax_beta5_3185144.safetensors"]
+    assert missing == ["10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"]
 
 
 def test_ensure_models_skips_on_demand_entries(handler_module, monkeypatch):
@@ -158,6 +162,77 @@ def test_hf_local_dir_without_repo_folder_uses_target_parent(handler_module, tmp
     handler_module.COMFYUI_PATH = str(tmp_path)
     target = tmp_path / "models" / "loras" / "flat.safetensors"
     assert handler_module._hf_local_dir("flat.safetensors", target) == target.parent
+
+
+def test_download_model_uses_current_huggingface_hub_signature(
+    handler_module, tmp_path, monkeypatch
+):
+    """huggingface_hub 2.x no longer accepts local_dir_use_symlinks."""
+    handler_module.COMFYUI_PATH = str(tmp_path)
+    model = next(
+        m
+        for m in handler_module.MINIMAX_H3_MODELS
+        if m["filename"] == "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+    )
+    calls = []
+    fake_hf = types.ModuleType("huggingface_hub")
+
+    def fake_hf_hub_download(
+        repo_id,
+        filename,
+        subfolder=None,
+        repo_type=None,
+        revision=None,
+        library_name=None,
+        library_version=None,
+        cache_dir=None,
+        local_dir=None,
+        user_agent=None,
+        force_download=False,
+        etag_timeout=10,
+        token=None,
+        local_files_only=False,
+        headers=None,
+        endpoint=None,
+        tqdm_class=None,
+        dry_run=False,
+    ):
+        calls.append(
+            {
+                "repo_id": repo_id,
+                "filename": filename,
+                "local_dir": local_dir,
+                "token": token,
+            }
+        )
+        path = Path(local_dir) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * 1_100_000)
+        return str(path)
+
+    fake_hf.hf_hub_download = fake_hf_hub_download
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hf)
+    monkeypatch.setattr(handler_module, "HF_TOKEN", None)
+    monkeypatch.setattr(
+        handler_module, "_check_download_capacity", lambda size_gb: True
+    )
+    monkeypatch.setattr(handler_module, "_find_cached_model", lambda filename: None)
+    monkeypatch.setattr(
+        handler_module,
+        "_download_from_url",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("HF fallback used")),
+    )
+
+    assert handler_module.download_model(model) is True
+    assert calls == [
+        {
+            "repo_id": "TenStrip/10Eros-Max",
+            "filename": model["filename"],
+            "local_dir": str(tmp_path / "models" / "diffusion_models"),
+            "token": None,
+        }
+    ]
+    assert (tmp_path / "models" / "diffusion_models" / model["filename"]).is_file()
 
 
 def test_prune_empty_parents_stops_at_the_models_root(handler_module, tmp_path):
