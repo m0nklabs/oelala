@@ -2813,6 +2813,10 @@ Focus on: missing trigger words, strength adjustments, matching LoRAs not yet ac
 # Maps prompt_id -> {status, prompt, created_at, output_path, ...}
 active_jobs = {}
 
+# Last observed local ComfyUI queue availability (None = not polled yet). Used
+# to log one warning/info on state transitions instead of once per 3s poll.
+_local_comfyui_queue_available: Optional[bool] = None
+
 # Store for pending post-processing chains
 # Maps prompt_id -> [{type: "upscale", scale: 2}, {type: "interpolate", target_fps: 60}]
 pending_post_processing = {}
@@ -4144,6 +4148,8 @@ async def get_comfyui_queue(user: Optional[User] = Depends(get_optional_user)):
     Get ComfyUI queue status including running and pending jobs.
     Enriches with Oelala job metadata where available.
     """
+    global _local_comfyui_queue_available
+
     import requests
 
     empty_queue = {
@@ -4167,6 +4173,7 @@ async def get_comfyui_queue(user: Optional[User] = Depends(get_optional_user)):
     # proxy answers non-200 (e.g. 503 comfy_not_running). Treat any failure or
     # malformed payload as an empty local queue instead of failing the whole
     # route: cloud (RunPod), training and remote-backend jobs must stay visible.
+    local_queue_error = None
     try:
         # Keep the blocking ComfyUI/wake-proxy call off the event loop. A slow
         # or stuck proxy must not starve storage/media requests on this single
@@ -4175,10 +4182,7 @@ async def get_comfyui_queue(user: Optional[User] = Depends(get_optional_user)):
             requests.get, "http://localhost:8188/queue", timeout=5
         )
         if resp.status_code != 200:
-            logger.warning(
-                f"⚠️ Local ComfyUI queue unavailable (HTTP {resp.status_code}); "
-                "continuing with cloud/training/remote jobs"
-            )
+            local_queue_error = f"HTTP {resp.status_code}"
         else:
             data = resp.json()
             if not isinstance(data, dict):
@@ -4215,17 +4219,27 @@ async def get_comfyui_queue(user: Optional[User] = Depends(get_optional_user)):
     except requests.exceptions.RequestException as e:
         running = []
         pending = []
-        logger.warning(
-            f"⚠️ Local ComfyUI queue unavailable ({type(e).__name__}: {e}); "
-            "continuing with cloud/training/remote jobs"
-        )
+        local_queue_error = f"{type(e).__name__}: {e}"
     except (ValueError, TypeError, AttributeError) as e:
         running = []
         pending = []
-        logger.warning(
-            "⚠️ Local ComfyUI returned malformed queue data "
-            f"({type(e).__name__}: {e}); continuing with cloud/training/remote jobs"
-        )
+        local_queue_error = f"malformed queue data ({type(e).__name__}: {e})"
+
+    if local_queue_error is not None:
+        if _local_comfyui_queue_available is not False:
+            logger.warning(
+                f"⚠️ Local ComfyUI queue unavailable ({local_queue_error}); "
+                "continuing with cloud/training/remote jobs"
+            )
+        else:
+            logger.debug(
+                f"🐛 Local ComfyUI queue still unavailable ({local_queue_error})"
+            )
+        _local_comfyui_queue_available = False
+    else:
+        if _local_comfyui_queue_available is False:
+            logger.info("✅ Local ComfyUI queue reachable again")
+        _local_comfyui_queue_available = True
 
     # ── Remote ComfyUI backends (compute node inventory) ──────────────
     # Local jobs may run on any enabled 'comfyui' backend from the compute

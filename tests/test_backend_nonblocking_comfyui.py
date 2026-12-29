@@ -8,6 +8,7 @@ storage/media endpoints time out too.  The blocking calls must be offloaded.
 """
 
 import asyncio
+import logging
 import sys
 import threading
 from pathlib import Path
@@ -65,9 +66,13 @@ def auth_user(monkeypatch):
 def isolated_queue_state(monkeypatch):
     monkeypatch.setattr(app_module, "active_jobs", {})
     monkeypatch.setattr(app_module, "face_train_service", None)
+    monkeypatch.setattr(app_module, "_local_comfyui_queue_available", None)
 
     class _Comfy:
         base_url = "http://127.0.0.1:9"
+
+        def is_available(self, timeout: float = 5) -> bool:
+            return False
 
     monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _Comfy())
 
@@ -275,3 +280,56 @@ async def test_queue_includes_local_and_cloud_jobs_when_comfyui_available(
     assert body["pending"][0]["status"] == "pending"
     assert body["total_running"] == 1
     assert body["total_pending"] == 1
+
+
+@pytest.mark.asyncio
+async def test_queue_throttles_local_unavailable_logs_until_recovery(
+    monkeypatch, caplog, auth_user, isolated_queue_state
+):
+    import requests
+
+    responses = [
+        _Response(status_code=503),
+        _Response(status_code=503),
+        _Response(status_code=200, payload={"queue_running": [], "queue_pending": []}),
+        _Response(status_code=200, payload={"queue_running": [], "queue_pending": []}),
+    ]
+
+    def fake_get(*_args, **_kwargs):
+        return responses.pop(0)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=backend_app), base_url="http://test"
+    ) as client:
+        with caplog.at_level(logging.INFO, logger=app_module.__name__):
+            for _ in range(2):
+                response = await client.get("/comfyui/queue")
+                assert response.status_code == 200
+            warning_messages = [
+                record.getMessage()
+                for record in caplog.records
+                if record.levelno == logging.WARNING
+                and "Local ComfyUI queue unavailable" in record.getMessage()
+            ]
+            assert len(warning_messages) == 1
+            assert "HTTP 503" in warning_messages[0]
+
+            caplog.clear()
+            for _ in range(2):
+                response = await client.get("/comfyui/queue")
+                assert response.status_code == 200
+            warning_messages = [
+                record.getMessage()
+                for record in caplog.records
+                if record.levelno == logging.WARNING
+                and "Local ComfyUI queue unavailable" in record.getMessage()
+            ]
+            info_messages = [
+                record.getMessage()
+                for record in caplog.records
+                if record.levelno == logging.INFO
+                and "Local ComfyUI queue reachable again" in record.getMessage()
+            ]
+            assert warning_messages == []
+            assert len(info_messages) == 1
