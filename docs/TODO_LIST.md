@@ -4,6 +4,12 @@
 
 ---
 
+## 🎬 MiniMax-H3 Reference-to-Video Follow-ups
+
+- [ ] Cache and clean up shared reference uploads across the scenes of one sequence instead of re-uploading them for every scene.
+
+---
+
 ## ⚙️ Unified Generation V2 Migration (Audit 2026-04-22)
 
 ### Completed in frontend (useGeneration)
