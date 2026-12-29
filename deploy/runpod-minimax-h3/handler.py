@@ -756,11 +756,26 @@ def save_input_media(media: Dict[str, str], kind: str = "media") -> Dict[str, st
     return saved
 
 
+def cleanup_input_media(saved_media: Dict[str, str]) -> None:
+    """Remove inputs written for one job so warm workers do not fill the disk."""
+    if not saved_media:
+        return
+    input_dir = Path(COMFYUI_PATH) / "input"
+    for saved_name in saved_media.values():
+        try:
+            (input_dir / saved_name).unlink(missing_ok=True)
+        except Exception as e:
+            logger.warning(f"⚠️ Failed to remove input {saved_name}: {e}")
+
+
 def replace_input_media_placeholders(
     workflow: Dict[str, Any],
     media_inputs: Dict[str, Dict[str, str]],
-) -> Tuple[Dict[str, Any], Dict[str, int]]:
+) -> Tuple[Dict[str, Any], Dict[str, int], Dict[str, str]]:
     """Save all input media and rewrite their placeholder names in the workflow.
+
+    Returns the rewritten workflow, per-kind saved counts and the original →
+    saved filename mapping so the caller can clean the files up after the job.
 
     Raises:
         ValueError: a media group is not a name→base64 mapping.
@@ -768,26 +783,30 @@ def replace_input_media_placeholders(
     """
     saved_media: Dict[str, str] = {}
     counts: Dict[str, int] = {}
-    for kind, media in media_inputs.items():
-        if not media:
-            continue
-        if not isinstance(media, dict):
-            raise ValueError(f"Input '{kind}' must map names to base64 strings")
-        saved = save_input_media(media, kind)
-        if len(saved) != len(media):
-            raise RuntimeError(
-                f"Failed to save input {kind}: "
-                f"{len(media) - len(saved)} of {len(media)} file(s)"
-            )
-        saved_media.update(saved)
-        counts[kind] = len(saved)
+    try:
+        for kind, media in media_inputs.items():
+            if not media:
+                continue
+            if not isinstance(media, dict):
+                raise ValueError(f"Input '{kind}' must map names to base64 strings")
+            saved = save_input_media(media, kind)
+            saved_media.update(saved)
+            if len(saved) != len(media):
+                raise RuntimeError(
+                    f"Failed to save input {kind}: "
+                    f"{len(media) - len(saved)} of {len(media)} file(s)"
+                )
+            counts[kind] = len(saved)
+    except Exception:
+        cleanup_input_media(saved_media)
+        raise
     if not saved_media:
-        return workflow, counts
+        return workflow, counts, saved_media
 
     workflow_str = json.dumps(workflow)
     for orig_name, saved_name in saved_media.items():
         workflow_str = workflow_str.replace(orig_name, saved_name)
-    return json.loads(workflow_str), counts
+    return json.loads(workflow_str), counts, saved_media
 
 
 def download_loras(lora_downloads: List[Dict[str, Any]]) -> bool:
@@ -1055,6 +1074,7 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
 
     logger.info(f"🎬 Job started: {job_id}")
     job_start = time.time()
+    saved_media: Dict[str, str] = {}
 
     try:
         # 1. Extract inputs
@@ -1087,7 +1107,7 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
 
         # 5. Save input media (images, videos, audio) and replace workflow placeholders
         try:
-            workflow, media_counts = replace_input_media_placeholders(
+            workflow, media_counts, saved_media = replace_input_media_placeholders(
                 workflow, media_inputs
             )
         except (ValueError, RuntimeError) as e:
@@ -1149,6 +1169,8 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         logger.exception(f"❌ Job {job_id} failed: {e}")
         return _fail(str(e))
+    finally:
+        cleanup_input_media(saved_media)
 
 
 # ---- Entrypoint ----

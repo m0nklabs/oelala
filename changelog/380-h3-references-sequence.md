@@ -20,3 +20,7 @@
 - The sequence runner sets `user_id` explicitly, accepts URL-only completed scene results, and preserves explicit failure status/error fields over stale job metadata.
 - The worker media sniffer distinguishes ADTS AAC from MP3 and Matroska from WebM; the frontend restores the active/completed sequence from sessionStorage after a page refresh.
 - `.gitleaks.toml` allowlists the `oelala_h3_sequence_id` sessionStorage field name, which Gitleaks otherwise reports as a generic API key.
+- `H3SequenceStore` pruning clamps the finished-job slice so active sequences above `max_jobs` never keep stale finished records.
+- The RunPod worker deletes the input media saved for each job after it finishes, preventing disk accumulation on warm workers; partial save failures clean up too.
+- Sequence finalization is covered against the real `MediaService.upload` signature, and control validation errors during credit estimation now return HTTP 400 instead of 500.
+- Local Windows-PC sequences no longer show a cloud credit estimate in the scene editor, total or Generate Sequence button.

@@ -237,13 +237,17 @@ export default function VideoToVideoTool({
     refVideos.length <= MAX_REFERENCE_VIDEOS &&
     refAudios.length <= MAX_REFERENCE_AUDIOS &&
     !busy
-  const sequenceActive =
-    !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
-  const canSubmitSequence = hasVisualReference && !busy && !sequenceActive
-  const estimatedSequenceCredits = useMemo(
-    () => scenes.reduce((total, scene) => total + sceneCost(scene.durationSeconds), 0),
-    [scenes]
-  )
+    const sequenceActive =
+      !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
+    const canSubmitSequence = hasVisualReference && !busy && !sequenceActive
+    const usesCredits = modelMode === 'cloud'
+    const estimatedSequenceCredits = useMemo(
+      () =>
+        usesCredits
+          ? scenes.reduce((total, scene) => total + sceneCost(scene.durationSeconds), 0)
+          : 0,
+      [scenes, usesCredits]
+    )
 
   // Fetch available LoRAs on mount
   useEffect(() => {
@@ -1227,11 +1231,14 @@ export default function VideoToVideoTool({
                         style={{ width: 'auto', padding: '4px 8px', fontSize: '0.8rem' }}
                         aria-label={`Scene ${idx + 1} duration`}
                       >
-                        {SEQUENCE_SCENE_SECONDS.map((seconds) => (
-                          <option key={seconds} value={seconds}>
-                            {seconds}s · {h3FramesForDuration(seconds)}f · ~{sceneCost(seconds)} credits
-                          </option>
-                        ))}
+                          {SEQUENCE_SCENE_SECONDS.map((seconds) => (
+                            <option key={seconds} value={seconds}>
+                              {seconds}s · {h3FramesForDuration(seconds)}f
+                              {usesCredits
+                                ? ` · ~${sceneCost(seconds)} credits`
+                                : ' · local'}
+                            </option>
+                          ))}
                       </select>
                       <button
                         type="button"
@@ -1287,11 +1294,17 @@ export default function VideoToVideoTool({
                 }
               >
                 <Plus size={14} /> Add scene
-              </button>
-              <span style={{ marginLeft: 'auto', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Total ≈ <strong>{estimatedSequenceCredits}</strong> credits ·{' '}
-                {scenes.reduce((total, scene) => total + Number(scene.durationSeconds), 0)}s
-              </span>
+                </button>
+                <span style={{ marginLeft: 'auto', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                  {usesCredits ? (
+                    <>
+                      Total ≈ <strong>{estimatedSequenceCredits}</strong> credits ·{' '}
+                    </>
+                  ) : (
+                    'Local run · no credits · '
+                  )}
+                  {scenes.reduce((total, scene) => total + Number(scene.durationSeconds), 0)}s
+                </span>
             </div>
 
             <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
@@ -1841,10 +1854,11 @@ export default function VideoToVideoTool({
               Starting sequence...
             </>
           ) : (
-            <>
-              <Wand2 size={18} />
-              Generate Sequence ({scenes.length} scenes · ~{estimatedSequenceCredits} credits)
-            </>
+              <>
+                <Wand2 size={18} />
+                Generate Sequence ({scenes.length} scenes ·{' '}
+                {usesCredits ? `~${estimatedSequenceCredits} credits` : 'local, no credits'})
+              </>
           )}
         </button>
       )}

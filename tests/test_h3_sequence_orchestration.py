@@ -30,6 +30,7 @@ from generation.types import (
     MediaType,
     Operation,
 )
+from media_service import MediaService
 
 
 def _image(index: int = 0) -> str:
@@ -98,6 +99,29 @@ def test_create_and_get_sequence(endpoint_env):
     again = client.post("/v2/h3/sequence", json=payload)
     assert again.status_code == 409
     assert sequence_id in again.json()["detail"]
+
+
+def test_create_sequence_maps_control_validation_errors_to_400(
+    endpoint_env, monkeypatch
+):
+    client, _store, _check_calls = endpoint_env
+
+    def invalid_controls(*args, **kwargs):
+        raise ValueError("adapter rejects these controls")
+
+    monkeypatch.setattr(app_module, "_h3_sequence_estimate_credits", invalid_controls)
+    response = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "One", "duration_seconds": 5},
+                {"prompt": "Two", "duration_seconds": 5},
+            ],
+            "input_images": [_image()],
+        },
+    )
+    assert response.status_code == 400
+    assert "adapter rejects these controls" in response.json()["detail"]
 
 
 def test_sequence_requires_visual_reference_and_owner(endpoint_env):
@@ -448,6 +472,74 @@ async def test_finalize_reads_scenes_stitches_and_uploads(monkeypatch, tmp_path)
     assert result["scene_count"] == 2
     assert result["duration_seconds"] == 10.0
     assert result["size_bytes"] == 8
+
+
+@pytest.mark.asyncio
+async def test_finalize_uses_real_media_service_upload_signature(monkeypatch, tmp_path):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+    sequence_id = "h3seq-real-upload"
+    state = new_sequence_state(
+        sequence_id=sequence_id,
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+    for index in range(2):
+        state["scenes"][index]["status"] = "completed"
+        state["scenes"][index]["result"] = {
+            "storage_path": f"users/user-1/videos/scene{index}.mp4"
+        }
+    store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json")
+    store.create(state)
+    monkeypatch.setattr(app_module, "_h3_sequence_store", store)
+
+    storage_puts = []
+
+    class FakeStorage:
+        def get(self, bucket, key):
+            return b"clip"
+
+        def put(self, bucket, key, data, content_type):
+            storage_puts.append((bucket, key, data, content_type))
+            return {"hash": "abc123"}
+
+    storage = FakeStorage()
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: storage)
+
+    def fake_stitch(input_paths, output_path):
+        Path(output_path).write_bytes(b"stitched")
+        return Path(output_path)
+
+    monkeypatch.setattr(app_module, "stitch_videos", fake_stitch)
+    monkeypatch.setenv("SUPABASE_URL", "")
+    monkeypatch.setenv("SUPABASE_SERVICE_KEY", "")
+    service = MediaService(
+        storage_url="http://minio.test.invalid",
+        supabase_url="",
+        supabase_key="",
+    )
+    service.supabase_url = ""
+    service.supabase_key = None
+    service._storage_client = storage
+    monkeypatch.setattr(app_module, "get_media_service", lambda: service)
+    monkeypatch.setattr(
+        app_module,
+        "get_signed_media_url",
+        lambda *args, **kwargs: "https://storage.example.invalid/seq.mp4?sig=1",
+    )
+
+    result = await app_module._h3_sequence_finalize(sequence_id, _make_user())
+
+    assert storage_puts == [
+        (
+            "users/user-1",
+            f"videos/{sequence_id}.mp4",
+            b"stitched",
+            "video/mp4",
+        )
+    ]
+    assert result["storage_path"] == f"users/user-1/videos/{sequence_id}.mp4"
 
 
 def test_local_history_error_detection_and_scene_status(monkeypatch):

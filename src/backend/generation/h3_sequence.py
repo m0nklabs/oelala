@@ -352,7 +352,10 @@ class H3SequenceStore:
             if job.get("status") not in _ACTIVE_STATUSES
         ]
         finished.sort(key=lambda item: item[1].get("updated_at", ""), reverse=True)
-        keep = dict(active + finished[: self.max_jobs - len(active)])
+        # Active records are never dropped, even when they already fill or
+        # exceed the cap. Clamp the slice bound so a negative index cannot
+        # keep extra finished jobs from the tail.
+        keep = dict(active + finished[: max(0, self.max_jobs - len(active))])
         self._jobs = keep
 
     def create(self, state: dict[str, Any]) -> None:

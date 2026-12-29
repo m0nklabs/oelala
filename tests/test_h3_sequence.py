@@ -191,6 +191,43 @@ def test_store_marks_interrupted_sequence_failed_on_reload(tmp_path):
     )
 
 
+def test_store_prune_drops_finished_jobs_when_active_exceeds_cap(tmp_path):
+    req = _request()
+    _, _, _, scenes = validate_h3_sequence_request(req)
+    store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json", max_jobs=2)
+    for index in range(5):
+        store.create(
+            new_sequence_state(
+                sequence_id=f"h3seq-active-{index}",
+                user_id=f"user-{index}",
+                req=req,
+                scenes=scenes,
+            )
+        )
+    for index in range(3):
+        store.update(
+            f"h3seq-active-{index}",
+            mutator=lambda job: job.update(status="completed"),
+        )
+    store.create(
+        new_sequence_state(
+            sequence_id="h3seq-active-0",
+            user_id="user-new",
+            req=req,
+            scenes=scenes,
+        )
+    )
+
+    remaining = {
+        job["status"]
+        for job in (store.get(f"h3seq-active-{index}") for index in range(5))
+        if job is not None
+    }
+    assert "completed" not in remaining
+    assert remaining == {"queued"}
+    assert len(store._jobs) < 5
+
+
 def test_find_ffmpeg_binary_uses_explicit_env_and_rejects_missing(
     monkeypatch, tmp_path
 ):

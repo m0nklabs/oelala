@@ -130,10 +130,13 @@ def test_worker_replaces_all_media_placeholders(handler_module, tmp_path, monkey
         "videos": {"v0.mp4": base64.b64encode(b"\x00\x00\x00\x18ftypisomx").decode()},
         "audios": {"a0.wav": base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEx").decode()},
     }
-    rewritten, counts = handler_module.replace_input_media_placeholders(
+    rewritten, counts, saved_media = handler_module.replace_input_media_placeholders(
         workflow, media_inputs
     )
     assert counts == {"images": 1, "videos": 1, "audios": 1}
+    assert len(saved_media) == 3
+    for saved_name in saved_media.values():
+        assert (tmp_path / "input" / saved_name).is_file()
     assert rewritten["40"]["inputs"]["file"] != "v0.mp4"
     assert rewritten["41"]["inputs"]["image"] != "i0.png"
     assert rewritten["42"]["inputs"]["audio"] != "a0.wav"
@@ -142,6 +145,9 @@ def test_worker_replaces_all_media_placeholders(handler_module, tmp_path, monkey
     )
     # The original workflow object is not mutated.
     assert workflow["40"]["inputs"]["file"] == "v0.mp4"
+    handler_module.cleanup_input_media(saved_media)
+    for saved_name in saved_media.values():
+        assert not (tmp_path / "input" / saved_name).exists()
 
 
 def test_worker_rejects_media_group_that_is_not_a_mapping(
@@ -162,6 +168,26 @@ def test_worker_fails_when_media_cannot_be_saved(handler_module, monkeypatch):
             {"1": {"class_type": "LoadImage", "inputs": {}}},
             {"images": {"broken.png": "not-base64"}},
         )
+
+
+def test_worker_cleans_partially_saved_media_on_failure(
+    handler_module, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+
+    def fake_save(media, kind):
+        (input_dir / "partial.png").write_bytes(b"partial")
+        return {"first.png": "partial.png"}
+
+    monkeypatch.setattr(handler_module, "save_input_media", fake_save)
+    with pytest.raises(RuntimeError, match="1 of 2 file"):
+        handler_module.replace_input_media_placeholders(
+            {"1": {"class_type": "LoadImage", "inputs": {}}},
+            {"images": {"first.png": "a", "second.png": "b"}},
+        )
+    assert not (input_dir / "partial.png").exists()
 
 
 def test_ensure_workflow_models_downloads_only_referenced_entries(

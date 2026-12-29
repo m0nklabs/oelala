@@ -12613,6 +12613,8 @@ async def create_h3_sequence(
         await check_credits(user, estimated_credits)
     except HTTPException:
         raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         logger.error(f"❌ H3 sequence estimate failed: {exc}", exc_info=True)
         raise HTTPException(

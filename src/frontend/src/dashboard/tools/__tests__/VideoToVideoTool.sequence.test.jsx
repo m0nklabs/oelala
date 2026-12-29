@@ -172,7 +172,7 @@ describe('VideoToVideoTool H3 sequence mode', () => {
     )
   })
 
-  it('starts with two scenes, adds up to eight and updates the credit estimate', () => {
+    it('starts with two scenes, adds up to eight and updates the credit estimate', () => {
     render(<VideoToVideoTool />)
     switchToSequence()
     expect(screen.getByText('2/8 scenes')).toBeTruthy()
@@ -194,10 +194,23 @@ describe('VideoToVideoTool H3 sequence mode', () => {
     const removes = screen.getAllByTitle('Remove this scene')
     expect(removes).toHaveLength(8)
     fireEvent.click(removes[7])
-    expect(screen.getByText('7/8 scenes')).toBeTruthy()
-  })
+      expect(screen.getByText('7/8 scenes')).toBeTruthy()
+    })
 
-  it('requires a visual reference and prompts before starting a sequence', () => {
+    it('shows no credit estimate when using the local Windows PC adapter', () => {
+      render(<VideoToVideoTool />)
+      switchToSequence()
+      fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
+
+      expect(screen.queryByText(/Total ≈/)).toBeNull()
+      expect(screen.getByText(/Local run · no credits/)).toBeTruthy()
+      expect(screen.getAllByText(/5s · 124f · local/).length).toBeGreaterThan(0)
+      expect(
+        screen.getByRole('button', { name: /Generate Sequence.*local, no credits/ })
+      ).toBeTruthy()
+    })
+
+    it('requires a visual reference and prompts before starting a sequence', () => {
     render(<VideoToVideoTool />)
     switchToSequence()
     const generate = screen.getByRole('button', { name: /Generate Sequence/i })

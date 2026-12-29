@@ -147,7 +147,11 @@ When touching an area, read its detail-skill:
     `H3_REFERENCE_MAX_TOTAL_BYTES` (256 MB encoded default) with a matching frontend raw-size
     check. The worker sniffs ADTS AAC layer bits and Matroska/WebM DocType rather than trusting
     the MP3/WebM defaults, and the frontend restores the current sequence id from
-    sessionStorage after a refresh.
+    sessionStorage after a refresh. `_prune_locked` clamps the finished slice to zero so active
+    jobs above `max_jobs` cannot retain finished ones. The worker deletes saved input media in
+    its handler `finally` block (warm workers), sequence finalization is tested against the real
+    `MediaService.upload` signature, control-validation `ValueError` maps to HTTP 400, and the
+    local adapter mode shows no credit estimate.
     Evidence: H3 reference inputs + sequence feature, 2026-12-29.
 
 ## Maintenance
