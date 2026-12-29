@@ -1,0 +1,11 @@
+### Added
+
+- MiniMax-H3 reference-to-video now accepts up to 9 reference images, 3 reference videos and 3 reference audio clips (12 files total). Audio requires at least one visual reference, and video soundtracks count as `<Audio N>` references before standalone audio. The local and cloud adapters send the full media lists, and the RunPod worker saves each file by sniffing its media type and rewrites the workflow placeholders.
+- Multi-scene H3 sequences via `POST /v2/h3/sequence` and `GET /v2/h3/sequence/{id}`: 2–8 scenes (`H3_SEQUENCE_MAX_SCENES`, default 8) with shared references and settings, per-scene 5–15s durations snapped to the 24fps 17k+5 grid, sequential generation through the normal H3 adapters, per-scene credit billing, and automatic server-side ffmpeg stitching.
+- The Video/R2V tool gained a Single clip / Multi-scene sequence toggle, scene editor with per-scene duration and credit estimate, sequence progress polling, and stitched-video playback/download.
+
+### Changed
+
+- `imageio-ffmpeg==0.8.2` is now a web/API dependency so server-side stitching works on hosts without a system ffmpeg; an explicit `FFMPEG_BINARY` or system ffmpeg still takes precedence.
+- Backend version bumped to 1.0.3.
+- The MiniMax-H3 RunPod worker image must be rebuilt to deploy the multi-reference media handler.
