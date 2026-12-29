@@ -1487,11 +1487,10 @@ async def startup_event():
 
     # Start background cloud job poller
     global _cloud_poller_task, _local_poller_task
-    if _runpod:
-        _cloud_poller_task = asyncio.create_task(_cloud_job_poller())
-        logger.info("☁️ Background cloud job poller started")
-    else:
-        logger.info("☁️ Cloud job poller skipped (RunPod not available)")
+    # Start unconditionally: beside RunPod polling it also reconciles pending
+    # cloud-job refunds, which must work even when RunPod is not configured.
+    _cloud_poller_task = asyncio.create_task(_cloud_job_poller())
+    logger.info("☁️ Background cloud job poller started")
 
     _local_poller_task = asyncio.create_task(_local_job_poller())
     logger.info("🖼️ Background local job poller started")
@@ -2814,6 +2813,28 @@ Focus on: missing trigger words, strength adjustments, matching LoRAs not yet ac
 # Maps prompt_id -> {status, prompt, created_at, output_path, ...}
 active_jobs = {}
 
+# Terminal RunPod statuses that leave a cloud job failed and eligible for a refund.
+_CLOUD_TERMINAL_FAILURE_STATUSES = frozenset(
+    {"FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"}
+)
+
+
+def _cloud_job_needs_refund(job_info: dict) -> bool:
+    """Return True when a terminal-failed cloud job was charged but not refunded."""
+    try:
+        credits_required = int(job_info.get("credits_required") or 0)
+    except (TypeError, ValueError):
+        return False
+    return (
+        job_info.get("compute_target") == "cloud"
+        and bool(job_info.get("_cloud_completed"))
+        and job_info.get("_cloud_status") in _CLOUD_TERMINAL_FAILURE_STATUSES
+        and bool(job_info.get("user_id"))
+        and credits_required > 0
+        and not job_info.get("_credit_refunded")
+    )
+
+
 # Last observed local ComfyUI queue availability (None = not polled yet). Used
 # to log one warning/info on state transitions instead of once per 3s poll.
 _local_comfyui_queue_available: Optional[bool] = None
@@ -2833,7 +2854,7 @@ def _persist_cloud_jobs() -> None:
             pid: info
             for pid, info in active_jobs.items()
             if info.get("compute_target") == "cloud"
-            and not info.get("_cloud_completed")
+            and (not info.get("_cloud_completed") or _cloud_job_needs_refund(info))
         }
         if not cloud_jobs:
             # Remove file if no active cloud jobs
@@ -2846,7 +2867,17 @@ def _persist_cloud_jobs() -> None:
             serializable[pid] = {
                 k: v
                 for k, v in info.items()
-                if not k.startswith("_") or k in ("_cloud_status", "_start_time")
+                if not k.startswith("_")
+                or k
+                in (
+                    "_cloud_status",
+                    "_start_time",
+                    "_cloud_completed",
+                    "_cloud_error",
+                    "_credit_refunded",
+                    "_refund_attempts",
+                    "_refund_next_attempt_at",
+                )
             }
         CLOUD_JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(CLOUD_JOBS_FILE, "w") as f:
@@ -2899,76 +2930,92 @@ _restore_cloud_jobs()
 CLOUD_POLL_INTERVAL = int(os.getenv("CLOUD_POLL_INTERVAL", "10"))
 # Max age before a cloud job is considered abandoned (2 hours)
 CLOUD_JOB_MAX_AGE = int(os.getenv("CLOUD_JOB_MAX_AGE", "7200"))
+CLOUD_REFUND_RETRY_BASE_SECONDS = int(
+    os.getenv("CLOUD_REFUND_RETRY_BASE_SECONDS", "30")
+)
+CLOUD_REFUND_RETRY_MAX_SECONDS = int(
+    os.getenv("CLOUD_REFUND_RETRY_MAX_SECONDS", "3600")
+)
+CLOUD_REFUND_RECONCILE_BATCH = int(os.getenv("CLOUD_REFUND_RECONCILE_BATCH", "25"))
 
 _cloud_poller_task: Optional[asyncio.Task] = None
+_refund_inflight: set[str] = set()
 
 
 async def _cloud_job_poller() -> None:
-    """Background task: periodically poll all active cloud jobs for completion."""
+    """Background task: poll active cloud jobs and reconcile pending refunds."""
     logger.info(f"☁️ Cloud job poller started (interval={CLOUD_POLL_INTERVAL}s)")
     while True:
         try:
             await asyncio.sleep(CLOUD_POLL_INTERVAL)
-            if not _runpod:
-                continue
+            await _reconcile_pending_cloud_refunds()
 
-            # Collect cloud jobs that need polling
-            cloud_jobs = {
-                pid: info
-                for pid, info in active_jobs.items()
-                if info.get("compute_target") == "cloud"
-                and not info.get("_cloud_completed")
-            }
-            if not cloud_jobs:
-                continue
-
-            logger.debug(f"☁️ Background poll: {len(cloud_jobs)} active cloud job(s)")
-
-            for prompt_id, job_info in list(cloud_jobs.items()):
-                try:
-                    # Check if job is too old (RunPod may have purged it)
-                    job_age = time.time() - float(
-                        job_info.get("_start_time", time.time())
+            if _runpod:
+                # Collect cloud jobs that need polling
+                cloud_jobs = {
+                    pid: info
+                    for pid, info in active_jobs.items()
+                    if info.get("compute_target") == "cloud"
+                    and not info.get("_cloud_completed")
+                }
+                if cloud_jobs:
+                    logger.debug(
+                        f"☁️ Background poll: {len(cloud_jobs)} active cloud job(s)"
                     )
-                    if job_age > CLOUD_JOB_MAX_AGE:
-                        logger.warning(
-                            f"☁️ Expiring stale cloud job {prompt_id} "
-                            f"(age={int(job_age)}s, runpod={job_info.get('runpod_job_id')})"
-                        )
-                        error_msg = f"Cloud job expired (age {int(job_age)}s exceeds {CLOUD_JOB_MAX_AGE}s limit)"
-                        active_jobs[prompt_id]["_cloud_completed"] = True
-                        active_jobs[prompt_id]["_cloud_status"] = "EXPIRED"
-                        active_jobs[prompt_id]["_cloud_error"] = error_msg
-                        _cloud_completed_cache[prompt_id] = {
-                            "prompt_id": prompt_id,
-                            "status": "failed",
-                            "error": error_msg,
-                            "compute_target": "cloud",
-                        }
-                        record_generation_complete(
-                            prompt_id, success=False, error=error_msg
-                        )
-                        await _refund_cloud_job_credits(prompt_id, job_info, error_msg)
-                        _persist_cloud_jobs()
-                        continue
 
-                    result = await _handle_cloud_job_status(prompt_id, job_info)
-                    status = result.get("status")
-                    if status in ("completed", "failed"):
-                        logger.info(f"☁️ Background poll resolved {prompt_id}: {status}")
-                except Exception as e:
-                    logger.warning(f"☁️ Background poll error for {prompt_id}: {e}")
-                # Small delay between individual polls to avoid hammering RunPod
-                await asyncio.sleep(2)
+                    for prompt_id, job_info in list(cloud_jobs.items()):
+                        try:
+                            # Check if job is too old (RunPod may have purged it)
+                            job_age = time.time() - float(
+                                job_info.get("_start_time", time.time())
+                            )
+                            if job_age > CLOUD_JOB_MAX_AGE:
+                                logger.warning(
+                                    f"☁️ Expiring stale cloud job {prompt_id} "
+                                    f"(age={int(job_age)}s, runpod={job_info.get('runpod_job_id')})"
+                                )
+                                error_msg = f"Cloud job expired (age {int(job_age)}s exceeds {CLOUD_JOB_MAX_AGE}s limit)"
+                                active_jobs[prompt_id]["_cloud_completed"] = True
+                                active_jobs[prompt_id]["_cloud_status"] = "EXPIRED"
+                                active_jobs[prompt_id]["_cloud_error"] = error_msg
+                                _cloud_completed_cache[prompt_id] = {
+                                    "prompt_id": prompt_id,
+                                    "status": "failed",
+                                    "error": error_msg,
+                                    "compute_target": "cloud",
+                                }
+                                record_generation_complete(
+                                    prompt_id, success=False, error=error_msg
+                                )
+                                await _refund_cloud_job_credits(
+                                    prompt_id, job_info, error_msg
+                                )
+                                _persist_cloud_jobs()
+                                continue
+
+                            result = await _handle_cloud_job_status(prompt_id, job_info)
+                            status = result.get("status")
+                            if status in ("completed", "failed"):
+                                logger.info(
+                                    f"☁️ Background poll resolved {prompt_id}: {status}"
+                                )
+                        except Exception as e:
+                            logger.warning(
+                                f"☁️ Background poll error for {prompt_id}: {e}"
+                            )
+                        # Small delay between individual polls to avoid hammering RunPod
+                        await asyncio.sleep(2)
 
             # Cleanup: remove completed cloud jobs from active_jobs after 5 min
-            # (keeps them briefly so frontend can read the final status)
+            # (keeps them briefly so frontend can read the final status). Keep
+            # failed jobs that still owe a refund until reconciliation finishes.
             CLOUD_CLEANUP_DELAY = 300  # 5 minutes
             stale_ids = [
                 pid
                 for pid, info in active_jobs.items()
                 if info.get("compute_target") == "cloud"
                 and info.get("_cloud_completed")
+                and not _cloud_job_needs_refund(info)
                 and (time.time() - float(info.get("_start_time", time.time())))
                 > CLOUD_CLEANUP_DELAY
             ]
@@ -3310,11 +3357,6 @@ def track_v2_local_job(prompt_id: str, job_info: dict) -> None:
     record_generation_start(prompt_id, active_jobs[prompt_id])
 
 
-_CLOUD_TERMINAL_FAILURE_STATUSES = frozenset(
-    {"FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"}
-)
-
-
 async def track_v2_cloud_credits(prompt_id: str, amount: int) -> None:
     """Persist the deducted credit cost on a tracked cloud job for refunds.
 
@@ -3333,11 +3375,7 @@ async def track_v2_cloud_credits(prompt_id: str, amount: int) -> None:
     # Persist before any catch-up await so the deducted amount is durable even
     # if the process restarts or the refund fails while awaiting.
     _persist_cloud_jobs()
-    if (
-        job.get("_cloud_completed")
-        and job.get("_cloud_status") in _CLOUD_TERMINAL_FAILURE_STATUSES
-        and not job.get("_credit_refunded")
-    ):
+    if _cloud_job_needs_refund(job):
         reason = job.get("_cloud_error") or "Cloud generation failed - credits refunded"
         try:
             await _refund_cloud_job_credits(prompt_id, job, reason)
@@ -3580,22 +3618,35 @@ def _mark_cloud_job_timed_out(
     return result
 
 
+def _mark_cloud_job_refunded(prompt_id: str, job_info: dict) -> None:
+    """Mark a cloud job as refunded in both its tracked record and caller copy."""
+    job_info["_credit_refunded"] = True
+    tracked = active_jobs.get(prompt_id)
+    if tracked is not None:
+        tracked["_credit_refunded"] = True
+
+
 async def _refund_cloud_job_credits(
     prompt_id: str,
     job_info: dict,
     reason: str = "Cloud generation failed - credits refunded",
 ) -> bool:
+    """Refund credits for a failed/timed-out cloud job exactly once.
+
+    Idempotency has two layers: the in-memory ``_credit_refunded`` flag skips
+    repeated local attempts, and an existing refund transaction for the same
+    ``reference_id`` (checked before crediting) prevents a retry from
+    double-crediting after a previous refund was applied but not acknowledged.
     """
-    Refund credits for a failed/timed-out cloud job.
-    Idempotent — uses the _credit_refunded flag to prevent double refunds.
-    """
-    # Guard against double refund
-    if active_jobs.get(prompt_id, {}).get("_credit_refunded"):
+    tracked_job = active_jobs.get(prompt_id) or {}
+    if job_info.get("_credit_refunded") or tracked_job.get("_credit_refunded"):
         logger.debug(f"⚠️ Refund skipped for {prompt_id} — already refunded")
         return False
 
-    user_id = job_info.get("user_id")
-    credits_required = job_info.get("credits_required", 0)
+    user_id = job_info.get("user_id") or tracked_job.get("user_id")
+    credits_required = job_info.get("credits_required") or tracked_job.get(
+        "credits_required", 0
+    )
 
     if not user_id or not credits_required:
         logger.debug(
@@ -3603,8 +3654,32 @@ async def _refund_cloud_job_credits(
         )
         return False
 
+    if prompt_id in _refund_inflight:
+        logger.debug(f"⚠️ Refund already in progress for {prompt_id}")
+        return False
+
+    _refund_inflight.add(prompt_id)
     try:
         manager = get_credit_manager()
+        try:
+            already_refunded = await manager.has_refund_transaction(
+                user_id=user_id, reference_id=prompt_id
+            )
+        except Exception as e:
+            logger.error(
+                f"❌ Could not verify existing refund for {prompt_id}; "
+                f"skipping refund attempt: {e}"
+            )
+            return False
+
+        if already_refunded:
+            logger.info(
+                f"🔄 Refund already logged for cloud job {prompt_id}; "
+                f"marking refunded without crediting again"
+            )
+            _mark_cloud_job_refunded(prompt_id, job_info)
+            return False
+
         await manager.refund(
             user_id=user_id,
             amount=credits_required,
@@ -3614,12 +3689,59 @@ async def _refund_cloud_job_credits(
         logger.info(
             f"🔄 Refunded {credits_required} credits to user {user_id} for failed cloud job {prompt_id}"
         )
-        if prompt_id in active_jobs:
-            active_jobs[prompt_id]["_credit_refunded"] = True
+        _mark_cloud_job_refunded(prompt_id, job_info)
         return True
     except Exception as e:
         logger.error(f"❌ Failed to refund credits for {prompt_id}: {e}")
         return False
+    finally:
+        _refund_inflight.discard(prompt_id)
+
+
+async def _reconcile_pending_cloud_refunds() -> int:
+    """Retry refunds for terminal-failed cloud jobs that still owe credits.
+
+    Runs from the background poller only, never from a request path. Jobs stay
+    in ``active_jobs`` (and ``cloud_jobs.json``) until the refund succeeds or an
+    existing refund transaction is found, so cleanup, dismissal and process
+    restarts cannot drop a pending refund. Retries use capped exponential
+    backoff and a per-cycle batch bound.
+    """
+    now = time.time()
+    candidates = [
+        (prompt_id, job_info)
+        for prompt_id, job_info in list(active_jobs.items())
+        if _cloud_job_needs_refund(job_info)
+        and float(job_info.get("_refund_next_attempt_at") or 0) <= now
+    ]
+    if not candidates:
+        return 0
+
+    refunded = 0
+    attempted = 0
+    for prompt_id, job_info in candidates[:CLOUD_REFUND_RECONCILE_BATCH]:
+        attempted += 1
+        reason = (
+            job_info.get("_cloud_error") or "Cloud generation failed - credits refunded"
+        )
+        try:
+            did_refund = await _refund_cloud_job_credits(prompt_id, job_info, reason)
+        except Exception as e:
+            logger.error(f"❌ Cloud refund reconciliation error for {prompt_id}: {e}")
+            did_refund = False
+        if did_refund:
+            refunded += 1
+        if _cloud_job_needs_refund(job_info):
+            attempts = int(job_info.get("_refund_attempts") or 0) + 1
+            delay = min(
+                CLOUD_REFUND_RETRY_BASE_SECONDS * (2 ** min(attempts - 1, 10)),
+                CLOUD_REFUND_RETRY_MAX_SECONDS,
+            )
+            job_info["_refund_attempts"] = attempts
+            job_info["_refund_next_attempt_at"] = time.time() + delay
+    if attempted:
+        _persist_cloud_jobs()
+    return refunded
 
 
 async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
@@ -3671,6 +3793,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
             _persist_cloud_jobs()
             record_generation_complete(prompt_id, success=False, error=error_msg)
             await _refund_cloud_job_credits(prompt_id, job_info, error_msg)
+            _persist_cloud_jobs()
             return result
         logger.error(f"☁️ Failed to poll RunPod job {runpod_job_id}: {e}")
         return {
@@ -3696,6 +3819,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
                 job_info,
                 "RunPod queue timeout — no worker provisioned, credits refunded",
             )
+            _persist_cloud_jobs()
             return timed_out_result
         active_jobs[prompt_id]["_cloud_status"] = status_val
         return {
@@ -3746,6 +3870,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
         await _refund_cloud_job_credits(
             prompt_id, job_info, f"RunPod job {status_val} — credits refunded"
         )
+        _persist_cloud_jobs()
         # WS notification for failure
         if ws_manager:
             cloud_user_id = job_info.get("user_id")
@@ -4768,6 +4893,19 @@ async def cancel_job(prompt_id: str):
             prompt_id in active_jobs
             and active_jobs[prompt_id].get("compute_target") == "cloud"
         ):
+            job_info = active_jobs[prompt_id]
+            if _cloud_job_needs_refund(job_info):
+                reason = (
+                    job_info.get("_cloud_error")
+                    or "Cloud generation failed - credits refunded"
+                )
+                await _refund_cloud_job_credits(prompt_id, job_info, reason)
+                _persist_cloud_jobs()
+                if _cloud_job_needs_refund(job_info):
+                    logger.warning(
+                        f"⚠️ Keeping cloud job {prompt_id} tracked until its refund reconciles"
+                    )
+                    return {"success": True, "prompt_id": prompt_id}
             del active_jobs[prompt_id]
             _persist_cloud_jobs()
             logger.info(f"☁️ Dismissed cloud job: {prompt_id}")
