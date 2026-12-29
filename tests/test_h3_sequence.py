@@ -179,6 +179,7 @@ def _skip_without_ffmpeg():
         return find_ffmpeg_binary()
     except RuntimeError as exc:
         pytest.skip(str(exc))
+        raise
 
 
 def _make_clip(ffmpeg_bin: str, path: Path, color: str):

@@ -196,6 +196,8 @@ def find_ffmpeg_binary() -> str:
         if exe and Path(exe).is_file():
             return exe
     except Exception:
+        # imageio-ffmpeg is optional here; the explicit error below names both
+        # ways to provide ffmpeg when the dependency is missing or broken.
         pass
     raise RuntimeError(
         "ffmpeg is not available; install the imageio-ffmpeg dependency "
