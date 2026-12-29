@@ -711,7 +711,7 @@ app.include_router(tool_profiles_router)  # Tool settings at /api/settings/*
 
 # V2 Unified Generation API
 from src.backend.generation.v2_api import router as v2_generation_router
-from src.backend.generation.h3_config import get_h3_config
+from src.backend.generation.h3_config import H3Config, get_h3_config
 from src.backend.generation.h3_sequence import (
     H3SequenceRequest,
     H3SequenceStore,
@@ -12381,10 +12381,15 @@ def _h3_sequence_fail(
         for idx, scene in enumerate(job.get("scenes", [])):
             if scene.get("status") not in {"pending", "queued", "running"}:
                 continue
-            if current_index is not None and idx == current_index:
+            if current_index is None:
+                # Failure before the scene loop (or cancellation before the
+                # first dispatch): nothing is in flight, so leave no pending
+                # scenes behind in a failed sequence.
+                scene["status"] = "cancelled"
+            elif idx == current_index:
                 scene["status"] = "failed"
                 scene["error"] = message
-            elif current_index is not None and idx > current_index:
+            elif idx > current_index:
                 scene["status"] = "cancelled"
 
     try:
@@ -12459,6 +12464,29 @@ async def _h3_sequence_finalize(sequence_id: str, user: User) -> dict:
         }
     finally:
         shutil.rmtree(tempdir, ignore_errors=True)
+
+
+async def _h3_sequence_finalize_with_retry(
+    sequence_id: str, user: User, cfg: H3Config
+) -> dict:
+    """Retry finalize with linear backoff so transient storage errors recover."""
+    attempts = max(1, cfg.sequence_finalize_attempts)
+    retry_seconds = max(0.0, cfg.sequence_finalize_retry_seconds)
+    for attempt in range(1, attempts + 1):
+        try:
+            return await _h3_sequence_finalize(sequence_id, user)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if attempt >= attempts:
+                raise
+            delay = retry_seconds * attempt
+            logger.warning(
+                f"⚠️ H3 sequence {sequence_id} finalize attempt "
+                f"{attempt}/{attempts} failed: {exc}; retrying in {delay}s"
+            )
+            await asyncio.sleep(delay)
+    raise RuntimeError("H3 sequence finalize retry loop exited unexpectedly")
 
 
 async def _run_h3_sequence(
@@ -12580,7 +12608,7 @@ async def _run_h3_sequence(
             job["current_scene"] = None
 
         _h3_sequence_store.update(sequence_id, mutator=mark_stitching)
-        final_result = await _h3_sequence_finalize(sequence_id, user)
+        final_result = await _h3_sequence_finalize_with_retry(sequence_id, user, cfg)
 
         def mark_completed(job):
             job["status"] = "completed"

@@ -54,6 +54,8 @@ def test_h3_config_defaults_and_credit_tiers():
     assert cfg.max_reference_total == 12
     assert cfg.max_reference_total_bytes == 256 * 1024 * 1024
     assert cfg.max_reference_raw_bytes == 190 * 1024 * 1024
+    assert cfg.sequence_finalize_attempts == 3
+    assert cfg.sequence_finalize_retry_seconds == 2.0
     assert cfg.credits_for_frames("cloud", 124) == 5
     assert cfg.credits_for_frames("cloud", 210) == 8
     assert cfg.credits_for_frames("cloud", 211) == 15
@@ -89,6 +91,8 @@ def test_h3_config_env_overrides(monkeypatch):
         "H3_SEQUENCE_STATUS_POLL_SECONDS": "1.5",
         "H3_SEQUENCE_SCENE_TIMEOUT_SECONDS": "120",
         "H3_SEQUENCE_MISSING_GRACE_SECONDS": "5",
+        "H3_SEQUENCE_FINALIZE_ATTEMPTS": "5",
+        "H3_SEQUENCE_FINALIZE_RETRY_SECONDS": "0.25",
         "H3_REFERENCE_MAX_IMAGES": "2",
         "H3_REFERENCE_MAX_VIDEOS": "1",
         "H3_REFERENCE_MAX_AUDIOS": "1",
@@ -116,6 +120,8 @@ def test_h3_config_env_overrides(monkeypatch):
     assert cfg.sequence_status_poll_seconds == 1.5
     assert cfg.sequence_scene_timeout_seconds == 120
     assert cfg.sequence_missing_grace_seconds == 5
+    assert cfg.sequence_finalize_attempts == 5
+    assert cfg.sequence_finalize_retry_seconds == 0.25
     assert (cfg.max_reference_images, cfg.max_reference_videos) == (2, 1)
     assert (cfg.max_reference_audios, cfg.max_reference_total) == (1, 3)
     assert (cfg.max_reference_total_bytes, cfg.max_reference_raw_bytes) == (1000, 700)
@@ -133,6 +139,8 @@ def test_h3_config_env_overrides(monkeypatch):
     [
         ("H3_SEQUENCE_MIN_SCENES", "1", "must be >= 2"),
         ("H3_SEQUENCE_MAX_SCENES", "1", "must be >= H3_SEQUENCE_MIN_SCENES"),
+        ("H3_SEQUENCE_FINALIZE_ATTEMPTS", "0", "must be >= 1"),
+        ("H3_SEQUENCE_FINALIZE_RETRY_SECONDS", "-1", "must be >= 0.0"),
         ("H3_FPS", "abc", "must be an integer"),
         ("H3_FRAME_OFFSET", "17", "must be smaller than H3_FRAME_STEP"),
         ("H3_SCENE_MAX_SECONDS", "4", "must be >= H3_SCENE_MIN_SECONDS"),

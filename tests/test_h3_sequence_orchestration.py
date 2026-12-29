@@ -279,6 +279,61 @@ async def _fake_finalize(sequence_id, user):
 
 
 @pytest.mark.asyncio
+async def test_runner_retries_finalize_before_completing(runner_env, monkeypatch):
+    monkeypatch.setenv("H3_SEQUENCE_FINALIZE_ATTEMPTS", "3")
+    monkeypatch.setenv("H3_SEQUENCE_FINALIZE_RETRY_SECONDS", "0")
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    finalize_calls = []
+    user = _make_user()
+
+    class CompletedRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-retry-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{len(calls)}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    async def flaky_finalize(_sequence_id, _user):
+        finalize_calls.append(1)
+        if len(finalize_calls) < 3:
+            raise RuntimeError("transient storage timeout")
+        return await _fake_finalize(sequence_id, user)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", CompletedRouter())
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", flaky_finalize)
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert len(finalize_calls) == 3
+    assert state["status"] == "completed"
+    assert (
+        state["result"]["storage_path"] == f"users/{user.id}/videos/{sequence_id}.mp4"
+    )
+
+
+@pytest.mark.asyncio
+async def test_runner_preloop_failure_cancels_pending_scenes(runner_env, monkeypatch):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    user = _make_user()
+    monkeypatch.setattr(app_module, "_v2_gen_router", None)
+
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "failed"
+    assert [scene["status"] for scene in state["scenes"]] == ["cancelled", "cancelled"]
+
+
+@pytest.mark.asyncio
 async def test_runner_marks_failed_scene_and_cancels_the_rest(runner_env, monkeypatch):
     req = _sequence_request([("Scene one", 5), ("Scene two", 5), ("Scene three", 5)])
     sequence_id = _seed_state(runner_env, req)

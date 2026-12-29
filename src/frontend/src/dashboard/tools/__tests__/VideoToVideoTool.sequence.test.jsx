@@ -21,7 +21,12 @@ vi.mock('../MyMediaTool', () => ({ default: () => null }))
 
 import VideoToVideoTool from '../VideoToVideoTool'
 
-const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body })
+  const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body })
+  const errorResponse = (status, detail) => ({
+    ok: false,
+    status,
+    json: async () => ({ detail }),
+  })
 
 const completedSequence = (scenes) => ({
   sequence_id: 'h3seq-test',
@@ -64,15 +69,17 @@ const switchToSequence = () => {
 }
 
   describe('VideoToVideoTool H3 sequence mode', () => {
-    let postBodies
-    let sequenceResponse
-    let h3ConfigResponse
+        let postBodies
+        let sequenceResponse
+        let h3ConfigResponse
+        let sequenceStatusResponses
 
     beforeEach(() => {
       window.sessionStorage.clear()
       postBodies = []
-      sequenceResponse = null
-      h3ConfigResponse = null
+          sequenceResponse = null
+          h3ConfigResponse = null
+          sequenceStatusResponses = []
       apiFetchMock.mockReset()
       apiFetchMock.mockImplementation(async (url, options) => {
         if (url === '/loras') return jsonResponse({})
@@ -92,8 +99,11 @@ const switchToSequence = () => {
           credits_used: 0,
         })
       }
-      if (url === '/v2/h3/sequence/h3seq-test') {
-        return jsonResponse(
+        if (url === '/v2/h3/sequence/h3seq-test') {
+          if (sequenceStatusResponses.length > 0) {
+            return sequenceStatusResponses.shift()
+          }
+          return jsonResponse(
           sequenceResponse || {
             sequence_id: 'h3seq-test',
             status: 'running',
@@ -254,7 +264,7 @@ const switchToSequence = () => {
       expect(screen.queryByText(/no credits/)).toBeNull()
     })
 
-    it('requires a visual reference and prompts before starting a sequence', () => {
+      it('requires a visual reference and prompts before starting a sequence', () => {
     render(<VideoToVideoTool />)
     switchToSequence()
     const generate = screen.getByRole('button', { name: /Generate Sequence/i })
@@ -266,6 +276,56 @@ const switchToSequence = () => {
     fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
       target: { value: 'Scene two' },
     })
-    expect(generate.disabled).toBe(true)
-  })
-})
+        expect(generate.disabled).toBe(true)
+      })
+
+      it('releases the form and clears the stored id when the sequence is gone', async () => {
+        sequenceStatusResponses = [errorResponse(404, 'Sequence not found')]
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() =>
+          expect(screen.getByText(/Sequence status failed: Sequence not found/)).toBeTruthy()
+        )
+        expect(screen.getByRole('button', { name: /Multi-scene sequence/i }).disabled).toBe(false)
+        expect(window.sessionStorage.getItem('oelala_h3_sequence_id')).toBeNull()
+        expect(screen.queryByText('h3seq-test')).toBeNull()
+      })
+
+      it('clears a transient poll error once the sequence status succeeds', async () => {
+        h3ConfigResponse = { sequence_status_poll_seconds: 0.2 }
+        sequenceStatusResponses = [
+          errorResponse(503, 'Store temporarily unavailable'),
+          jsonResponse(
+            completedSequence([
+              { prompt: 'Scene one', duration_seconds: 5 },
+              { prompt: 'Scene two', duration_seconds: 5 },
+            ])
+          ),
+        ]
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() =>
+          expect(screen.getByText(/Sequence status failed: Store temporarily unavailable/)).toBeTruthy()
+        )
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+        expect(screen.queryByText(/Sequence status failed/)).toBeNull()
+      })
+    })

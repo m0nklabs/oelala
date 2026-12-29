@@ -28,6 +28,8 @@ DEFAULT_H3_POLL_INTERVAL = 2.0
 DEFAULT_H3_STATUS_POLL_SECONDS = 3.0
 DEFAULT_H3_SCENE_TIMEOUT_SECONDS = 3600
 DEFAULT_H3_MISSING_GRACE_SECONDS = 60
+DEFAULT_H3_FINALIZE_ATTEMPTS = 3
+DEFAULT_H3_FINALIZE_RETRY_SECONDS = 2.0
 DEFAULT_H3_MAX_REF_IMAGES = 9
 DEFAULT_H3_MAX_REF_VIDEOS = 3
 DEFAULT_H3_MAX_REF_AUDIOS = 3
@@ -152,6 +154,8 @@ class H3Config:
     sequence_status_poll_seconds: float
     sequence_scene_timeout_seconds: int
     sequence_missing_grace_seconds: int
+    sequence_finalize_attempts: int
+    sequence_finalize_retry_seconds: float
     max_reference_images: int
     max_reference_videos: int
     max_reference_audios: int
@@ -193,6 +197,8 @@ class H3Config:
             "sequence_status_poll_seconds": self.sequence_status_poll_seconds,
             "sequence_scene_timeout_seconds": self.sequence_scene_timeout_seconds,
             "sequence_missing_grace_seconds": self.sequence_missing_grace_seconds,
+            "sequence_finalize_attempts": self.sequence_finalize_attempts,
+            "sequence_finalize_retry_seconds": self.sequence_finalize_retry_seconds,
             "max_reference_images": self.max_reference_images,
             "max_reference_videos": self.max_reference_videos,
             "max_reference_audios": self.max_reference_audios,
@@ -242,6 +248,16 @@ def get_h3_config() -> H3Config:
         "H3_SEQUENCE_MISSING_GRACE_SECONDS",
         DEFAULT_H3_MISSING_GRACE_SECONDS,
         minimum=1,
+    )
+    finalize_attempts = _env_int(
+        "H3_SEQUENCE_FINALIZE_ATTEMPTS",
+        DEFAULT_H3_FINALIZE_ATTEMPTS,
+        minimum=1,
+    )
+    finalize_retry_seconds = _env_float(
+        "H3_SEQUENCE_FINALIZE_RETRY_SECONDS",
+        DEFAULT_H3_FINALIZE_RETRY_SECONDS,
+        minimum=0.0,
     )
     max_ref_images = _env_int(
         "H3_REFERENCE_MAX_IMAGES", DEFAULT_H3_MAX_REF_IMAGES, minimum=0
@@ -306,6 +322,8 @@ def get_h3_config() -> H3Config:
         sequence_status_poll_seconds=status_poll,
         sequence_scene_timeout_seconds=scene_timeout,
         sequence_missing_grace_seconds=missing_grace,
+        sequence_finalize_attempts=finalize_attempts,
+        sequence_finalize_retry_seconds=finalize_retry_seconds,
         max_reference_images=max_ref_images,
         max_reference_videos=max_ref_videos,
         max_reference_audios=max_ref_audios,

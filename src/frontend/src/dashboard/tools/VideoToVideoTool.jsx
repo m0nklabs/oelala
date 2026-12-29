@@ -203,6 +203,7 @@ export default function VideoToVideoTool({
 
   // Submit state
   const [error, setError] = useState('')
+  const [sequencePollError, setSequencePollError] = useState('')
   const [queued, setQueued] = useState(null)
   const { generate, loading } = useGeneration()
 
@@ -325,17 +326,35 @@ export default function VideoToVideoTool({
     if (!sequenceJob?.sequence_id) return undefined
     if (!SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)) return undefined
     let cancelled = false
-    const poll = async () => {
-      try {
-        const res = await apiFetch(`/v2/h3/sequence/${sequenceJob.sequence_id}`)
-        if (!res.ok) throw new Error(await parseApiError(res))
-        const data = await res.json()
-        if (!cancelled) setSequenceJob(data)
-      } catch (err) {
-        if (!cancelled) {
-          setError(`Sequence status failed: ${err?.message || 'unknown error'}`)
+      const poll = async () => {
+        try {
+          const res = await apiFetch(`/v2/h3/sequence/${sequenceJob.sequence_id}`)
+          if (!res.ok) {
+            const message = await parseApiError(res)
+            if (res.status === 404) {
+              // The backend lost this sequence (restart or pruning): stop
+              // polling and release the form instead of locking the tool.
+              if (!cancelled) {
+                writeStoredSequenceId(null)
+                setSequenceJob(null)
+                setSequencePollError(`Sequence status failed: ${message}`)
+              }
+              return
+            }
+            throw new Error(message)
+          }
+          const data = await res.json()
+          if (!cancelled) {
+            setSequencePollError('')
+            setSequenceJob(data)
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setSequencePollError(
+              `Sequence status failed: ${err?.message || 'unknown error'}`
+            )
+          }
         }
-      }
     }
     poll()
     const pollMs = Math.max(
@@ -691,9 +710,10 @@ export default function VideoToVideoTool({
       return
     }
 
-    submittingRef.current = true
-    setError('')
-    setSequenceJob(null)
+      submittingRef.current = true
+      setError('')
+      setSequencePollError('')
+      setSequenceJob(null)
     writeStoredSequenceId(null)
     setQueued(null)
     setSubmitting(true)
@@ -1643,7 +1663,7 @@ export default function VideoToVideoTool({
         </div>
       </div>
 
-      {error && (
+      {(error || sequencePollError) && (
         <div
           style={{
             padding: '12px',
@@ -1656,6 +1676,8 @@ export default function VideoToVideoTool({
           }}
         >
           {error}
+          {error && sequencePollError && <br />}
+          {sequencePollError}
         </div>
       )}
 

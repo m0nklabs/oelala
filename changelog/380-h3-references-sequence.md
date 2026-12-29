@@ -28,4 +28,5 @@
 - Sequence creation preflights `find_ffmpeg_binary()` and returns HTTP 503 before dispatching or billing scenes when ffmpeg is unavailable.
 - Added a local-adapter runner test proving `GenerationRouter` registers local H3 scene jobs in `active_jobs`.
 - H3 R2V policy is runtime-configurable through validated `H3_*` env overrides (reference limits, frame grid, scene bounds, timeouts, store cap, default prompt and JSON credit tiers) and exposed at `GET /v2/h3/config`; the frontend consumes that payload instead of hardcoded limits. The local R2V tier defaults to 0 credits and cloud to 5/8/15.
+- Sequence finalization now retries transient storage/upload failures (`H3_SEQUENCE_FINALIZE_ATTEMPTS`, `H3_SEQUENCE_FINALIZE_RETRY_SECONDS`), pre-loop failures leave no pending scenes behind, and the frontend clears transient poll errors on recovery and releases the form when a sequence is gone.
 - V1 `post_audio_file` uploads no longer count as reference images (fixing `/generate-ltx2-i2v-async` rejection), the lowercase `/comfyui/output/` scene fallback resolves against the configured ComfyUI output root, and dispatched credits are recorded before a scene can fail.

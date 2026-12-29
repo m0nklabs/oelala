@@ -156,8 +156,10 @@ When touching an area, read its detail-skill:
       runner test covers local-adapter job registration through `GenerationRouter`.
       All H3 policy values from this feature live in `generation/h3_config.py` (env overrides,
       validated, exposed at `GET /v2/h3/config`): reference limits, frame grid, scene bounds,
-      timeouts, store cap and the JSON credit tiers. Local R2V defaults to 0 credits and cloud
-      to 5/8/15. `post_audio_file` is not a generation reference in
+      timeouts, finalize retry policy, store cap and the JSON credit tiers. Local R2V defaults
+      to 0 credits and cloud to 5/8/15. Finalize retries transient storage errors, pre-loop
+      failures cancel pending scenes, and the frontend sequence poll clears its error on
+      recovery and releases a 404 sequence. `post_audio_file` is not a generation reference in
       `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
       `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report
       what was charged.
