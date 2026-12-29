@@ -164,6 +164,73 @@ def test_hf_local_dir_without_repo_folder_uses_target_parent(handler_module, tmp
     assert handler_module._hf_local_dir("flat.safetensors", target) == target.parent
 
 
+def test_download_model_uses_current_huggingface_hub_signature(
+    handler_module, tmp_path, monkeypatch
+):
+    """huggingface_hub 2.x no longer accepts local_dir_use_symlinks."""
+    handler_module.COMFYUI_PATH = str(tmp_path)
+    model = next(
+        m
+        for m in handler_module.MINIMAX_H3_MODELS
+        if m["filename"] == "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+    )
+    calls = []
+    fake_hf = types.ModuleType("huggingface_hub")
+
+    def fake_hf_hub_download(
+        repo_id,
+        filename,
+        subfolder=None,
+        repo_type=None,
+        revision=None,
+        library_name=None,
+        library_version=None,
+        cache_dir=None,
+        local_dir=None,
+        user_agent=None,
+        force_download=False,
+        etag_timeout=10,
+        token=None,
+        local_files_only=False,
+        headers=None,
+        endpoint=None,
+        tqdm_class=None,
+        dry_run=False,
+    ):
+        calls.append(
+            {
+                "repo_id": repo_id,
+                "filename": filename,
+                "local_dir": local_dir,
+                "token": token,
+            }
+        )
+        path = Path(local_dir) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * 1_100_000)
+        return str(path)
+
+    fake_hf.hf_hub_download = fake_hf_hub_download
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hf)
+    monkeypatch.setattr(handler_module, "HF_TOKEN", None)
+    monkeypatch.setattr(
+        handler_module,
+        "_download_from_url",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("HF fallback used")),
+    )
+
+    assert handler_module.download_model(model) is True
+    assert calls == [
+        {
+            "repo_id": "TenStrip/10Eros-Max",
+            "filename": model["filename"],
+            "local_dir": str(tmp_path / "models" / "diffusion_models"),
+            "token": None,
+        }
+    ]
+    assert (tmp_path / "models" / "diffusion_models" / model["filename"]).is_file()
+
+
 def test_prune_empty_parents_stops_at_the_models_root(handler_module, tmp_path):
     """Real sequence: the file was moved into the target dir, the nesting is empty."""
     models_root = tmp_path / "models"

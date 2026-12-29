@@ -390,7 +390,6 @@ def download_model(model: Dict[str, Any]) -> bool:
             "repo_id": repo,
             "filename": hf_path,
             "local_dir": str(local_dir),
-            "local_dir_use_symlinks": False,
         }
         if HF_TOKEN:
             kwargs["token"] = HF_TOKEN
