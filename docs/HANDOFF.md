@@ -89,6 +89,10 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
     `GET /v2/h3/sequence/{id}` now returns a dynamic `eta` (available after the first completed
     scene, based on completed scene wall time and remaining frames) and the progress card displays
     it; scene durations use a range slider.
+  - Sequence scenes accept per-scene LoRA overrides: `loras: null` inherits the sequence-level
+    default, a list overrides it for that scene, and `[]` explicitly disables LoRAs there. The
+    Video/R2V sequence editor shows an "Override for this scene" control that copies the global
+    stack, and "Use default" resets the scene to inherit.
 
 ## 3. Verified numbers (A40, 768×1344, 124 frames, same prompt/seed)
 

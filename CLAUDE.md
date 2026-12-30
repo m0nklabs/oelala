@@ -231,6 +231,15 @@ When touching an area, read its detail-skill:
   queued/running scene; the duration slider renders only the selected value, so frontend tests
   asserting another duration must move the slider first. Evidence: PR #388, 2026-12-30.
 
+- **H3 per-scene LoRAs**: a scene's `loras` field is tri-state — `None` inherits the
+  sequence-level `H3SequenceRequest.loras` default, `[]` explicitly disables LoRAs for that
+  scene, and a list overrides the default. Resolve it with an `is None` check, never
+  truthiness (`[]` is falsy and would silently inherit). `validate_h3_sequence_request` persists
+  the per-scene list (or `None`), and `new_sequence_state` persists the top-level default.
+  Per-scene LoRAs flow through `_h3_sequence_scene_request` for both the estimate and the
+  runner; `GenerationRouter.filter_loras` trims excess entries to `max_loras` (no 400).
+  Evidence: PR #389, 2026-12-30.
+
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
   `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a
