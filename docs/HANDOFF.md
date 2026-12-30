@@ -93,6 +93,10 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
     default, a list overrides it for that scene, and `[]` explicitly disables LoRAs there. The
     Video/R2V sequence editor shows an "Override for this scene" control that copies the global
     stack, and "Use default" resets the scene to inherit.
+  - Sequence frame continuity is also per-scene: `continue_from_previous_frame: null` inherits
+    the sequence-level default, `true`/`false` overrides it for that scene, and the first scene
+    is always unguided (normalized to `null`). Scenes 2+ show a per-scene continuity checkbox
+    with a "Use default" reset in the sequence editor.
 
 ## 3. Verified numbers (A40, 768×1344, 124 frames, same prompt/seed)
 

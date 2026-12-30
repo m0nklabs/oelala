@@ -41,6 +41,8 @@ class H3SequenceSceneInput(BaseModel):
         default_factory=lambda: get_h3_config().default_scene_seconds
     )
     loras: Optional[list[LoraStackItem]] = None
+    # None inherits the sequence-level default.
+    continue_from_previous_frame: Optional[bool] = None
 
     @field_validator("duration_seconds")
     @classmethod
@@ -153,6 +155,9 @@ def validate_h3_sequence_request(
             "started_at": None,
             "completed_at": None,
             "generation_seconds": None,
+            "continue_from_previous_frame": None
+            if idx == 0
+            else scene.continue_from_previous_frame,
             "guide_from_previous_scene": False,
         }
         for idx, scene in enumerate(req.scenes)

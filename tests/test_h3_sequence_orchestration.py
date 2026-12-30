@@ -423,6 +423,43 @@ def test_sequence_endpoints_expose_continue_flag_and_eta(endpoint_env):
     assert legacy_job["continue_from_previous_frame"] is False
 
 
+def test_sequence_endpoint_persists_and_echoes_per_scene_continue_flags(endpoint_env):
+    client, store, _check_calls = endpoint_env
+    payload = {
+        "scenes": [
+            {
+                "prompt": "Scene one",
+                "duration_seconds": 5,
+                "continue_from_previous_frame": True,
+            },
+            {
+                "prompt": "Scene two",
+                "duration_seconds": 5,
+                "continue_from_previous_frame": True,
+            },
+            {
+                "prompt": "Scene three",
+                "duration_seconds": 5,
+                "continue_from_previous_frame": False,
+            },
+        ],
+        "input_images": [_image()],
+    }
+
+    created = client.post("/v2/h3/sequence", json=payload)
+    assert created.status_code == 200, created.text
+    sequence_id = created.json()["sequence_id"]
+
+    fetched = client.get(f"/v2/h3/sequence/{sequence_id}")
+    assert fetched.status_code == 200
+    expected = [None, True, False]
+    for state in (store.get(sequence_id, "user-1"), fetched.json()):
+        assert state["continue_from_previous_frame"] is False
+        assert [
+            scene["continue_from_previous_frame"] for scene in state["scenes"]
+        ] == expected
+
+
 @pytest.mark.asyncio
 async def test_runner_generates_scenes_in_order_and_stitches(runner_env, monkeypatch):
     monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
@@ -1260,9 +1297,198 @@ async def test_runner_continues_from_previous_frame(runner_env, monkeypatch):
     state = runner_env.get(sequence_id)
     assert state["status"] == "completed"
     assert state["continue_from_previous_frame"] is True
+    assert [scene["continue_from_previous_frame"] for scene in state["scenes"]] == [
+        None,
+        None,
+    ]
     assert state["scenes"][0]["guide_from_previous_scene"] is False
     assert state["scenes"][1]["guide_from_previous_scene"] is True
     assert "data:image" not in json.dumps(state)
+
+
+async def _run_continue_scenarios(monkeypatch, store, req, *, drop_scene_key=False):
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    sequence_id = _seed_state(store, req)
+    if drop_scene_key:
+        store.update(
+            sequence_id,
+            mutator=lambda job: [
+                scene.pop("continue_from_previous_frame", None)
+                for scene in job["scenes"]
+            ],
+        )
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    extract_calls = []
+    user = _make_user()
+    guide = "data:image/png;base64," + base64.b64encode(b"last-frame").decode()
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-continue-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{len(calls)}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    def fake_read(result, user_id):
+        return b"previous-video"
+
+    def fake_extract(video_bytes):
+        extract_calls.append(video_bytes)
+        return guide
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    monkeypatch.setattr(app_module, "_h3_sequence_read_scene_bytes", fake_read)
+    monkeypatch.setattr(app_module, "extract_last_frame_data_url", fake_extract)
+
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+    return sequence_id, store.get(sequence_id), calls, extract_calls, guide
+
+
+@pytest.mark.asyncio
+async def test_runner_resolves_per_scene_continue_overrides(runner_env, monkeypatch):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                continue_from_previous_frame=True,
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene three",
+                duration_seconds=5,
+                continue_from_previous_frame=False,
+            ),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        continue_from_previous_frame=False,
+    )
+
+    _sid, state, calls, extract_calls, guide = await _run_continue_scenarios(
+        monkeypatch, runner_env, req
+    )
+
+    assert [call.guide_image for call in calls] == [None, guide, None]
+    assert len(extract_calls) == 1
+    assert state["status"] == "completed"
+    assert state["continue_from_previous_frame"] is False
+    assert [scene["continue_from_previous_frame"] for scene in state["scenes"]] == [
+        None,
+        True,
+        False,
+    ]
+    assert [scene["guide_from_previous_scene"] for scene in state["scenes"]] == [
+        False,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runner_global_default_applies_unless_scene_disables(
+    runner_env, monkeypatch
+):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene three",
+                duration_seconds=5,
+                continue_from_previous_frame=False,
+            ),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        continue_from_previous_frame=True,
+    )
+
+    _sid, state, calls, extract_calls, guide = await _run_continue_scenarios(
+        monkeypatch, runner_env, req
+    )
+
+    assert [call.guide_image for call in calls] == [None, guide, None]
+    assert len(extract_calls) == 1
+    assert state["continue_from_previous_frame"] is True
+    assert [scene["continue_from_previous_frame"] for scene in state["scenes"]] == [
+        None,
+        None,
+        False,
+    ]
+    assert [scene["guide_from_previous_scene"] for scene in state["scenes"]] == [
+        False,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runner_never_guides_first_scene_even_if_posted_true(
+    runner_env, monkeypatch
+):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one",
+                duration_seconds=5,
+                continue_from_previous_frame=True,
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                continue_from_previous_frame=True,
+            ),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        continue_from_previous_frame=False,
+    )
+
+    _sid, state, calls, extract_calls, guide = await _run_continue_scenarios(
+        monkeypatch, runner_env, req
+    )
+
+    assert [call.guide_image for call in calls] == [None, guide]
+    assert len(extract_calls) == 1
+    assert state["scenes"][0]["continue_from_previous_frame"] is None
+    assert state["scenes"][1]["continue_from_previous_frame"] is True
+    assert [scene["guide_from_previous_scene"] for scene in state["scenes"]] == [
+        False,
+        True,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runner_legacy_scene_state_inherits_sequence_default(
+    runner_env, monkeypatch
+):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        continue_from_previous_frame=True,
+    )
+
+    _sid, state, calls, extract_calls, guide = await _run_continue_scenarios(
+        monkeypatch, runner_env, req, drop_scene_key=True
+    )
+
+    assert [call.guide_image for call in calls] == [None, guide]
+    assert len(extract_calls) == 1
+    assert state["continue_from_previous_frame"] is True
+    assert [scene["guide_from_previous_scene"] for scene in state["scenes"]] == [
+        False,
+        True,
+    ]
 
 
 @pytest.mark.asyncio

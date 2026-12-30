@@ -240,6 +240,14 @@ When touching an area, read its detail-skill:
   runner; `GenerationRouter.filter_loras` trims excess entries to `max_loras` (no 400).
   Evidence: PR #389, 2026-12-30.
 
+- **H3 per-scene frame continuity**: a scene's `continue_from_previous_frame` is tri-state —
+  `None` inherits the sequence-level `H3SequenceRequest.continue_from_previous_frame` default,
+  and `True`/`False` override it for that scene. The first scene has no previous frame, so
+  `validate_h3_sequence_request` normalizes its stored value to `None`; the runner applies the
+  guide only for `idx > 0` and resolves the value with an `is None` check (legacy state without
+  the key inherits the sequence default). `guide_from_previous_scene` records what actually ran.
+  Evidence: PR #390, 2026-12-30.
+
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
   `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a

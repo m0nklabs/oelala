@@ -77,6 +77,51 @@ def test_request_continue_flag_defaults_false_and_echoes_true():
     assert _request(continue_from_previous_frame=True).continue_from_previous_frame
 
 
+def test_scene_input_continue_flag_defaults_none_and_accepts_overrides():
+    inherited = H3SequenceSceneInput(prompt="Scene one", duration_seconds=5)
+    assert inherited.continue_from_previous_frame is None
+
+    enabled = H3SequenceSceneInput(
+        prompt="Scene one", duration_seconds=5, continue_from_previous_frame=True
+    )
+    assert enabled.continue_from_previous_frame is True
+
+    disabled = H3SequenceSceneInput(
+        prompt="Scene one", duration_seconds=5, continue_from_previous_frame=False
+    )
+    assert disabled.continue_from_previous_frame is False
+
+
+def test_validate_sequence_request_persists_scene_continue_overrides():
+    req = _request(
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one",
+                duration_seconds=5,
+                continue_from_previous_frame=True,
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                continue_from_previous_frame=True,
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene three",
+                duration_seconds=5,
+                continue_from_previous_frame=False,
+            ),
+            H3SequenceSceneInput(prompt="Scene four", duration_seconds=5),
+        ]
+    )
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+
+    # The first scene has no previous frame and is always normalized to None.
+    assert scenes[0]["continue_from_previous_frame"] is None
+    assert scenes[1]["continue_from_previous_frame"] is True
+    assert scenes[2]["continue_from_previous_frame"] is False
+    assert scenes[3]["continue_from_previous_frame"] is None
+
+
 def test_scene_input_loras_default_none_and_accept_stack_items():
     inherited = H3SequenceSceneInput(prompt="Scene one", duration_seconds=5)
     assert inherited.loras is None
@@ -134,9 +179,14 @@ def test_sequence_state_persists_default_and_scene_loras():
     assert state["loras"] == [
         {"name": "lora-default", "strength": 0.4, "high": "h", "low": "l"}
     ]
+    assert state["continue_from_previous_frame"] is False
     assert [scene["loras"] for scene in state["scenes"]] == [
         [{"name": "lora-a", "strength": 0.7}],
         [],
+    ]
+    assert [scene["continue_from_previous_frame"] for scene in state["scenes"]] == [
+        None,
+        None,
     ]
 
 
@@ -154,6 +204,7 @@ def test_sequence_state_persists_continue_flag_and_scene_timing_slots():
         assert scene["started_at"] is None
         assert scene["completed_at"] is None
         assert scene["generation_seconds"] is None
+        assert scene["continue_from_previous_frame"] is None
         assert scene["guide_from_previous_scene"] is False
 
 

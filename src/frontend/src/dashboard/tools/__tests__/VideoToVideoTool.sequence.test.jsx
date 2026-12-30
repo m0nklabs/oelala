@@ -183,8 +183,18 @@ const addGlobalLora = async (loraPath) => {
     await waitFor(() => expect(postBodies).toHaveLength(1))
     const body = postBodies[0]
     expect(body.scenes).toEqual([
-      { prompt: 'Scene one prompt', duration_seconds: 5, loras: null },
-      { prompt: 'Scene two prompt', duration_seconds: 5, loras: null },
+      {
+        prompt: 'Scene one prompt',
+        duration_seconds: 5,
+        loras: null,
+        continue_from_previous_frame: null,
+      },
+      {
+        prompt: 'Scene two prompt',
+        duration_seconds: 5,
+        loras: null,
+        continue_from_previous_frame: null,
+      },
     ])
     expect(body.input_images).toHaveLength(1)
     expect(body.input_images[0]).toMatch(/^data:image\/png;base64,/)
@@ -509,6 +519,111 @@ const addGlobalLora = async (loraPath) => {
           expect(toggle.checked).toBe(true)
         })
         expect(screen.getByLabelText('Scene 1 duration').disabled).toBe(true)
+      })
+
+      it('sends a per-scene continuity override while keeping the global default', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        const globalToggle = screen.getByRole('checkbox', {
+          name: /Continue from previous scene's last frame/,
+        })
+        expect(globalToggle.checked).toBe(false)
+        const scene2Toggle = screen.getByLabelText('Continue from previous scene for scene 2')
+        expect(scene2Toggle.checked).toBe(false)
+        fireEvent.click(scene2Toggle)
+        expect(scene2Toggle.checked).toBe(true)
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].continue_from_previous_frame).toBe(false)
+        expect(postBodies[0].scenes[0].continue_from_previous_frame).toBeNull()
+        expect(postBodies[0].scenes[1].continue_from_previous_frame).toBe(true)
+      })
+
+      it('keeps per-scene continuity inheriting the global default', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        const globalToggle = screen.getByRole('checkbox', {
+          name: /Continue from previous scene's last frame/,
+        })
+        const scene2Toggle = screen.getByLabelText('Continue from previous scene for scene 2')
+        fireEvent.click(globalToggle)
+        expect(globalToggle.checked).toBe(true)
+        expect(scene2Toggle.checked).toBe(true)
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].continue_from_previous_frame).toBe(true)
+        expect(postBodies[0].scenes[0].continue_from_previous_frame).toBeNull()
+        expect(postBodies[0].scenes[1].continue_from_previous_frame).toBeNull()
+      })
+
+      it('gives the first scene no continuity control and only a muted note', () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        expect(
+          screen.queryByLabelText('Continue from previous scene for scene 1')
+        ).toBeNull()
+        expect(screen.getByText('First scene — no previous frame to continue from.')).toBeTruthy()
+        expect(
+          screen.getByLabelText('Continue from previous scene for scene 2')
+        ).toBeTruthy()
+      })
+
+      it('resets a per-scene continuity override back to the default with Use default', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        const scene2Toggle = screen.getByLabelText('Continue from previous scene for scene 2')
+        fireEvent.click(scene2Toggle)
+        expect(scene2Toggle.checked).toBe(true)
+        const useDefault = screen.getByLabelText('Use default continuity for scene 2')
+        fireEvent.click(useDefault)
+        expect(scene2Toggle.checked).toBe(false)
+        expect(screen.queryByLabelText('Use default continuity for scene 2')).toBeNull()
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].scenes[1].continue_from_previous_frame).toBeNull()
+      })
+
+      it('disables per-scene continuity controls while a sequence is active', async () => {
+        sequenceResponse = {
+          sequence_id: 'h3seq-test',
+          status: 'running',
+          scenes: [],
+          progress: {
+            completed_scenes: 0,
+            total_scenes: 2,
+            completed_duration_seconds: 0,
+            total_duration_seconds: 10,
+          },
+          credits_used: 0,
+        }
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        const scene2Toggle = screen.getByLabelText('Continue from previous scene for scene 2')
+        fireEvent.click(scene2Toggle)
+        expect(screen.getByLabelText('Use default continuity for scene 2')).toBeTruthy()
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => {
+          expect(screen.getByLabelText('Continue from previous scene for scene 2').disabled).toBe(true)
+          expect(screen.getByLabelText('Use default continuity for scene 2').disabled).toBe(true)
+        })
+        expect(
+          screen.getByRole('checkbox', {
+            name: /Continue from previous scene's last frame/,
+          }).disabled
+        ).toBe(true)
       })
 
       it('uses the duration slider value in the sequence payload', async () => {
