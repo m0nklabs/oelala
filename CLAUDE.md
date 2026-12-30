@@ -194,8 +194,9 @@ When touching an area, read its detail-skill:
   `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`/`VITE_SENTRY_DSN` at build time. Building the
   frontend dist from a fresh worktree without that file produces a bundle that disables auth
   ("Supabase credentials not configured") and drops Sentry; build from the production checkout
-  that holds `.env.production` (or supply equivalent build-time env) and confirm the built main
-  chunk contains `supabase.co` before deploying. Evidence: PR #381 production deploy, 2026-12-30.
+  that holds `.env.production` (or supply equivalent build-time env) and confirm the built dist
+  assets contain `supabase.co` (grep `dist/assets/*.js`; a vendor chunk may hold it) before
+  deploying. Evidence: PR #381 production deploy, 2026-12-30.
 
 ## Maintenance
 

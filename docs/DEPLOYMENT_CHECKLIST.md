@@ -47,7 +47,8 @@ Use this checklist when deploying the Oelala platform to production.
 
 ## Frontend Deployment
 
-- [ ] Build frontend in a checkout that holds `src/frontend/.env.production` (Vite inlines the Supabase/Sentry config; a missing file disables auth): `npm run build`
+- [ ] Confirm `src/frontend/.env.production` defines `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` and `VITE_SENTRY_DSN` (Vite inlines them at build time; missing Supabase keys disable auth and a missing Sentry DSN silently disables reporting)
+- [ ] Build frontend in a checkout that holds `src/frontend/.env.production`: `npm run build`
 - [ ] Deploy frontend build
 - [ ] Clear CDN cache (if applicable)
 - [ ] Verify no console errors and no "Supabase credentials not configured" warning
