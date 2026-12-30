@@ -143,9 +143,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
         ref_image_names, video_names, audio_names = _reference_filenames(
             images, videos, audios
         )
-        guide_image_name = (
-            _guide_image_name(req.guide_image) if req.guide_image else ""
-        )
+        guide_image_name = _guide_image_name(req.guide_image) if req.guide_image else ""
 
         return comfyui.build_cloud_minimax_h3_r2v_workflow(
             prompt=req.prompt,
@@ -202,9 +200,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
         ref_image_names, video_names, audio_names = _reference_filenames(
             images, videos, audios
         )
-        guide_image_name = (
-            _guide_image_name(req.guide_image) if req.guide_image else ""
-        )
+        guide_image_name = _guide_image_name(req.guide_image) if req.guide_image else ""
 
         workflow = self.build_workflow(req)
         if not workflow:

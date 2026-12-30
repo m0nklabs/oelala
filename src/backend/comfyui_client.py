@@ -1641,9 +1641,7 @@ class ComfyUIClient:
             # conditioning: MiniMaxH3AddGuide consumes the conditioning and
             # the AV latent, and returns the augmented conditioning. The
             # sampler keeps sampling from the original latent ["5", 1].
-            guide_node_id = str(
-                max(int(k) for k in workflow if str(k).isdigit()) + 1
-            )
+            guide_node_id = str(max(int(k) for k in workflow if str(k).isdigit()) + 1)
             workflow[guide_node_id] = {
                 "class_type": "MiniMaxH3AddGuide",
                 "inputs": {
@@ -2045,8 +2043,7 @@ class ComfyUIClient:
             }
             guide_image_link = [node_id, 0]
             logger.info(
-                f"🖼️ MiniMax-H3 R2V guide image: {guide_image_name} "
-                f"(node {node_id})"
+                f"🖼️ MiniMax-H3 R2V guide image: {guide_image_name} " f"(node {node_id})"
             )
 
         return self._build_minimax_h3_workflow(

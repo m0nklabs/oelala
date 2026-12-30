@@ -135,8 +135,7 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
         )
         if req.guide_image and not guide_image_name:
             guide_image_name = (
-                "r2v_guide_first_frame"
-                f"{data_url_extension(req.guide_image, '.png')}"
+                "r2v_guide_first_frame" f"{data_url_extension(req.guide_image, '.png')}"
             )
         return comfyui.build_local_minimax_h3_r2v_workflow(
             prompt=req.prompt,
