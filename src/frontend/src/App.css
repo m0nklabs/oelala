@@ -439,7 +439,7 @@ body {
 }
 
 .controls-panel {
-  width: 320px;
+  width: 480px;
   min-width: 0;
   border-right: 1px solid var(--border-color);
   background-color: var(--bg-root);
@@ -1659,7 +1659,7 @@ input:checked + .grok-slider:before {
 /* Tablet breakpoint */
 @media (min-width: 769px) and (max-width: 1024px) {
   .controls-panel {
-    width: 320px;
+    width: 480px;
     padding: 16px;
   }
 
