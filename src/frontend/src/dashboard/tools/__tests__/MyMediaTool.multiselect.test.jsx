@@ -180,6 +180,34 @@ describe('MyMediaTool multi-select picker', () => {
     ])
   })
 
+  it('Select All grows the selection to every visible card', async () => {
+    const onSelectItems = vi.fn()
+    const { container } = render(
+      <MyMediaTool
+        filter="image"
+        selectionMode
+        multiSelect
+        onSelectItems={onSelectItems}
+      />
+    )
+
+    await screen.findByText('one.png')
+    expect(screen.getByLabelText('Media type')).toBeDisabled()
+    const cards = container.querySelectorAll('.thumb-card')
+    expect(cards).toHaveLength(2)
+    fireEvent.click(cards[0])
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }))
+    expect(screen.getByText('2 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+
+    expect(onSelectItems).toHaveBeenCalledTimes(1)
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.filename)).toEqual([
+      'one.png',
+      'two.png',
+    ])
+  })
+
   it('keeps selections keyed by filename across search changes', async () => {
     const onSelectItems = vi.fn()
     const { container } = render(

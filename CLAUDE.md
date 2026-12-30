@@ -175,7 +175,9 @@ When touching an area, read its detail-skill:
         before downloading; invalid picks do not consume room, the fetch loop re-checks the pick
         ticket each iteration, and unrecognized formats return null and are skipped rather than
         relabelled. Multi-select picker keys are filenames, not list positions, so search/filter
-        changes cannot remap a selection. Oversized picks are skipped per file before counting room, and the
+        changes cannot remap a selection; the media-type dropdown is disabled in picker mode and
+        `creationKindFor` accepts MIME strings plus filename-extension fallback. Oversized picks are
+        skipped per file before counting room, and the
         known `item.size` is checked against the remaining raw-byte budget before fetching;
         the loop recomputes room and bytes from `referencesRef.current` each iteration because
         the reference list stays editable while a pick is downloading.

@@ -43,8 +43,16 @@ const isSupportedAudio = (file) =>
   /\.(wav|mp3|flac|m4a|aac|ogg|opus)$/i.test(file.name || '')
 
 const creationKindFor = (item) => {
-  if (item?.type === 'video') return 'videos'
-  if (item?.type === 'audio') return 'audios'
+  const type = (item?.type || '').toLowerCase()
+  if (type === 'video' || type.startsWith('video/')) return 'videos'
+  if (type === 'audio' || type.startsWith('audio/')) return 'audios'
+  if (type === 'image' || type.startsWith('image/')) return 'images'
+  const source = (item?.filename || item?.url || item?.signed_url || '')
+    .split('?')[0]
+    .toLowerCase()
+  if (/\.(mp4|m4v|mov|webm|mkv|avi)$/.test(source)) return 'videos'
+  if (/\.(wav|mp3|flac|m4a|aac|ogg|opus)$/.test(source)) return 'audios'
+  if (/\.(png|jpe?g|webp)$/.test(source)) return 'images'
   return 'images'
 }
 

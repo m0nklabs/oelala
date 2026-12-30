@@ -1550,10 +1550,12 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
         {/* Row 2: All controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
           {/* Media type dropdown */}
-          <select
-            className="sort-select"
-            value={filter}
-            onChange={(e) => {
+            <select
+              className="sort-select"
+              value={filter}
+              aria-label="Media type"
+              disabled={multiPick}
+              onChange={(e) => {
                 setFilter(e.target.value)
                 localStorage.setItem('oelala_media_type_filter', e.target.value)
                 setSelectedItems(new Set())

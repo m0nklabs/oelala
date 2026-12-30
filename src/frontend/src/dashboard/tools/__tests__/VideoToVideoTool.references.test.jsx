@@ -579,7 +579,7 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     render(
       <VideoToVideoTool
         pendingImport={{
-          item: { filename: 'handoff.wav', url: '/media/handoff.wav', type: 'audio' },
+          item: { filename: 'handoff.wav', url: '/media/handoff.wav' },
         }}
         onImportConsumed={onImportConsumed}
       />
@@ -631,7 +631,7 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     rerender(
       <VideoToVideoTool
         pendingImport={{
-          item: { filename: 'handoff.wav', url: '/media/handoff.wav', type: 'audio' },
+          item: { filename: 'handoff.wav', url: '/media/handoff.wav' },
         }}
         onImportConsumed={onImportConsumed}
       />
@@ -655,7 +655,7 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     render(
       <VideoToVideoTool
         pendingImport={{
-          item: { filename: 'handoff.mp4', url: '/media/handoff.mp4', type: 'video' },
+          item: { filename: 'handoff.mp4', url: '/media/handoff.mp4', type: 'video/mp4' },
         }}
         onImportConsumed={onImportConsumed}
       />
