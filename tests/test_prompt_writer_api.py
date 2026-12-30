@@ -79,7 +79,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(
         guardian_client, "free_comfyui_vram", AsyncMock(return_value=True)
     )
-    app_module.app.dependency_overrides[app_module.get_current_user] = lambda: _User()
+    app_module.app.dependency_overrides[app_module.get_current_user] = _User
     yield TestClient(app_module.app, raise_server_exceptions=False)
     app_module.app.dependency_overrides.pop(app_module.get_current_user, None)
 
