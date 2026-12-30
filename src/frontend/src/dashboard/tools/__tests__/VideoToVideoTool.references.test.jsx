@@ -54,6 +54,39 @@ vi.mock('../MyMediaTool', () => ({
         >
           mock-add-unsupported
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                filename: 'bad.png',
+                url: '/media/bad.png',
+                type: 'image',
+              },
+            ])
+          }
+        >
+          mock-add-bad-mime
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                filename: 'bad.gif',
+                url: '/media/bad.gif',
+                type: 'image',
+              },
+              {
+                filename: 'creation-a.png',
+                url: '/media/creation-a.png',
+                type: 'image',
+              },
+            ])
+          }
+        >
+          mock-add-first-bad
+        </button>
       </>
     )
   },
@@ -91,11 +124,19 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     apiFetch.mockReset()
     apiFetch.mockImplementation(async (url) => {
       if (typeof url === 'string' && url.startsWith('/media/')) {
-        // Stored objects often come back as application/octet-stream; the
-        // picker must derive the per-kind MIME type from the filename.
+        // creation-a has a real Content-Type (primary MIME path); creation-b
+        // comes back as octet-stream (extension fallback); bad.png is served
+        // with an unsupported MIME despite its supported extension.
+        const mime =
+          {
+            '/media/creation-a.png': 'image/png',
+            '/media/creation-a.mp4': 'video/mp4',
+            '/media/creation-a.wav': 'audio/wav',
+            '/media/bad.png': 'image/gif',
+          }[url] || 'application/octet-stream'
         return {
           ok: true,
-          blob: async () => new Blob(['media'], { type: 'application/octet-stream' }),
+          blob: async () => new Blob(['media'], { type: mime }),
         }
       }
       return { ok: true, json: async () => ({}) }
@@ -314,5 +355,77 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     )
     expect(screen.queryByText('Picture 1')).toBeNull()
     expect(screen.getByText('0/12 files')).toBeTruthy()
+  })
+
+  it('rejects a supported extension served with an unsupported MIME type', async () => {
+    render(<VideoToVideoTool />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-bad-mime' }))
+
+    await waitFor(() =>
+      expect(screen.getByText(/1 creation ignored \(unsupported format\)/)).toBeTruthy()
+    )
+    expect(screen.queryByText('Picture 1')).toBeNull()
+    expect(screen.getByText('0/12 files')).toBeTruthy()
+  })
+
+  it('keeps scanning picks when an unsupported early pick does not consume room', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(8))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-first-bad' }))
+
+    await waitFor(() => expect(screen.getByText('9/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Picture 9').length).toBeGreaterThan(0)
+    expect(screen.getByText(/1 creation ignored \(unsupported format\)/)).toBeTruthy()
+    expect(screen.queryByText(/maximum 9 reference images/)).toBeNull()
+    const mediaFetches = apiFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/media/')
+    )
+    expect(mediaFetches).toHaveLength(2)
+  })
+
+  it('stops a superseded pick before fetching its remaining items', async () => {
+    let rejectFirst
+    const firstFetch = new Promise((_, reject) => {
+      rejectFirst = reject
+    })
+    let mediaCalls = 0
+    apiFetch.mockImplementation(async (url) => {
+      if (typeof url === 'string' && url.startsWith('/media/')) {
+        mediaCalls += 1
+        if (mediaCalls === 1) return firstFetch
+        return {
+          ok: true,
+          blob: async () => new Blob(['media'], { type: 'application/octet-stream' }),
+        }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
+    render(<VideoToVideoTool />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-selected' }))
+    await waitFor(() => expect(mediaCalls).toBe(1))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-selected' }))
+    await waitFor(() => expect(screen.getByText('2/12 files')).toBeTruthy())
+    expect(mediaCalls).toBe(3)
+
+    rejectFirst(new Error('stale pick failed'))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(mediaCalls).toBe(3)
+    expect(screen.getByText('2/12 files')).toBeTruthy()
   })
 })

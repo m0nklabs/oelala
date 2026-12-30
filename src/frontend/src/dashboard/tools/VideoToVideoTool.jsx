@@ -602,16 +602,6 @@ export default function VideoToVideoTool({
       )
       return
     }
-    const accepted = picked.slice(0, room)
-    const skipped = picked.length - accepted.length
-    const skipMessage =
-      skipped > 0
-        ? `${skipped} file${skipped === 1 ? '' : 's'} ignored (${
-            roomByTotal < roomByType
-              ? `maximum ${h3Config.max_reference_total} files total`
-              : `maximum ${typeLimit.max} ${typeLimit.label}`
-          })`
-        : ''
     const ticket = pickTicketRef.current + 1
     pickTicketRef.current = ticket
     const fallbackName =
@@ -619,7 +609,14 @@ export default function VideoToVideoTool({
     const files = []
     let failed = 0
     let unsupported = 0
-    for (const item of accepted) {
+    let skipped = 0
+    for (let index = 0; index < picked.length; index++) {
+      if (files.length >= room) {
+        skipped = picked.length - index
+        break
+      }
+      if (ticket !== pickTicketRef.current || !mountedRef.current) return
+      const item = picked[index]
       const rawUrl = item.signed_url || item.url || ''
       if (!rawUrl) {
         failed += 1
@@ -647,7 +644,15 @@ export default function VideoToVideoTool({
     if (ticket !== pickTicketRef.current || !mountedRef.current) return
     if (files.length > 0) addReferences(kind, files)
     const warnings = []
-    if (skipped > 0) warnings.push(skipMessage)
+    if (skipped > 0) {
+      const reason =
+        roomByTotal < roomByType
+          ? `maximum ${h3Config.max_reference_total} files total`
+          : `maximum ${typeLimit.max} ${typeLimit.label}`
+      warnings.push(
+        `${skipped} file${skipped === 1 ? '' : 's'} ignored (${reason})`
+      )
+    }
     if (failed > 0) {
       warnings.push(
         `${failed} creation${failed === 1 ? '' : 's'} could not be loaded`
