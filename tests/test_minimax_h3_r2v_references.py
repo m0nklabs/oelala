@@ -175,10 +175,10 @@ def test_builder_wires_all_reference_types():
     assert workflow["43"]["class_type"] == "GetVideoComponents"
     assert workflow["44"] == {"class_type": "LoadImage", "inputs": {"image": "i0.png"}}
     assert workflow["46"] == {"class_type": "LoadAudio", "inputs": {"audio": "a0.wav"}}
-    # Loader ids must not collide with the core graph (1-22).
-    assert not set(range(1, 23)) & {
-        int(node_id) for node_id in workflow if int(node_id) >= 40
-    }
+    # Every node in the loader range must be one of the expected reference
+    # loaders; a core node spilling into >= 40 would fail this check.
+    loader_ids = {int(node_id) for node_id in workflow if int(node_id) >= 40}
+    assert loader_ids == set(range(40, 48))
 
 
 def test_builder_allows_images_only_and_legacy_video_name():

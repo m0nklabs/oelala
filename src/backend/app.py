@@ -7222,12 +7222,12 @@ async def _submit_to_runpod(
     prompt_id: str,
     job_info: dict,
     images: dict = None,
-    videos: dict = None,
-    audios: dict = None,
     lora_downloads: list = None,
     prompt_full: str = None,
     input_image_path: str = None,
     endpoint_id: str = None,
+    videos: dict = None,
+    audios: dict = None,
 ) -> dict:
     """Submit a ComfyUI workflow to RunPod cloud GPU instead of local."""
     # An explicit endpoint_id is sufficient on its own: every cloud adapter

@@ -165,7 +165,9 @@ When touching an area, read its detail-skill:
         explicit `adapter_hint` dispatch with audio is covered through the real router. List-capable
         adapters count legacy singular references even when a type cap is 0; grid bounds are
         aligned before clamping and passed to the R2V workflow builders; finalize writes/cleanup
-        run off the event loop; sequence submit rechecks runtime reference limits.
+        run off the event loop; sequence submit rechecks runtime reference limits. Reference-count
+        checks apply only to adapters with `supports_reference_lists`; `_submit_to_runpod` keeps
+        `videos`/`audios` after `endpoint_id` for positional compatibility.
       `post_audio_file` is not a generation reference in
       `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
       `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report

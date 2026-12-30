@@ -1111,6 +1111,22 @@ class TestRouterValidateControls:
         assert result.frames == 999
         assert result.fps == 15
 
+    def test_input_counts_only_enforced_for_list_capable_adapters(
+        self, router, fake_adapter
+    ):
+        """Adapters without reference-list support keep the legacy no-count path."""
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            input_images=["one", "two"],
+            input_videos=["three", "four"],
+            input_audios=["five", "six"],
+        )
+        result = router.validate_controls(req, fake_adapter)
+        assert result.input_images == ["one", "two"]
+        assert result.input_videos == ["three", "four"]
+        assert result.input_audios == ["five", "six"]
+
 
 class TestRouterUploadLocalImages:
     """Tests for router.upload_local_images()."""

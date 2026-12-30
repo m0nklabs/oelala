@@ -393,27 +393,28 @@ class GenerationRouter:
             audio_count += 1
         image_count = len(image_values)
 
-        if image_count > c.max_input_images:
-            raise ValueError(
-                f"{adapter.name} accepts at most {c.max_input_images} "
-                f"reference image(s) (got {image_count})"
-            )
-        if video_count > c.max_input_videos:
-            raise ValueError(
-                f"{adapter.name} accepts at most {c.max_input_videos} "
-                f"reference video(s) (got {video_count})"
-            )
-        if audio_count > c.max_input_audios:
-            raise ValueError(
-                f"{adapter.name} accepts at most {c.max_input_audios} "
-                f"reference audio clip(s) (got {audio_count})"
-            )
         total_inputs = image_count + video_count + audio_count
-        if c.max_total_inputs is not None and total_inputs > c.max_total_inputs:
-            raise ValueError(
-                f"{adapter.name} accepts at most {c.max_total_inputs} "
-                f"reference files in total (got {total_inputs})"
-            )
+        if c.supports_reference_lists:
+            if image_count > c.max_input_images:
+                raise ValueError(
+                    f"{adapter.name} accepts at most {c.max_input_images} "
+                    f"reference image(s) (got {image_count})"
+                )
+            if video_count > c.max_input_videos:
+                raise ValueError(
+                    f"{adapter.name} accepts at most {c.max_input_videos} "
+                    f"reference video(s) (got {video_count})"
+                )
+            if audio_count > c.max_input_audios:
+                raise ValueError(
+                    f"{adapter.name} accepts at most {c.max_input_audios} "
+                    f"reference audio clip(s) (got {audio_count})"
+                )
+            if c.max_total_inputs is not None and total_inputs > c.max_total_inputs:
+                raise ValueError(
+                    f"{adapter.name} accepts at most {c.max_total_inputs} "
+                    f"reference files in total (got {total_inputs})"
+                )
         if c.max_total_input_bytes is not None:
             reference_values = (
                 list(image_values) + list(video_values) + list(audio_values)
