@@ -5,7 +5,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 const { generateMock } = vi.hoisted(() => ({ generateMock: vi.fn() }))
 
 vi.mock('../../../api', () => ({
-  apiFetch: vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }),
+  apiFetch: vi.fn(),
 }))
 vi.mock('../../../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'user-1' }, requestLogin: vi.fn() }),
@@ -17,8 +17,32 @@ vi.mock('../../../hooks/useGeneration', () => ({
   default: () => ({ generate: generateMock, loading: false, error: null }),
 }))
 vi.mock('../../../components/InfoTooltip', () => ({ default: () => null }))
-vi.mock('../MyMediaTool', () => ({ default: () => null }))
+vi.mock('../MyMediaTool', () => ({
+  default: ({ filter, selectionMode, multiSelect, onSelectItems }) => {
+    if (!selectionMode || !multiSelect || !onSelectItems) return null
+    const itemsByFilter = {
+      image: [
+        { filename: 'creation-a.png', url: '/media/creation-a.png', type: 'image' },
+        { filename: 'creation-b.jpg', url: '/media/creation-b.jpg', type: 'image' },
+      ],
+      video: [
+        { filename: 'creation-a.mp4', url: '/media/creation-a.mp4', type: 'video' },
+        { filename: 'creation-b.webm', url: '/media/creation-b.webm', type: 'video' },
+      ],
+      audio: [
+        { filename: 'creation-a.wav', url: '/media/creation-a.wav', type: 'audio' },
+        { filename: 'creation-b.mp3', url: '/media/creation-b.mp3', type: 'audio' },
+      ],
+    }
+    return (
+      <button type="button" onClick={() => onSelectItems(itemsByFilter[filter] || [])}>
+        mock-add-selected
+      </button>
+    )
+  },
+}))
 
+import { apiFetch } from '../../../api'
 import VideoToVideoTool from '../VideoToVideoTool'
 
 const fileInput = (container, accept) =>
@@ -47,6 +71,22 @@ const audios = (count) =>
 
 describe('VideoToVideoTool H3 reference inputs', () => {
   beforeEach(() => {
+    apiFetch.mockReset()
+    apiFetch.mockImplementation(async (url) => {
+      if (typeof url === 'string' && url.startsWith('/media/')) {
+        const ext = url.split('.').pop()
+        const mime = {
+          png: 'image/png',
+          jpg: 'image/jpeg',
+          mp4: 'video/mp4',
+          webm: 'video/webm',
+          wav: 'audio/wav',
+          mp3: 'audio/mpeg',
+        }[ext] || 'application/octet-stream'
+        return { ok: true, blob: async () => new Blob(['media'], { type: mime }) }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
     generateMock.mockReset()
     generateMock.mockResolvedValue({
       prompt_id: 'prompt-1',
@@ -144,5 +184,50 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     expect(screen.getByText(/Reference media is too large/)).toBeTruthy()
     expect(screen.queryByText('Picture 1')).toBeNull()
     expect(screen.getByText('0/12 files')).toBeTruthy()
+  })
+
+  it('adds multiple reference images picked from My Creations', async () => {
+    render(<VideoToVideoTool />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    expect(screen.getByText('Select reference images')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-selected' }))
+
+    await waitFor(() => expect(screen.getByText('2/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Picture 2').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Select reference images')).toBeNull()
+
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Use <Picture 1> and <Picture 2>' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    expect(generateMock.mock.calls[0][0].input_images).toHaveLength(2)
+  })
+
+  it('adds multiple reference videos picked from My Creations', async () => {
+    render(<VideoToVideoTool />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference videos from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-selected' }))
+
+    await waitFor(() => expect(screen.getByText('2/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Video 2').length).toBeGreaterThan(0)
+  })
+
+  it('adds multiple audio clips from My Creations after a visual reference', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference audio from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-selected' }))
+
+    await waitFor(() => expect(screen.getByText('3/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Audio 2').length).toBeGreaterThan(0)
   })
 })

@@ -221,7 +221,7 @@ const saveFavorites = (favorites) => {
   }
 }
 
-export default function MyMediaTool({ filter: filterProp = 'all', selectionMode = false, onSelectItem = null, onSendToTool = null, refreshToken = 0 }) {
+export default function MyMediaTool({ filter: filterProp = 'all', selectionMode = false, multiSelect = false, onSelectItem = null, onSelectItems = null, onSendToTool = null, refreshToken = 0 }) {
   const [mediaList, setMediaList] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -604,7 +604,14 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
       return
     }
 
-    // In selection mode, call onSelectItem callback
+    // In multi-select mode, clicking a card toggles its selection; the
+    // picker's "Add selected" button commits the chosen items.
+    if (selectionMode && multiSelect && onSelectItems) {
+      toggleSelection(idx, e)
+      return
+    }
+
+    // In single-select mode, call onSelectItem callback
     if (selectionMode && onSelectItem) {
       const item = sortedMediaList[idx]
       onSelectItem(item)
@@ -1685,7 +1692,32 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
           <div style={{ width: '1px', height: '16px', background: 'var(--border-color)', margin: '0 2px' }} />
 
           {/* Selection info and actions */}
-          {selectedItems.size > 0 && (
+          {selectedItems.size > 0 && selectionMode && multiSelect && onSelectItems ? (
+            <>
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                {selectedItems.size} selected
+              </span>
+              <button className="header-btn" onClick={clearSelection}>
+                Clear
+              </button>
+              <button className="header-btn" onClick={selectAll}>
+                Select All
+              </button>
+              <button
+                className="header-btn"
+                onClick={() => {
+                  const items = Array.from(selectedItems)
+                    .map(idx => sortedMediaList[idx])
+                    .filter(Boolean)
+                  if (items.length > 0) onSelectItems(items)
+                }}
+                title="Add the selected media to the reference list"
+                style={{ color: '#a78bfa', fontWeight: 600 }}
+              >
+                Add selected
+              </button>
+            </>
+          ) : selectedItems.size > 0 && (
             <>
               <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
                 {selectedItems.size} selected
