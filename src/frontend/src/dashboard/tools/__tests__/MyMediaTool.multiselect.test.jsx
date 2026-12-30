@@ -9,6 +9,7 @@ const { listUnifiedMediaMock } = vi.hoisted(() => ({
 vi.mock('../../../api', () => ({
   listUnifiedMedia: listUnifiedMediaMock,
   deleteUserMedia: vi.fn(),
+  uploadUserMedia: vi.fn(),
   apiFetch: vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }),
 }))
 vi.mock('../../../contexts/AuthContext', () => ({

@@ -577,7 +577,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.8",
+    version="1.0.9",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes
@@ -5744,6 +5744,116 @@ def _parse_mtime(val) -> float:
     return 0.0
 
 
+# Media-type fallbacks for user-storage objects whose stored ``media_type`` says nothing
+# useful. The mixed ``uploads/`` library can hold any of the three kinds, and the storage
+# listing does not carry a content type, so the file extension is the remaining signal.
+_USER_MEDIA_KIND_EXTENSIONS = {
+    "video": {"mp4", "webm", "mov", "avi", "mkv", "m4v"},
+    "audio": {"mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"},
+    "image": {
+        "png",
+        "jpg",
+        "jpeg",
+        "webp",
+        "gif",
+        "bmp",
+        "tif",
+        "tiff",
+        "avif",
+        "heic",
+        "heif",
+    },
+}
+
+
+def _classify_user_media_kind(obj: dict, *, upload: bool = False) -> Optional[str]:
+    """Classify a user-storage object as ``video``, ``audio`` or ``image``.
+
+    Stored media types win (videos/audio/images); content type and file extension
+    cover objects from the mixed ``uploads/`` library, which only knows "uploads".
+    Unknown uploads are skipped instead of posing as images; other objects keep the
+    historical image fallback.
+    """
+    media_type = str(obj.get("media_type") or "").lower()
+    if media_type in ("videos", "video"):
+        return "video"
+    if media_type == "audio":
+        return "audio"
+    if media_type in ("images", "image"):
+        return "image"
+
+    content_type = str(obj.get("content_type") or "").lower()
+    if content_type.startswith("video/"):
+        return "video"
+    if content_type.startswith("audio/"):
+        return "audio"
+    if content_type.startswith("image/"):
+        return "image"
+
+    filename = str(obj.get("filename") or obj.get("key") or "")
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    for kind, extensions in _USER_MEDIA_KIND_EXTENSIONS.items():
+        if ext in extensions:
+            return kind
+    return None if upload else "image"
+
+
+def _list_user_media_with_uploads(storage, user_id: str, media_type: Optional[str]):
+    """List a user's storage objects, adding the uploads library to typed views.
+
+    With no type filter (``None``) ``list_user_media`` already walks the whole
+    bucket, uploads included. Typed prefixes (images/videos/audio) never include
+    ``uploads/``, so those views merge it in and let the caller classify each object.
+    """
+    objects = storage.list_user_media(user_id, media_type)
+    if media_type not in ("images", "videos", "audio"):
+        return objects
+
+    seen = {(obj.get("media_type"), obj.get("filename")) for obj in objects}
+    for obj in storage.list_user_media(user_id, "uploads"):
+        upload_key = (obj.get("media_type") or "uploads", obj.get("filename"))
+        if upload_key in seen:
+            continue
+        seen.add(upload_key)
+        objects.append(obj)
+    return objects
+
+
+def _user_media_api_item(
+    obj: dict,
+    owner_id: str,
+    *,
+    admin_url: bool = False,
+    include_owner: bool = False,
+) -> Optional[dict]:
+    """Build the unified-media item for a user-storage object.
+
+    Returns ``None`` for non-media uploads (documents and other unknown files).
+    """
+    key = obj.get("key", "")
+    filename = obj.get("filename", key.split("/")[-1] if "/" in key else key)
+    obj_type = obj.get("media_type", "")
+    item_type = _classify_user_media_kind(obj, upload=obj_type == "uploads")
+    if item_type is None:
+        return None
+
+    url_prefix = f"/admin/user-media/{owner_id}" if admin_url else "/user/media"
+    item = {
+        "name": filename,
+        "filename": filename,
+        "type": item_type,
+        "url": f"{url_prefix}/{obj_type}/{filename}",
+        "size": obj.get("size", 0),
+        "modified": obj.get("modified_at", ""),
+        "mtime": _parse_mtime(obj.get("modified_at")),
+        "source": "user",
+        "visibility": "private",  # User storage = private by default
+    }
+    if include_owner:
+        item["owner_id"] = owner_id
+    return item
+
+
 @app.get("/api/media/unified")
 async def list_unified_media(
     type: str = "all",
@@ -5796,39 +5906,17 @@ async def list_unified_media(
 
                 if target_user_id:
                     # Fetch specific user's media
-                    objects = storage.list_user_media(target_user_id, media_type)
+                    objects = _list_user_media_with_uploads(
+                        storage, target_user_id, media_type
+                    )
                     for obj in objects:
-                        key = obj.get("key", "")
-                        filename = obj.get(
-                            "filename", key.split("/")[-1] if "/" in key else key
+                        item = _user_media_api_item(
+                            obj, target_user_id, include_owner=is_admin
                         )
-                        obj_type = obj.get("media_type", "")
-
-                        if obj_type == "videos" or obj.get(
-                            "content_type", ""
-                        ).startswith("video/"):
-                            item_type = "video"
-                        elif obj_type == "audio" or obj.get(
-                            "content_type", ""
-                        ).startswith("audio/"):
-                            item_type = "audio"
-                        else:
-                            item_type = "image"
-
-                        item = {
-                            "name": filename,
-                            "filename": filename,
-                            "type": item_type,
-                            "url": f"/user/media/{obj_type}/{filename}",
-                            "size": obj.get("size", 0),
-                            "modified": obj.get("modified_at", ""),
-                            "mtime": _parse_mtime(obj.get("modified_at")),
-                            "source": "user",
-                            "visibility": "private",  # User storage = private by default
-                        }
-                        # Admin gets extra info
-                        if is_admin:
-                            item["owner_id"] = target_user_id
+                        if item is None:
+                            continue
+                        if type in ("image", "video", "audio") and item["type"] != type:
+                            continue
                         all_media.append(item)
                 elif is_admin and include_all_users:
                     # Admin: list all users' media
@@ -5843,42 +5931,21 @@ async def list_unified_media(
                                 user_ids.add(key.split("/")[0])
                         for uid in user_ids:
                             try:
-                                objects = storage.list_user_media(uid, media_type)
+                                objects = _list_user_media_with_uploads(
+                                    storage, uid, media_type
+                                )
                                 for obj in objects:
-                                    key = obj.get("key", "")
-                                    filename = obj.get(
-                                        "filename",
-                                        key.split("/")[-1] if "/" in key else key,
+                                    item = _user_media_api_item(
+                                        obj, uid, admin_url=True, include_owner=True
                                     )
-                                    obj_type = obj.get("media_type", "")
-
-                                    if obj_type == "videos" or obj.get(
-                                        "content_type", ""
-                                    ).startswith("video/"):
-                                        item_type = "video"
-                                    elif obj_type == "audio" or obj.get(
-                                        "content_type", ""
-                                    ).startswith("audio/"):
-                                        item_type = "audio"
-                                    else:
-                                        item_type = "image"
-
-                                    all_media.append(
-                                        {
-                                            "name": filename,
-                                            "filename": filename,
-                                            "type": item_type,
-                                            "url": f"/admin/user-media/{uid}/{obj_type}/{filename}",
-                                            "size": obj.get("size", 0),
-                                            "modified": obj.get("modified_at", ""),
-                                            "mtime": _parse_mtime(
-                                                obj.get("modified_at")
-                                            ),
-                                            "source": "user",
-                                            "visibility": "private",
-                                            "owner_id": uid,
-                                        }
-                                    )
+                                    if item is None:
+                                        continue
+                                    if (
+                                        type in ("image", "video", "audio")
+                                        and item["type"] != type
+                                    ):
+                                        continue
+                                    all_media.append(item)
                             except Exception:
                                 pass  # Skip users with no media
                     except Exception as e:

@@ -1,0 +1,242 @@
+"""Regression: ``GET /api/media/unified`` must include the user's uploads library.
+
+Files uploaded to the mixed ``uploads/`` prefix (for example the R2V/H3 picker uploads
+and ImageToVideoTool's sidecar) were missing from the typed listings because the
+endpoint only asked storage for ``images``/``videos``/``audio``. The API now merges
+``uploads/`` into those views and classifies each object by stored media type, content
+type or file extension, while keeping the stable ``/user/media/uploads/<filename>``
+URL the R2V picker fetches.
+"""
+
+import sys
+from pathlib import Path
+import pytest
+from fastapi.testclient import TestClient
+
+
+backend_dir = Path(__file__).parent.parent / "src" / "backend"
+sys.path.insert(0, str(backend_dir))
+
+import app as app_module  # noqa: E402
+from app import app as backend_app  # noqa: E402
+from auth import User, get_current_user  # noqa: E402
+
+
+USER_ID = "11111111-2222-3333-4444-555555555555"
+OTHER_USER_ID = "99999999-8888-7777-6666-555555555555"
+
+
+def _obj(media_type, filename, *, size=1, content_type="", modified_at=None):
+    return {
+        "key": f"{media_type}/{filename}",
+        "filename": filename,
+        "media_type": media_type,
+        "size": size,
+        "modified_at": modified_at or "2026-12-30T12:00:00+00:00",
+        "content_type": content_type,
+    }
+
+
+class FakeStorage:
+    """Mimics the list_user_media output shape without MinIO."""
+
+    def __init__(self, objects_by_type, *, all_user_keys=None):
+        self.objects_by_type = objects_by_type
+        self.all_user_keys = all_user_keys or []
+        self.calls = []
+
+    def list_user_media(self, user_id, media_type=None):
+        self.calls.append((user_id, media_type))
+        if media_type is None:
+            return [
+                dict(obj)
+                for objects in self.objects_by_type.values()
+                for obj in objects
+            ]
+        return [dict(obj) for obj in self.objects_by_type.get(media_type, [])]
+
+    def list(self, bucket, prefix=""):
+        assert bucket == "users"
+        return [dict(obj) for obj in self.all_user_keys]
+
+
+def _objects():
+    return {
+        "images": [_obj("images", "generated.png")],
+        "videos": [_obj("videos", "generated.mp4")],
+        "audio": [_obj("audio", "generated.mp3")],
+        "uploads": [
+            _obj("uploads", "upload-image.png"),
+            _obj("uploads", "upload-video.mp4"),
+            _obj("uploads", "upload-audio.mp3"),
+            # No usable extension: the content type decides.
+            _obj("uploads", "upload-raw.bin", content_type="video/mp4"),
+            # Not media: must not masquerade as an image.
+            _obj("uploads", "notes.txt"),
+        ],
+    }
+
+
+@pytest.fixture
+def client_with_user():
+    backend_app.dependency_overrides[get_current_user] = lambda: User(
+        id=USER_ID, email="test@example.invalid"
+    )
+    try:
+        yield TestClient(backend_app)
+    finally:
+        backend_app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.fixture
+def storage(monkeypatch):
+    fake = FakeStorage(_objects())
+
+    async def _not_admin(_user):
+        return False
+
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: fake)
+    monkeypatch.setattr(app_module, "check_admin", _not_admin)
+    return fake
+
+
+@pytest.mark.parametrize(
+    ("media_type", "expected_names", "expected_urls"),
+    [
+        (
+            "image",
+            {"generated.png", "upload-image.png"},
+            {
+                "/user/media/images/generated.png",
+                "/user/media/uploads/upload-image.png",
+            },
+        ),
+        (
+            "video",
+            {"generated.mp4", "upload-video.mp4", "upload-raw.bin"},
+            {
+                "/user/media/videos/generated.mp4",
+                "/user/media/uploads/upload-video.mp4",
+                "/user/media/uploads/upload-raw.bin",
+            },
+        ),
+        (
+            "audio",
+            {"generated.mp3", "upload-audio.mp3"},
+            {
+                "/user/media/audio/generated.mp3",
+                "/user/media/uploads/upload-audio.mp3",
+            },
+        ),
+    ],
+)
+def test_typed_listing_includes_classified_uploads(
+    client_with_user, storage, media_type, expected_names, expected_urls
+):
+    response = client_with_user.get(
+        "/api/media/unified", params={"type": media_type, "source": "user"}
+    )
+
+    assert response.status_code == 200
+    media = response.json()["media"]
+    assert {item["filename"] for item in media} == expected_names
+    assert {item["url"] for item in media} == expected_urls
+    for item in media:
+        assert item["type"] == media_type
+        assert item["source"] == "user"
+        assert item["visibility"] == "private"
+
+    # The uploads prefix is merged into the typed view: one call per typed prefix
+    # plus one for uploads.
+    storage_type = {"image": "images", "video": "videos", "audio": "audio"}[media_type]
+    assert (USER_ID, storage_type) in storage.calls
+    assert (USER_ID, "uploads") in storage.calls
+
+
+def test_type_all_classifies_uploads_without_duplicating_them(
+    client_with_user, storage
+):
+    response = client_with_user.get(
+        "/api/media/unified", params={"type": "all", "source": "user"}
+    )
+
+    assert response.status_code == 200
+    media = response.json()["media"]
+    by_name = {item["filename"]: item for item in media}
+
+    assert len(media) == len(by_name) == 7  # 3 generated + 4 media uploads
+    assert by_name["upload-image.png"]["type"] == "image"
+    assert by_name["upload-video.mp4"]["type"] == "video"
+    assert by_name["upload-audio.mp3"]["type"] == "audio"
+    assert by_name["upload-raw.bin"]["type"] == "video"
+    assert "notes.txt" not in by_name
+    assert by_name["upload-image.png"]["url"] == "/user/media/uploads/upload-image.png"
+    assert by_name["upload-image.png"]["source"] == "user"
+    assert by_name["upload-image.png"]["visibility"] == "private"
+    assert by_name["upload-image.png"]["size"] == 1
+    assert by_name["upload-image.png"]["mtime"] > 0
+
+    # No type filter: the single whole-bucket listing already contains uploads.
+    assert storage.calls == [(USER_ID, None)]
+
+
+def test_admin_user_filter_includes_uploads_for_the_filtered_user(
+    client_with_user, storage, monkeypatch
+):
+    async def _is_admin(_user):
+        return True
+
+    monkeypatch.setattr(app_module, "check_admin", _is_admin)
+
+    response = client_with_user.get(
+        "/api/media/unified",
+        params={
+            "type": "image",
+            "source": "user",
+            "filter_user_id": OTHER_USER_ID,
+        },
+    )
+
+    assert response.status_code == 200
+    media = response.json()["media"]
+    assert {item["filename"] for item in media} == {
+        "generated.png",
+        "upload-image.png",
+    }
+    for item in media:
+        assert item["owner_id"] == OTHER_USER_ID
+    assert (OTHER_USER_ID, "images") in storage.calls
+    assert (OTHER_USER_ID, "uploads") in storage.calls
+
+
+def test_admin_all_users_includes_uploads_with_admin_urls(
+    client_with_user, monkeypatch
+):
+    fake = FakeStorage(
+        _objects(),
+        all_user_keys=[{"key": f"{USER_ID}/images/generated.png"}],
+    )
+
+    async def _is_admin(_user):
+        return True
+
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: fake)
+    monkeypatch.setattr(app_module, "check_admin", _is_admin)
+
+    response = client_with_user.get(
+        "/api/media/unified",
+        params={"type": "video", "source": "user", "include_all_users": True},
+    )
+
+    assert response.status_code == 200
+    media = response.json()["media"]
+    by_name = {item["filename"]: item for item in media}
+    assert set(by_name) == {"generated.mp4", "upload-video.mp4", "upload-raw.bin"}
+    assert by_name["upload-video.mp4"]["owner_id"] == USER_ID
+    assert (
+        by_name["upload-video.mp4"]["url"]
+        == f"/admin/user-media/{USER_ID}/uploads/upload-video.mp4"
+    )
+    assert by_name["generated.mp4"]["url"] == (
+        f"/admin/user-media/{USER_ID}/videos/generated.mp4"
+    )
