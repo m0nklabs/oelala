@@ -184,6 +184,14 @@ When touching an area, read its detail-skill:
         The `pendingImport` hand-off must dedupe by object identity because config updates
         recreate its callbacks. Serving a new frontend chunk is not proof the GUI picker works:
         test the actual browser flow, not only build/chunk markers.
+        Cloud R2V jobs also require every workflow model to be registered in the worker's
+        `MINIMAX_H3_MODELS`: the official REF2VA checkpoint
+        (`minimax_h3_ref2va_pruned_int8_convrot.safetensors`) and the ref2v 4-step turbo LoRA
+        (`minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors`) were missing, and
+        `ensure_workflow_models()` silently skips unregistered names, so jobs failed at
+        `verify_workflow_models()` with "Models missing on worker". Video→Video now exposes the
+        same H3 checkpoint dropdown as T2V/I2V (cloud only) because the official weights are not
+        NSFW-capable; the default is the Eros REF2VA turbo checkpoint.
       `post_audio_file` is not a generation reference in
       `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
       `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report

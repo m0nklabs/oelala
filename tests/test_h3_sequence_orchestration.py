@@ -269,6 +269,41 @@ def test_sequence_scene_request_uses_configured_fps(monkeypatch):
     assert scene_req.frames == scenes[0]["frames"] == 90
 
 
+def test_sequence_scene_request_forwards_model_variant():
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        model_variant="eros",
+    )
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+
+    scene_req = app_module._h3_sequence_scene_request(
+        req, scenes[0], images, videos, audios
+    )
+
+    assert scene_req.model_variant == "eros"
+
+
+def test_sequence_endpoint_accepts_model_variant(endpoint_env):
+    client, _store, _check_calls = endpoint_env
+    response = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "Scene one", "duration_seconds": 5},
+                {"prompt": "Scene two", "duration_seconds": 5},
+            ],
+            "input_images": [_image()],
+            "model_variant": "eros",
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
 @pytest.mark.asyncio
 async def test_runner_generates_scenes_in_order_and_stitches(runner_env, monkeypatch):
     monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)

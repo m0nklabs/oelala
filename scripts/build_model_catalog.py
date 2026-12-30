@@ -5,7 +5,8 @@ The catalog unifies what ComfyUI can load across every compute location:
 
   * worker registries parsed from deploy/runpod*/handler.py (AST, no imports —
     the worker modules need packages this box does not have),
-  * checkpoint variants and turbo presets from src/backend/comfyui_client.py,
+  * checkpoint variants and turbo presets (t2v/i2v and r2v) from
+    src/backend/comfyui_client.py,
   * curated LoRA HF sources from src/backend/app.py,
   * the local ComfyUI model tree (root resolved via systemd, never hardcoded),
   * the HF mirrors (read-only listings: private m0nk111/oelala-models and
@@ -394,10 +395,15 @@ def build_catalog() -> Dict[str, Any]:
 
     client = parse_module(
         REPO_ROOT / "src" / "backend" / "comfyui_client.py",
-        ["MINIMAX_H3_VARIANTS", "MINIMAX_H3_TURBO_PRESETS"],
+        [
+            "MINIMAX_H3_VARIANTS",
+            "MINIMAX_H3_TURBO_PRESETS",
+            "MINIMAX_H3_REF2V_TURBO_PRESETS",
+        ],
     )
     variants = client["MINIMAX_H3_VARIANTS"] or {}
     presets = client["MINIMAX_H3_TURBO_PRESETS"] or {}
+    ref2v_presets = client["MINIMAX_H3_REF2V_TURBO_PRESETS"] or {}
 
     app_src = (REPO_ROOT / "src" / "backend" / "app.py").read_text(encoding="utf-8")
     lora_sources = (
@@ -598,6 +604,12 @@ def build_catalog() -> Dict[str, Any]:
                 if spec.get("lora") == item["filename"]:
                     item["used_by"].append(
                         f"minimax_h3 turbo preset '{preset_name}' "
+                        f"({spec['steps']} steps, shift {spec.get('shift_video')}/{spec.get('shift_audio')})"
+                    )
+            for preset_name, spec in ref2v_presets.items():
+                if spec.get("lora") == item["filename"]:
+                    item["used_by"].append(
+                        f"minimax_h3 r2v turbo preset '{preset_name}' "
                         f"({spec['steps']} steps, shift {spec.get('shift_video')}/{spec.get('shift_audio')})"
                     )
         # Mirror-aware availability markers.
