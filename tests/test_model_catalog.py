@@ -73,31 +73,42 @@ def test_worker_registry_models_are_cataloged(by_filename, handler_module):
 def test_h3_r2v_workflow_models_are_registered_and_cataloged(
     by_filename, handler_module
 ):
-    """The official cloud R2V workflow must be fully downloadable by the worker."""
-    from comfyui_client import ComfyUIClient
+    """Every cloud R2V variant workflow must be fully downloadable by the worker."""
+    from comfyui_client import ComfyUIClient, MINIMAX_H3_VARIANTS
 
     client = ComfyUIClient()
     registry = {m["filename"] for m in handler_module.MINIMAX_H3_MODELS}
-    for quality_mode in ("full", "draft"):
-        workflow = client.build_cloud_minimax_h3_r2v_workflow(
-            prompt="Use <Picture 1>",
-            ref_image_names=["r2v_ref_0.png"],
-            num_frames=124,
-            seed=42,
-            quality_mode=quality_mode,
+    official_r2v_checkpoint = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+    for variant, spec in MINIMAX_H3_VARIANTS.items():
+        expected_checkpoint = (
+            official_r2v_checkpoint if variant == "official" else spec["checkpoint"]
         )
-        assert workflow
-        for node in workflow.values():
-            inputs = node.get("inputs") or {}
-            for key in ("unet_name", "lora_name", "clip_name", "vae_name"):
-                filename = inputs.get(key)
-                if not filename:
-                    continue
-                assert filename in registry, (
-                    f"R2V {quality_mode} workflow model not in worker registry: "
-                    f"{filename}"
-                )
-                assert filename in by_filename, f"R2V model not in catalog: {filename}"
+        for quality_mode in ("full", "draft"):
+            workflow = client.build_cloud_minimax_h3_r2v_workflow(
+                prompt="Use <Picture 1>",
+                ref_image_names=["r2v_ref_0.png"],
+                num_frames=124,
+                seed=42,
+                quality_mode=quality_mode,
+                model_variant=variant,
+            )
+            assert workflow
+            assert workflow["1"]["inputs"]["unet_name"] == expected_checkpoint, (
+                f"R2V variant '{variant}' selects the wrong checkpoint"
+            )
+            for node in workflow.values():
+                inputs = node.get("inputs") or {}
+                for key in ("unet_name", "lora_name", "clip_name", "vae_name"):
+                    filename = inputs.get(key)
+                    if not filename:
+                        continue
+                    assert filename in registry, (
+                        f"R2V {quality_mode}/{variant} workflow model not in worker "
+                        f"registry: {filename}"
+                    )
+                    assert filename in by_filename, (
+                        f"R2V model not in catalog: {filename}"
+                    )
 
 
 def test_h3_variant_checkpoints_are_cataloged(by_filename):

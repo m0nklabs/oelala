@@ -165,10 +165,11 @@ const QUALITY_MODES = [
   { value: 'full', label: 'Full', tag: '20 steps', note: 'Maximum quality — most expensive' }
 ]
 
-// MiniMax-H3 checkpoints for cloud Reference-to-Video (backend
-// MINIMAX_H3_VARIANTS). Community finetunes are downloaded on demand by the
-// cloud worker; Eros Ref/Raw are the REF2VA NSFW finetunes. The official path
-// uses the Comfy-Org REF2VA weights.
+  // MiniMax-H3 checkpoints for cloud Reference-to-Video (backend
+  // MINIMAX_H3_VARIANTS). The R2V builder keeps its default official REF2VA
+  // checkpoint for "official" and swaps to the variant checkpoint for
+  // community finetunes (Eros Ref/Raw are the REF2VA NSFW finetunes); all are
+  // downloaded on demand by the cloud worker.
 const H3_VARIANTS = [
   { value: 'eros_int8_turbo', label: '🔥 Eros v1.0 Ref', tag: 'Turbo ref2va', note: 'H3 Eros Max v1.0 Ref2VA Orthfix Turbo int8 (~20 GB) — NSFW finetune trained for reference inputs' },
   { value: 'eros_int8', label: '🔥 Eros v1.0 Raw', tag: 'Non-turbo', note: 'H3 Eros Max v1.0 Raw Ref2VA int8 (~20 GB) — NSFW non-turbo, full steps' },
@@ -865,17 +866,20 @@ export default function VideoToVideoTool({
         frames: Number(frames) || frameBounds.min,
         fps: h3Config.fps,
         aspect_ratio: aspectRatio,
-        megapixels: parseFloat(megapixels),
-        seed: seed === -1 ? Math.floor(Math.random() * 1000000) : seed,
-        steps: qualityMode === 'full' ? 20 : 4,
-        quality_mode: qualityMode,
-        model_variant: modelMode === 'cloud' ? h3Variant : 'official',
-        compute_target: COMPUTE_TARGET_BY_MODE[modelMode] || 'cloud',
-      }
+          megapixels: parseFloat(megapixels),
+          seed: seed === -1 ? Math.floor(Math.random() * 1000000) : seed,
+          steps: qualityMode === 'full' ? 20 : 4,
+          quality_mode: qualityMode,
+          compute_target: COMPUTE_TARGET_BY_MODE[modelMode] || 'cloud',
+        }
 
-      if (loraConfigs.length > 0) {
-        reqPayload.loras = loraConfigs
-      }
+        if (modelMode === 'cloud') {
+          reqPayload.model_variant = h3Variant
+        }
+
+        if (loraConfigs.length > 0) {
+          reqPayload.loras = loraConfigs
+        }
 
       if (DEBUG) console.debug('🐛 submit H3 reference-to-video:', {
         adapter: reqPayload.adapter_hint,
@@ -959,14 +963,16 @@ export default function VideoToVideoTool({
         input_videos: inputVideos,
         input_audios: inputAudios,
         adapter_hint: ADAPTER_BY_MODE[modelMode] || ADAPTER_BY_MODE.cloud,
-        aspect_ratio: aspectRatio,
-        megapixels: parseFloat(megapixels),
-        seed,
-        quality_mode: qualityMode,
-        model_variant: modelMode === 'cloud' ? h3Variant : 'official',
-        steps: qualityMode === 'full' ? 20 : 4,
-      }
-      if (loraConfigs.length > 0) {
+          aspect_ratio: aspectRatio,
+          megapixels: parseFloat(megapixels),
+          seed,
+          quality_mode: qualityMode,
+          steps: qualityMode === 'full' ? 20 : 4,
+        }
+        if (modelMode === 'cloud') {
+          reqPayload.model_variant = h3Variant
+        }
+        if (loraConfigs.length > 0) {
         reqPayload.loras = loraConfigs
       }
       if (DEBUG) console.debug('🐛 submit H3 sequence:', {

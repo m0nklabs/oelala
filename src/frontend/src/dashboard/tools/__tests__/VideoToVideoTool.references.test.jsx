@@ -828,6 +828,6 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
     const payload = generateMock.mock.calls[0][0]
     expect(payload.adapter_hint).toBe('minimax-h3-local-r2v')
-    expect(payload.model_variant).toBe('official')
+    expect(payload.model_variant).toBeUndefined()
   })
 })
