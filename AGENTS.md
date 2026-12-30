@@ -213,6 +213,14 @@ When touching an area, read its detail-skill:
   versions in `deploy/runpod-minimax-h3/Dockerfile`. Evidence: PR #383 worker image deploy,
   2026-12-30.
 
+- **H3 worker startup verification**: the worker image can build and its handler compile
+  while ComfyUI still fails at startup. `requirements.txt` now pins torch 2.16.0 and
+  transformers 5.27.1, which requires `huggingface-hub>=2.4.0,<3.0`; the older
+  `huggingface_hub==1.33.0` pin made `from transformers import CLIPTokenizer` fail. After
+  changing the worker image, verify `import transformers; from transformers import
+  CLIPTokenizer` and start ComfyUI in the image (not just handler compile). Evidence:
+  2026-12-30 H3 worker regression, image 20261230-121200.
+
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
   `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a

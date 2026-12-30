@@ -66,9 +66,16 @@ WORKDIR /comfyui
 # The base image ships an apt cryptography without a pip RECORD; newer runpod
 # requires cryptography>=50, so install the known-good pip cryptography first
 # without letting pip uninstall the Debian package. Pin the handler runtime
-# packages to the versions from the previous working worker image.
+# packages to known-good versions; transformers 5.27.1 in requirements.txt
+# requires huggingface-hub>=2.4.0,<3.0, so the old 1.33.0 pin broke ComfyUI
+# startup.
 RUN pip install --no-cache-dir --ignore-installed "cryptography==50.0.1" && \
-    pip install --no-cache-dir "runpod==1.12.0" "requests==2.34.2" "httpx==0.28.1" "huggingface_hub==1.33.0"
+    pip install --no-cache-dir "runpod==1.12.0" "requests==2.34.2" "httpx==0.28.1" "huggingface_hub==2.8.0"
+
+# Fail the build if the runtime pin is incompatible with the transformers
+# version installed from requirements.txt; the huggingface_hub 1.33.0 pin
+# only failed when ComfyUI tried to import CLIPTokenizer at startup.
+RUN python -c "from transformers import CLIPTokenizer; print('transformers CLIPTokenizer import ok')"
 
 # Create model directories (models downloaded at runtime)
 RUN mkdir -p models/diffusion_models models/text_encoders models/vae models/loras models/checkpoints
