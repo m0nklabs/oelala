@@ -74,16 +74,12 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     apiFetch.mockReset()
     apiFetch.mockImplementation(async (url) => {
       if (typeof url === 'string' && url.startsWith('/media/')) {
-        const ext = url.split('.').pop()
-        const mime = {
-          png: 'image/png',
-          jpg: 'image/jpeg',
-          mp4: 'video/mp4',
-          webm: 'video/webm',
-          wav: 'audio/wav',
-          mp3: 'audio/mpeg',
-        }[ext] || 'application/octet-stream'
-        return { ok: true, blob: async () => new Blob(['media'], { type: mime }) }
+        // Stored objects often come back as application/octet-stream; the
+        // picker must derive the per-kind MIME type from the filename.
+        return {
+          ok: true,
+          blob: async () => new Blob(['media'], { type: 'application/octet-stream' }),
+        }
       }
       return { ok: true, json: async () => ({}) }
     })
@@ -203,7 +199,10 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     fireEvent.change(prompt, { target: { value: 'Use <Picture 1> and <Picture 2>' } })
     fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
     await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
-    expect(generateMock.mock.calls[0][0].input_images).toHaveLength(2)
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.input_images).toHaveLength(2)
+    expect(payload.input_images[0]).toMatch(/^data:image\/png;base64,/)
+    expect(payload.input_images[1]).toMatch(/^data:image\/jpeg;base64,/)
   })
 
   it('adds multiple reference videos picked from My Creations', async () => {
@@ -216,6 +215,15 @@ describe('VideoToVideoTool H3 reference inputs', () => {
 
     await waitFor(() => expect(screen.getByText('2/12 files')).toBeTruthy())
     expect(screen.getAllByText('Video 2').length).toBeGreaterThan(0)
+
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Use <Video 1> and <Video 2>' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.input_videos).toHaveLength(2)
+    expect(payload.input_videos[0]).toMatch(/^data:video\/mp4;base64,/)
+    expect(payload.input_videos[1]).toMatch(/^data:video\/webm;base64,/)
   })
 
   it('adds multiple audio clips from My Creations after a visual reference', async () => {
@@ -229,5 +237,31 @@ describe('VideoToVideoTool H3 reference inputs', () => {
 
     await waitFor(() => expect(screen.getByText('3/12 files')).toBeTruthy())
     expect(screen.getAllByText('Audio 2').length).toBeGreaterThan(0)
+
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Use <Audio 1> and <Audio 2>' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.input_audios).toHaveLength(2)
+    expect(payload.input_audios[0]).toMatch(/^data:audio\/wav;base64,/)
+    expect(payload.input_audios[1]).toMatch(/^data:audio\/mpeg;base64,/)
+  })
+
+  it('clamps My Creations picks to the remaining per-kind room before fetching', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(8))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-selected' }))
+
+    await waitFor(() => expect(screen.getByText('9/12 files')).toBeTruthy())
+    expect(screen.getByText(/1 file ignored \(maximum 9 reference images\)/)).toBeTruthy()
+    const mediaFetches = apiFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/media/')
+    )
+    expect(mediaFetches).toHaveLength(1)
   })
 })

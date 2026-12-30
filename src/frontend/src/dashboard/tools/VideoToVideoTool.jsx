@@ -555,13 +555,37 @@ export default function VideoToVideoTool({
     const picked = Array.from(items || []).filter(Boolean)
     if (picked.length === 0) return
     setMediaPickerKind(null)
+    const current = referencesRef.current
+    const total = current.images.length + current.videos.length + current.audios.length
+    const typeLimit = referenceKinds[kind]
+    const roomByType = typeLimit.max - current[kind].length
+    const roomByTotal = h3Config.max_reference_total - total
+    const room = Math.max(0, Math.min(roomByType, roomByTotal))
+    if (room <= 0) {
+      setError(
+        roomByType <= 0
+          ? `Maximum ${typeLimit.max} ${typeLimit.label}`
+          : `Maximum ${h3Config.max_reference_total} reference files in total`
+      )
+      return
+    }
+    const accepted = picked.slice(0, room)
+    const skipped = picked.length - accepted.length
+    const skipMessage =
+      skipped > 0
+        ? `${skipped} file${skipped === 1 ? '' : 's'} ignored (${
+            roomByTotal < roomByType
+              ? `maximum ${h3Config.max_reference_total} files total`
+              : `maximum ${typeLimit.max} ${typeLimit.label}`
+          })`
+        : ''
     const ticket = pickTicketRef.current + 1
     pickTicketRef.current = ticket
     const fallbackName =
       kind === 'images' ? 'source.png' : kind === 'audios' ? 'source.mp3' : 'source.mp4'
     const files = []
     let failed = 0
-    for (const item of picked) {
+    for (const item of accepted) {
       const rawUrl = item.signed_url || item.url || ''
       if (!rawUrl) {
         failed += 1
@@ -584,13 +608,22 @@ export default function VideoToVideoTool({
     }
     if (ticket !== pickTicketRef.current || !mountedRef.current) return
     if (files.length > 0) addReferences(kind, files)
+    const warnings = []
+    if (skipped > 0) warnings.push(skipMessage)
     if (failed > 0) {
-      setError(
-        (prev) =>
-          prev || `${failed} creation${failed === 1 ? '' : 's'} could not be loaded`
+      warnings.push(
+        `${failed} creation${failed === 1 ? '' : 's'} could not be loaded`
       )
     }
-  }, [addReferences])
+    if (warnings.length > 0) {
+      const message = warnings.join('; ')
+      if (files.length > 0) {
+        setError((prev) => prev || message)
+      } else {
+        setError(message)
+      }
+    }
+  }, [addReferences, h3Config.max_reference_total, referenceKinds])
 
   const handleMediaSelect = useCallback(
     (item) => {
