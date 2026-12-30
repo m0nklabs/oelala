@@ -29,7 +29,9 @@ export default function AdminSystemTab() {
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false)
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false)
   const [editedPromptSystem, setEditedPromptSystem] = useState('')
-  const [editedOllamaModel, setEditedOllamaModel] = useState('')
+  const [editedLlmModel, setEditedLlmModel] = useState('')
+  const [editedH3PromptModel, setEditedH3PromptModel] = useState('')
+  const [editedVisionModel, setEditedVisionModel] = useState('')
 
   const [refreshing, setRefreshing] = useState(false)
   const [, setError] = useState(null)
@@ -87,7 +89,9 @@ export default function AdminSystemTab() {
         const data = await res.json()
         setAiSettings(data)
         setEditedPromptSystem(data.prompt_system || '')
-        setEditedOllamaModel(data.ollama_model || '')
+        setEditedLlmModel(data.llm_model || data.default_llm_model || '')
+        setEditedH3PromptModel(data.h3_prompt_model || data.default_h3_prompt_model || '')
+        setEditedVisionModel(data.vision_model || data.default_vision_model || '')
       }
     } catch (err) {
       console.error('Failed to fetch AI settings:', err)
@@ -106,12 +110,14 @@ export default function AdminSystemTab() {
         method: 'POST',
         body: JSON.stringify({
           prompt_system: editedPromptSystem,
-          ollama_model: editedOllamaModel,
+          llm_model: editedLlmModel,
+          h3_prompt_model: editedH3PromptModel,
+          vision_model: editedVisionModel,
         })
       })
       if (res.ok) {
         const data = await res.json()
-        setAiSettings(data.settings)
+        setAiSettings((prev) => ({ ...(prev || {}), ...data.settings }))
         alert('AI settings saved!')
       } else {
         const err = await res.json()
@@ -138,7 +144,13 @@ export default function AdminSystemTab() {
         const data = await res.json()
         setAiSettings(data.settings)
         setEditedPromptSystem(data.settings.prompt_system)
-        setEditedOllamaModel(data.settings.ollama_model)
+        setEditedLlmModel(data.settings.llm_model || data.settings.default_llm_model || '')
+        setEditedH3PromptModel(data.settings.h3_prompt_model || '')
+        setEditedVisionModel(data.settings.vision_model || '')
+        setAiSettings((prev) => ({
+          ...(prev || {}),
+          ...data.settings,
+        }))
         alert('AI settings reset to defaults!')
       }
     } catch (err) {
@@ -268,9 +280,13 @@ export default function AdminSystemTab() {
               aiSettingsLoading={aiSettingsLoading}
               aiSettingsSaving={aiSettingsSaving}
               editedPromptSystem={editedPromptSystem}
-              editedOllamaModel={editedOllamaModel}
+              editedLlmModel={editedLlmModel}
+              editedH3PromptModel={editedH3PromptModel}
+              editedVisionModel={editedVisionModel}
               onPromptSystemChange={setEditedPromptSystem}
-              onOllamaModelChange={setEditedOllamaModel}
+              onLlmModelChange={setEditedLlmModel}
+              onH3PromptModelChange={setEditedH3PromptModel}
+              onVisionModelChange={setEditedVisionModel}
               onSave={saveAiSettings}
               onReset={resetAiSettings}
             />
@@ -675,9 +691,13 @@ function AISettingsTab({
   aiSettingsLoading,
   aiSettingsSaving,
   editedPromptSystem,
-  editedOllamaModel,
+  editedLlmModel,
+  editedH3PromptModel,
+  editedVisionModel,
   onPromptSystemChange,
-  onOllamaModelChange,
+  onLlmModelChange,
+  onH3PromptModelChange,
+  onVisionModelChange,
   onSave,
   onReset,
 }) {
@@ -691,37 +711,85 @@ function AISettingsTab({
 
   const hasChanges = aiSettings && (
     editedPromptSystem !== aiSettings.prompt_system ||
-    editedOllamaModel !== aiSettings.ollama_model
+    editedLlmModel !== (aiSettings.llm_model || '') ||
+    editedH3PromptModel !== (aiSettings.h3_prompt_model || '') ||
+    editedVisionModel !== (aiSettings.vision_model || '')
+  )
+
+  const modelSelectStyle = {
+    width: '100%',
+    padding: '0.75rem',
+    background: 'var(--bg-input)',
+    border: '1px solid var(--border-color)',
+    borderRadius: '6px',
+    color: 'var(--text-primary)',
+    fontSize: '0.9rem',
+  }
+
+  const llmModels = aiSettings?.available_models || []
+  const h3PromptModels = aiSettings?.available_prompt_models || llmModels
+  const visionModels = aiSettings?.available_vision_models || llmModels
+  const withCurrent = (list, current) => (
+    current && !list.includes(current) ? [current, ...list] : list
   )
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      {/* Ollama Model Selection */}
+      {/* Per-purpose Guardian model selection */}
       <section style={{ background: 'var(--bg-card)', borderRadius: '8px', padding: '1.5rem' }}>
         <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          🤖 Ollama Model
+          🤖 Guardian Models
         </h3>
+        <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+          H3 Prompt Writer model (MiniMax H3 prompts)
+        </label>
+        <div style={{ marginBottom: '1rem' }}>
+          <select
+            value={editedH3PromptModel}
+            onChange={(e) => onH3PromptModelChange(e.target.value)}
+            style={modelSelectStyle}
+          >
+            {withCurrent(h3PromptModels, editedH3PromptModel).map((model) => (
+              <option key={model} value={model}>{model}</option>
+            ))}
+          </select>
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
+            Default: {aiSettings?.default_h3_prompt_model || '—'}
+          </p>
+        </div>
+        <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+          Vision / image-analysis model
+        </label>
+        <div style={{ marginBottom: '1rem' }}>
+          <select
+            value={editedVisionModel}
+            onChange={(e) => onVisionModelChange(e.target.value)}
+            style={modelSelectStyle}
+          >
+            {withCurrent(visionModels, editedVisionModel).map((model) => (
+              <option key={model} value={model}>{model}</option>
+            ))}
+          </select>
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
+            Default: {aiSettings?.default_vision_model || '—'}
+          </p>
+        </div>
+        <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+          Enhancement model (non-H3 prompt enhancement)
+        </label>
         <div style={{ marginBottom: '0.5rem' }}>
           <select
-            value={editedOllamaModel}
-            onChange={(e) => onOllamaModelChange(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '0.75rem',
-              background: 'var(--bg-input)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '6px',
-              color: 'var(--text-primary)',
-              fontSize: '0.9rem',
-            }}
+            value={editedLlmModel}
+            onChange={(e) => onLlmModelChange(e.target.value)}
+            style={modelSelectStyle}
           >
-            {aiSettings?.available_models?.map((model) => (
+            {withCurrent(llmModels, editedLlmModel).map((model) => (
               <option key={model} value={model}>{model}</option>
             ))}
           </select>
         </div>
         <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Current: {aiSettings?.ollama_model || 'gemma2:9b'}
+          Model lists come from Guardian /v1/models with the configured defaults as fallback.
         </p>
       </section>
 

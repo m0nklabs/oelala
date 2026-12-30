@@ -173,6 +173,12 @@ open-ended schema. The table below is generated from the source. The three `GUAR
 (`os.getenv("A", os.getenv("B", ...))`), which is why their `sites` counts overlap with the key
 that consumes them:
 
+> Guardian-only cleanup: the deprecated `/ollama/status` alias and the `OLLAMA_BASE` /
+> `OLLAMA_MODEL` fallback reads have been removed (no deployment set them). `GUARDIAN_BASE_URL`,
+> `GUARDIAN_BASE`, `GUARDIAN_API_KEY`, `GUARDIAN_MODEL`, `H3_PROMPT_MODEL` and `VISION_MODEL`
+> are the remaining Guardian-related variables; see `docs/PROMPT_WRITER_PROVENANCE.md` for the
+> H3 Prompt Writer model defaults.
+
 | variable | sites | default in code |
 |---|---|---|
 | `AUTH_ALLOW_UNVERIFIED_JWT` | 1 | "1" |

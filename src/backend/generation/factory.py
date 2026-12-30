@@ -185,7 +185,7 @@ def create_registry(
     # ── Caption adapters (Guardian LLM) ─────────────────────────
     guardian_url = guardian_base_url or os.getenv(
         "GUARDIAN_BASE_URL",
-        os.getenv("GUARDIAN_BASE", os.getenv("OLLAMA_BASE", "http://localhost:11434")),
+        os.getenv("GUARDIAN_BASE", "http://localhost:11434"),
     )
     from .adapters.local.caption_image import ImageCaptionAdapter
     from .adapters.local.caption_video import VideoCaptionAdapter

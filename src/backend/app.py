@@ -128,6 +128,8 @@ import project_paths as paths  # noqa: E402  (needs the path setup above)
 
 sys.path.append(str(paths.checkout_root()))  # Add oelala root directory
 
+import ai_settings  # noqa: E402  (shared Guardian model defaults)
+
 # Authentication
 from auth import (
     get_current_user,
@@ -577,7 +579,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.8",
+    version="1.0.9",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes
@@ -7966,7 +7968,7 @@ async def caption_image(
                 await wait_for_comfyui_idle()
                 await _free_comfy_vram()
 
-                vision_model = model or VISION_MODEL
+                vision_model = model or _effective_vision_model()
                 text_body = {
                     "model": vision_model,
                     "messages": [
@@ -8055,7 +8057,7 @@ async def caption_image(
                 await wait_for_comfyui_idle()
                 await _free_comfy_vram()
 
-                vision_model = model or VISION_MODEL
+                vision_model = model or _effective_vision_model()
                 text_body = {
                     "model": vision_model,
                     "messages": [
@@ -8163,7 +8165,7 @@ async def caption_image(
                     )
                     return {
                         "concept": parsed,
-                        "model": model or VISION_MODEL,
+                        "model": model or _effective_vision_model(),
                         "mode": "concept",
                     }
             except json.JSONDecodeError as e:
@@ -8405,7 +8407,7 @@ async def caption_image(
                     result = {
                         "caption": caption_text,
                         "negative_prompt": neg_text,
-                        "model": model or VISION_MODEL,
+                        "model": model or _effective_vision_model(),
                         "mode": mode,
                     }
                     if audio_text_out:
@@ -8419,7 +8421,7 @@ async def caption_image(
         return {
             "caption": _strip_think_tags(raw),
             "negative_prompt": None,
-            "model": model or VISION_MODEL,
+            "model": model or _effective_vision_model(),
             "mode": mode,
         }
 
@@ -8433,7 +8435,7 @@ async def caption_image(
     return {
         "caption": description,
         "negative_prompt": None,
-        "model": model or VISION_MODEL,
+        "model": model or _effective_vision_model(),
         "mode": mode,
     }
 
@@ -8679,21 +8681,21 @@ async def generate_motion_prompt(
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Guardian proxy configuration (llama_cpp_guardian at localhost:11434)
-# Env var priority: GUARDIAN_BASE_URL (matches guardian_client.py) > GUARDIAN_BASE > OLLAMA_BASE
+# Env var priority: GUARDIAN_BASE_URL (matches guardian_client.py) > GUARDIAN_BASE
+# The legacy OLLAMA_BASE / OLLAMA_MODEL fallbacks and /ollama/status alias were
+# removed; Guardian is the single LLM gateway (no live deployment used OLLAMA_*).
 GUARDIAN_BASE = os.getenv(
     "GUARDIAN_BASE_URL",
-    os.getenv("GUARDIAN_BASE", os.getenv("OLLAMA_BASE", "http://localhost:11434")),
+    os.getenv("GUARDIAN_BASE", "http://localhost:11434"),
 ).rstrip("/")
-GUARDIAN_MODEL = os.getenv(
-    "GUARDIAN_MODEL", os.getenv("OLLAMA_MODEL", "")
-)  # Pinned model in Guardian config
+GUARDIAN_MODEL = os.getenv("GUARDIAN_MODEL", "")  # Pinned model in Guardian config
 GUARDIAN_API_KEY = os.getenv(
     "GUARDIAN_API_KEY", ""
 )  # Bearer token for Guardian inference
 
-# Prompt-writing LLM for the MiniMax-H3 skill (served via the Guardian proxy on
-# the 14700K route). Override with H3_PROMPT_MODEL if the model id changes.
-H3_PROMPT_MODEL = os.getenv("H3_PROMPT_MODEL", "Huihui-Qwen3.5-9B-abliterated")
+# Prompt-writing LLM for the H3 Writer (served via Guardian; verified Qwen 4
+# Abliterated via the Basalt engine). Override with H3_PROMPT_MODEL.
+H3_PROMPT_MODEL = ai_settings.env_h3_prompt_model()
 # Target-generation-model selector value that activates the H3 prompt skill
 TARGET_MINIMAX_H3 = "minimax_h3"
 
@@ -8726,29 +8728,15 @@ Output format (strict JSON):
 
 
 def load_ai_settings() -> dict:
-    """Load AI settings from file or return defaults"""
-    if AI_SETTINGS_FILE.exists():
-        try:
-            with open(AI_SETTINGS_FILE, "r") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.warning(f"Failed to load AI settings: {e}")
-    return {
-        "prompt_system": DEFAULT_PROMPT_SYSTEM,
-        "llm_model": GUARDIAN_MODEL,
-    }
+    """Load AI settings merged with current env defaults (per-purpose models)."""
+    return ai_settings.merged_settings(
+        AI_SETTINGS_FILE, prompt_system_default=DEFAULT_PROMPT_SYSTEM
+    )
 
 
 def save_ai_settings(settings: dict) -> bool:
     """Save AI settings to file"""
-    try:
-        AI_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(AI_SETTINGS_FILE, "w") as f:
-            json.dump(settings, f, indent=2)
-        return True
-    except Exception as e:
-        logger.error(f"Failed to save AI settings: {e}")
-        return False
+    return ai_settings.write_settings(AI_SETTINGS_FILE, settings)
 
 
 class PromptGenerateRequest(BaseModel):
@@ -8859,45 +8847,6 @@ CRITICAL RULES:
 
 Output format (strict JSON):
 {"prompt": "refined prompt", "negative_prompt": "defects to avoid", "motion_prompt": "motion if requested"}"""
-
-
-# Prompt-writing skill for MiniMax-H3 (joint video+audio FL2VA model).
-# Distilled from the official bundled skill "h3-prompt-writing" in
-# github.com/MiniMax-H3 (skills/h3-prompt-writing/SKILL.md + references/base-en.txt):
-# H3-Context-IR format, one positive prompt drives video AND soundtrack, and the
-# model has no negative prompt.
-DEFAULT_H3_PROMPT_SYSTEM = """You are an expert prompt engineer writing prompts for MiniMax-H3, a joint video+audio generation model (4-15 seconds, 24 fps, synchronized soundtrack). You write prompts in the official H3-Context-IR format that the model was trained on.
-
-FORMAT — the prompt field must contain exactly three sections in this fixed order:
-1. integrated_multimodal_description: the full scene description. [Shot 1] opens with the overall style (e.g. Cinematic, live-action, 2D-animated, 3D CG, claymation) plus the initial composition — no timestamp on Shot 1. Later shots start with a strictly increasing cut time: "[Shot 2] At 00:03.500, the camera cuts to ...". Every cut must introduce new information; a change of distance/angle only is camera motion, not a cut. The described timeline must exactly cover the requested duration.
-2. overall_soundscape: 1-4 sentences, one paragraph. Ambient, physical and non-verbal human sounds only. Never repeat dialogue or music. Use "N/A" only when total silence is requested.
-3. non_diegetic_music: 1-3 sentences. Instrumentation, tempo, rhythm, dynamics — NO abstract mood words or emotional function. Use "N/A" when there is no score. Diegetic music (a radio, a character performing) belongs in the scene description instead.
-
-RULES:
-- ONE positive prompt drives both picture and soundtrack. MiniMax-H3 has NO negative prompt: always return an empty string for negative_prompt. Motion is part of the description: always return an empty string for motion_prompt.
-- Camera motion is written as natural in-scene English: type + amplitude + speed (e.g. "The camera pushes in with small amplitude at slow speed", "Tracking shot at fast speed"). Vocabulary: Zoom In/Out, Push In/Pull Out, Pan Left/Right, Truck Left/Right, Tilt Up/Down, Pedestal Up/Down, Arc Shot, Tracking Shot, Static Shot, Shake Slightly/Strongly, POV, Roll Clockwise/Counterclockwise. Omit amplitude/speed when medium/normal.
-- Use concrete visual and audio details, not abstract mood fillers: prefer "steam rises from a sliced loaf while a refrigerator hums" over "beautiful cinematic atmosphere".
-- Dialogue (optional): give each speaker a stable ID — (S1), (S2), compound (S1,S2). Spoken content goes verbatim inside <d>[English] ...</d> in the original language. Off-screen voiceover uses the exact phrase "says in an off-screen voiceover" and states the lips remain closed. Characters who do not speak get no speaker ID.
-- On-screen text (signs, neon, subtitles) goes in double quotes, verbatim.
-- Write everything in English.
-- NSFW content is allowed — do NOT censor or sanitize; write adult scenes explicitly and anatomically when requested.
-
-SOUND AND BODY GUARDS (H3-specific failure modes — always apply):
-- Sound is diegetic foley, described by its physical source. H3 misreads wet, close-mic sounds as eating: never let wet sound read as chewing, crunching, biting, chips or jaw grinding, and never describe food in an intimate scene. State what is wet and where it comes from.
-- Bodies stay intact: each person keeps two arms, two legs and one head; hands keep five separate fingers and stay attached to the same wrists; joints stay in normal range; bodies never melt into each other or into furniture; faces keep one nose and one mouth with no smear; skin stays skin, not wax.
-- Continuity carries between shots: clothes, hair and appearance stay as the previous shot ended — do not reset the look at a cut.
-- One camera move per shot, written once with type, amplitude and speed. When the input is an image, keep the reference camera (same distance, angle and height, only bodies move) unless a cut is explicit.
-
-OUTPUT — return strict JSON only, no markdown:
-{"prompt": "<integrated_multimodal_description> ... <overall_soundscape> ... <non_diegetic_music> (the three sections verbatim as plain text)", "negative_prompt": "", "motion_prompt": ""}
-
-EXAMPLE (structure to imitate — do not reuse the content):
-{"prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, a medium-wide shot frames a baker opening the shutters of a small street bakery before sunrise. The camera pushes in with small amplitude at slow speed as the baker (S1) places a fresh loaf on the wooden counter and says: <d>[English] First batch of the morning.</d>\\n\\noverall_soundscape: Wooden shutters scrape open over a quiet street as trays clink softly inside the bakery. Light footsteps and the crisp sound of bread being sliced.\\n\\nnon_diegetic_music: A soft acoustic-guitar pattern at a moderate tempo, fading gently at the end.", "negative_prompt": "", "motion_prompt": ""}"""
-
-# NSFW addendum for the H3 skill — intensity handling on top of the format rules
-DEFAULT_H3_NSFW_ADDENDUM = """
-
-NSFW INTENSITY MODE (level {level}/5): write the scene at this explicitness — {level_desc}. Keep the H3-Context-IR format intact: explicit actions belong in the integrated_multimodal_description (with matching sounds in overall_soundscape); never break the three-section structure."""
 
 
 # Creative-mode picker tuning. The H3 prompt model is a thinking model (its
@@ -9011,6 +8960,294 @@ async def _pick_scene_values(
     return None
 
 
+def _model_or_default(value: Any, fallback: str) -> str:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return fallback
+
+
+def _effective_llm_model(settings: Optional[dict] = None) -> str:
+    settings = settings if settings is not None else load_ai_settings()
+    return _model_or_default(settings.get("llm_model"), GUARDIAN_MODEL)
+
+
+def _effective_h3_prompt_model(settings: Optional[dict] = None) -> str:
+    settings = settings if settings is not None else load_ai_settings()
+    return _model_or_default(settings.get("h3_prompt_model"), H3_PROMPT_MODEL)
+
+
+def _effective_vision_model(settings: Optional[dict] = None) -> str:
+    settings = settings if settings is not None else load_ai_settings()
+    return _model_or_default(settings.get("vision_model"), VISION_MODEL)
+
+
+async def _guardian_chat_completion(
+    messages: List[dict],
+    model: str,
+    *,
+    temperature: float = 1.0,
+    top_p: Optional[float] = None,
+    max_tokens: Optional[int] = None,
+    seed: Optional[int] = None,
+    timeout: float = 600.0,
+) -> dict:
+    """POST an OpenAI-style chat request to Guardian; retries 502/503/504."""
+    body: dict = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if top_p is not None:
+        body["top_p"] = top_p
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+    if seed is not None:
+        body["seed"] = seed
+
+    max_retries = 3
+    retry_delay = 15
+    last_error: Optional[Exception] = None
+    for attempt in range(max_retries):
+        try:
+            async with httpx.AsyncClient(
+                timeout=timeout, headers=_guardian_headers()
+            ) as client:
+                response = await client.post(
+                    f"{GUARDIAN_BASE}/v1/chat/completions", json=body
+                )
+            if response.status_code in (502, 503, 504) and attempt < max_retries - 1:
+                logger.info(
+                    f"⏳ Guardian {response.status_code} (chat), retry "
+                    f"{attempt + 1}/{max_retries} in {retry_delay}s..."
+                )
+                await asyncio.sleep(retry_delay)
+                continue
+            response.raise_for_status()
+            result = response.json()
+            choice = result["choices"][0]
+            message = choice.get("message", {})
+            content = (
+                message.get("content") or message.get("reasoning_content") or ""
+            ).strip()
+            content = _strip_think_tags(content)
+            return {
+                "content": content,
+                "finish_reason": choice.get("finish_reason"),
+                "usage": result.get("usage", {}),
+            }
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            last_error = error
+            if status in (502, 503, 504) and attempt < max_retries - 1:
+                logger.info(
+                    f"⏳ Guardian {status} (chat error), retry "
+                    f"{attempt + 1}/{max_retries} in {retry_delay}s..."
+                )
+                await asyncio.sleep(retry_delay)
+                continue
+            raise RuntimeError(f"Guardian returned HTTP {status}") from error
+        except httpx.ConnectError as error:
+            raise RuntimeError("Guardian is not reachable") from error
+        except Exception as error:  # noqa: BLE001 - retried below on gateway codes
+            last_error = error
+            if attempt < max_retries - 1 and any(
+                code in str(error) for code in (502, 503, 504)
+            ):
+                await asyncio.sleep(retry_delay)
+                continue
+            raise
+    raise RuntimeError(f"Guardian request failed: {last_error}")
+
+
+def _h3_nsfw_system_prompt(
+    upstream_mode: str, nsfw_intensity: Optional[int]
+) -> Optional[str]:
+    if not nsfw_intensity or nsfw_intensity < 1:
+        return None
+    from generation.prompt_writer.system_prompts import system_prompt_for_mode
+
+    level = max(1, min(5, int(nsfw_intensity)))
+    level_desc = (
+        "suggestive/sensual"
+        if level == 1
+        else "softcore erotic"
+        if level == 2
+        else "full nudity"
+        if level == 3
+        else "hardcore explicit"
+        if level == 4
+        else "extreme/no limits"
+    )
+    return (
+        system_prompt_for_mode(upstream_mode)
+        + "\n\n"
+        + f"NSFW INTENSITY MODE (level {level}/5): write the scene at this explicitness — "
+        + f"{level_desc}. Keep the official H3 format intact: explicit actions belong in the "
+        + "described scene (with matching sounds in overall_soundscape); never break the "
+        + "required sections."
+    )
+
+
+async def _prepare_guardian_inference() -> None:
+    """Wait for ComfyUI idle and free its VRAM before a Guardian LLM call."""
+    from guardian_client import (
+        wait_for_comfyui_idle,
+        free_comfyui_vram as _free_comfy_vram,
+    )
+
+    await wait_for_comfyui_idle()
+    await _free_comfy_vram()
+
+
+async def _generate_h3_prompt_with_writer(
+    base_input: str,
+    style: Optional[str],
+    mode: str,
+    *,
+    refine_instruction: Optional[str],
+    nsfw_intensity: Optional[int],
+    target_i2v: bool,
+    randomize: bool,
+    scene_seed: Optional[int],
+    duration_s: float,
+    temperature: Optional[float],
+    llm_seed: Optional[int],
+    scene_mode: Optional[str],
+    model: str,
+) -> Optional[dict]:
+    """Generate a MiniMax-H3 prompt through the vendored Writer pipeline."""
+    import random
+
+    from generation.prompt_writer.assembly import assemble_refinement, assemble_request
+    from generation.prompt_writer.pipeline import guardian_messages
+
+    rolled_scene: Optional[dict] = None
+    seed = llm_seed if llm_seed is not None else random.randint(1, 99999)
+    if (
+        isinstance(duration_s, (int, float))
+        and not isinstance(duration_s, bool)
+        and math.isfinite(duration_s)
+        and 1 <= duration_s <= 15
+    ):
+        duration = float(duration_s)
+    else:
+        duration = 5.0
+    upstream_mode = "I2VA" if target_i2v else "T2VA"
+    override = _h3_nsfw_system_prompt(upstream_mode, nsfw_intensity)
+    manifest_assets: List[dict] = []
+    if target_i2v:
+        manifest_assets = [
+            {
+                "id": "target-first-frame",
+                "type": "image",
+                "filename": "(first frame of the target video; supplied by the user's image-to-video workflow)",
+                "reference": "<Picture 1>",
+                "content_url": "",
+                "frames": [],
+                "conditioning": "First frame",
+            }
+        ]
+
+    if mode == "refine":
+        instruction = (
+            refine_instruction.strip()
+            if refine_instruction and refine_instruction.strip()
+            else "Polish and clarify the prompt while preserving the scene, timeline, speakers, sound and intent."
+        )
+        assembled = assemble_refinement(
+            {
+                "mode": upstream_mode,
+                "creative_brief": base_input,
+                "duration_seconds": duration,
+                "aspect_ratio": "16:9",
+                "current_prompt": base_input,
+                "instruction": instruction,
+                "media_manifest": {"assets": manifest_assets, "valid": True},
+                "system_prompt_override": override,
+            },
+            None,
+        )
+    else:
+        brief = base_input
+        if style:
+            style_desc = PROMPT_STYLE_KEYWORDS.get(style, "")
+            brief += f"\n\nStyle requested: {style}" + (
+                f" ({style_desc})" if style_desc else ""
+            )
+        want_scene = randomize or scene_mode in ("random", "creative")
+        if want_scene:
+            try:
+                from generation.prompt_scene import (
+                    roll_scene,
+                    scene_brief,
+                    scene_from_picks,
+                )
+
+                if scene_mode == "creative":
+                    picks = await _pick_scene_values(
+                        base_input,
+                        model,
+                        f"Style requested: {style}" if style else "No specific style",
+                    )
+                    rolled_scene = (
+                        scene_from_picks(picks, seed=scene_seed, duration_s=duration)
+                        if picks
+                        else None
+                    )
+                    if rolled_scene is None:
+                        logger.warning(
+                            "⚠️ Creative scene pick failed, falling back to a dice roll"
+                        )
+                if rolled_scene is None:
+                    rolled_scene = roll_scene(seed=scene_seed, duration_s=duration)
+                brief = f"{brief}\n\n{scene_brief(rolled_scene)}"
+                logger.info(
+                    f"🎲 Rolled H3 scene: {len(rolled_scene['shots'])} shots, "
+                    f"place={rolled_scene['place']!r}, style={rolled_scene['style_pack']!r}"
+                )
+            except Exception as exc:  # noqa: BLE001 - randomizing must never break the call
+                logger.warning(f"⚠️ Scene roll failed, continuing without it: {exc}")
+        assembled = assemble_request(
+            {
+                "mode": upstream_mode,
+                "creative_brief": brief,
+                "duration_seconds": duration,
+                "aspect_ratio": "16:9",
+                "media_manifest": {"assets": manifest_assets, "valid": True},
+                "system_prompt_override": override,
+            }
+        )
+
+    messages = guardian_messages(assembled["messages"])
+    try:
+        await _prepare_guardian_inference()
+        response = await _guardian_chat_completion(
+            messages,
+            model,
+            temperature=temperature if temperature is not None else 1.0,
+            top_p=0.95,
+            seed=seed,
+        )
+    except Exception as error:  # noqa: BLE001 - caller falls back to template mode
+        logger.warning(f"⚠️ H3 Writer prompt generation failed: {error}")
+        return None
+    prompt = (response.get("content") or "").strip()
+    if not prompt:
+        logger.warning("⚠️ H3 Writer returned an empty prompt")
+        return None
+    if response.get("finish_reason") == "length":
+        logger.warning("⚠️ H3 Writer reached its output limit before finishing")
+        return None
+    return {
+        "prompt": prompt,
+        "negative_prompt": "",
+        "motion_prompt": "",
+        "llm_model": model,
+        "llm_used": True,
+        "scene": rolled_scene,
+    }
+
+
 async def generate_prompt_with_llm(
     base_input: str,
     style: Optional[str],
@@ -9034,17 +9271,24 @@ async def generate_prompt_with_llm(
     is_h3 = target_model == TARGET_MINIMAX_H3
 
     # Load admin-configurable settings
-    ai_settings = load_ai_settings()
-    # Support legacy 'ollama_model' key during migration. The H3 prompt skill
-    # pins its own model (Huihui-Qwen3.5-9B via the Guardian 14700K route)
-    # unless the caller explicitly overrides it.
-    model = (
-        model_override
-        or (H3_PROMPT_MODEL if is_h3 else None)
-        or ai_settings.get("llm_model")
-        or ai_settings.get("ollama_model")
-        or GUARDIAN_MODEL
-    )
+    settings = load_ai_settings()
+    if is_h3:
+        return await _generate_h3_prompt_with_writer(
+            base_input,
+            style,
+            mode,
+            refine_instruction=refine_instruction,
+            nsfw_intensity=nsfw_intensity,
+            target_i2v=target_i2v,
+            randomize=randomize,
+            scene_seed=scene_seed,
+            duration_s=float(duration_s),
+            temperature=temperature,
+            llm_seed=llm_seed,
+            scene_mode=scene_mode,
+            model=model_override or _effective_h3_prompt_model(settings),
+        )
+    model = model_override or _effective_llm_model(settings)
 
     style_desc = PROMPT_STYLE_KEYWORDS.get(style, "") if style else ""
     style_context = (
@@ -9060,97 +9304,7 @@ async def generate_prompt_with_llm(
     rolled_scene: Optional[dict] = None
 
     # Use different system prompt and user prompt based on mode
-    if is_h3:
-        system_prompt = DEFAULT_H3_PROMPT_SYSTEM
-        if nsfw_intensity and nsfw_intensity >= 1:
-            nsfw_level = max(1, min(5, nsfw_intensity))
-            level_desc = (
-                "suggestive/sensual"
-                if nsfw_level == 1
-                else "softcore erotic"
-                if nsfw_level == 2
-                else "full nudity"
-                if nsfw_level == 3
-                else "hardcore explicit"
-                if nsfw_level == 4
-                else "extreme/no limits"
-            )
-            system_prompt += DEFAULT_H3_NSFW_ADDENDUM.format(
-                level=nsfw_level, level_desc=level_desc
-            )
-        if mode == "refine":
-            instruction_part = ""
-            if refine_instruction and refine_instruction.strip():
-                instruction_part = (
-                    f"\nUser wants these specific changes: {refine_instruction.strip()}"
-                )
-            user_prompt = f"""Refine the following MiniMax-H3 prompt. Keep it in the exact H3-Context-IR format (three sections in fixed order) and preserve the original scene and intent.{instruction_part}
-
-Original prompt: \"{base_input}\"
-{style_context}
-
-Generate as JSON."""
-        else:
-            i2v_instruction = ""
-            if target_i2v:
-                i2v_instruction = (
-                    "IMAGE-TO-VIDEO: the input image is the first keyframe of the video. "
-                    'Prepend the mandatory first line — "For the target video, at 0.00 '
-                    "seconds into the target video, <Picture 1> (from [Shot 1]) is fully "
-                    'referenced." — followed by a blank line, then develop the action '
-                    "from that anchor."
-                )
-            scene_block = ""
-            want_scene = randomize or scene_mode in ("random", "creative")
-            if want_scene:
-                try:
-                    from generation.prompt_scene import (
-                        roll_scene,
-                        scene_brief,
-                        scene_from_picks,
-                    )
-
-                    if scene_mode == "creative":
-                        picks = await _pick_scene_values(
-                            base_input, model, style_context
-                        )
-                        rolled_scene = (
-                            scene_from_picks(
-                                picks, seed=scene_seed, duration_s=duration_s
-                            )
-                            if picks
-                            else None
-                        )
-                        if rolled_scene is None:
-                            logger.warning(
-                                "⚠️ Creative scene pick failed, falling back to a dice roll"
-                            )
-                    if rolled_scene is None:
-                        rolled_scene = roll_scene(
-                            seed=scene_seed, duration_s=duration_s
-                        )
-                    scene_block = (
-                        "\n\n" + scene_brief(rolled_scene) + "\n"
-                        "Follow this structure shot for shot; write it in "
-                        "H3-Context-IR with the three sections in fixed order."
-                    )
-                    logger.info(
-                        f"🎲 Rolled H3 scene: {len(rolled_scene['shots'])} shots, "
-                        f"place={rolled_scene['place']!r}, style={rolled_scene['style_pack']!r}"
-                    )
-                except Exception as exc:  # noqa: BLE001 - randomizing must never break the call
-                    logger.warning(f"⚠️ Scene roll failed, continuing without it: {exc}")
-
-            user_prompt = f"""Create a UNIQUE MiniMax-H3 video+audio prompt in H3-Context-IR format. Seed: {random_seed}
-
-Input/idea: "{base_input}"
-{style_context}
-{motion_context}
-Requested duration: about {duration_s:.0f} seconds — the described timeline must exactly cover the duration (4-15 s range).
-{i2v_instruction}{scene_block}
-
-Generate as JSON."""
-    elif nsfw_intensity and nsfw_intensity >= 1:
+    if nsfw_intensity and nsfw_intensity >= 1:
         nsfw_level = max(1, min(5, nsfw_intensity))
         system_prompt = DEFAULT_NSFW_PROMPT_SYSTEM
         user_prompt = f"""Create an EXPLICIT NSFW prompt at intensity level {nsfw_level}/5. Seed: {random_seed}
@@ -9177,7 +9331,7 @@ Original prompt: \"{base_input}\"
 
 Generate as JSON."""
     else:
-        system_prompt = ai_settings.get("prompt_system", DEFAULT_PROMPT_SYSTEM)
+        system_prompt = settings.get("prompt_system", DEFAULT_PROMPT_SYSTEM)
 
         # Different creative directions to push variety
         creative_directions = [
@@ -9368,6 +9522,41 @@ def generate_prompt_template(
     }
 
 
+async def _process_prompt_writer_job(request_data: dict) -> dict:
+    """Run one H3 Prompt Writer job through the vendored Writer pipeline."""
+    from generation.prompt_writer.pipeline import WriterDependencies, run_writer_job
+
+    settings = load_ai_settings()
+    model = request_data.get("model") or _effective_h3_prompt_model(settings)
+    user_id = request_data.get("user_id") or ""
+
+    async def complete(
+        messages, model, *, temperature=1.0, max_tokens=None, purpose="generation"
+    ):
+        await _prepare_guardian_inference()
+        return await _guardian_chat_completion(
+            messages,
+            model,
+            temperature=temperature,
+            top_p=0.95,
+            max_tokens=max_tokens,
+        )
+
+    async def analyze_image(image_base64, prompt, *, system_message=None):
+        return await analyze_image_with_vision(
+            image_base64, prompt, system_message=system_message
+        )
+
+    def load_media(user_id, media_type, filename):
+        storage = get_storage_client()
+        return storage.get_user_media(user_id, media_type, filename)
+
+    deps = WriterDependencies(
+        complete=complete, analyze_image=analyze_image, load_media=load_media
+    )
+    return await run_writer_job(request_data, model, deps, user_id)
+
+
 async def _process_llm_job(request_data: dict) -> dict | None:
     """
     Process a single LLM prompt enhancement job.
@@ -9375,6 +9564,9 @@ async def _process_llm_job(request_data: dict) -> dict | None:
 
     Returns result dict on success, None on failure.
     """
+    if request_data.get("task") == "prompt_writer":
+        return await _process_prompt_writer_job(request_data)
+
     base_input = request_data["input"]
     style = request_data.get("style")
     mode = request_data.get("mode", "expand")
@@ -9504,7 +9696,7 @@ async def generate_prompt(request: Request, user: User = Depends(get_current_use
 
     # Async queue path (preferred)
     if llm_queue_manager:
-        job = llm_queue_manager.submit(request_data)
+        job = llm_queue_manager.submit(request_data, user_id=user.id)
         return {
             "status": "queued",
             "job_id": job.job_id,
@@ -9558,7 +9750,9 @@ async def generate_prompt_compare(
     results = []
     if llm_queue_manager:
         for model in models:
-            job = llm_queue_manager.submit({**base_request, "model": model})
+            job = llm_queue_manager.submit(
+                {**base_request, "model": model}, user_id=user.id
+            )
             results.append(
                 {
                     "model": model,
@@ -9573,7 +9767,6 @@ async def generate_prompt_compare(
         result = await _process_llm_job({**base_request, "model": model})
         results.append({"model": model, "result": result})
     return {"status": "done", "jobs": results}
-    return {"status": "completed", "job_id": "sync", "queue_position": 0, **result}
 
 
 @app.get("/llm-job/{job_id}")
@@ -9594,60 +9787,133 @@ async def get_llm_job(job_id: str, user: User = Depends(get_current_user)):
     job = llm_queue_manager.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found or expired")
+    if job.user_id and job.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Job not found or expired")
 
     return job.to_dict()
+
+
+class PromptWriterReference(BaseModel):
+    """One uploaded reference for the H3 Prompt Writer."""
+
+    kind: str
+    url: str
+    role: Optional[str] = None
+    name: Optional[str] = None
+
+
+class PromptWriterGenerateRequest(BaseModel):
+    """JSON body for POST /v2/prompt-writer/generate."""
+
+    mode: str
+    brief: str
+    duration_s: Optional[float] = None
+    aspect_ratio: Optional[str] = None
+    references: List[PromptWriterReference] = []
+    model: Optional[str] = None
+    refine_instruction: Optional[str] = None
+    base_prompt: Optional[str] = None
+    # Optional extensions (the UI contract allows extra fields).
+    lyrics: Optional[str] = None
+    chunks: Optional[List[Any]] = None
+    sequence_instructions: Optional[str] = None
+    output_format: Optional[str] = None
+    use_music_brief: Optional[bool] = None
+
+
+async def _available_guardian_model_ids() -> List[str]:
+    """List Guardian model ids without failing the endpoint when unreachable."""
+    try:
+        async with httpx.AsyncClient(
+            timeout=5.0, headers=_guardian_headers()
+        ) as client:
+            response = await client.get(f"{GUARDIAN_BASE}/v1/models")
+            if response.status_code == 200:
+                data = response.json().get("data", [])
+                return [
+                    model.get("id", "")
+                    for model in data
+                    if isinstance(model, dict) and model.get("id")
+                ]
+    except Exception as error:  # noqa: BLE001 - modes falls back to configured defaults
+        logger.debug(f"Guardian model listing unavailable for /modes: {error}")
+    return []
+
+
+@app.get("/v2/prompt-writer/modes")
+async def prompt_writer_modes(user: User = Depends(get_current_user)):
+    """List the implemented H3 Prompt Writer modes, limits and prompt models."""
+    from generation.prompt_writer.catalog import select_writer_models
+    from generation.prompt_writer.modes import modes_payload
+
+    settings = load_ai_settings()
+    default_model = _effective_h3_prompt_model(settings)
+    available_ids = await _available_guardian_model_ids()
+    models = select_writer_models(available_ids, default_model)
+    return modes_payload(models, default_model)
+
+
+@app.post("/v2/prompt-writer/generate")
+async def prompt_writer_generate(
+    req: PromptWriterGenerateRequest, user: User = Depends(get_current_user)
+):
+    """Submit an H3 Prompt Writer job through the shared LLM queue."""
+    from generation.prompt_writer.errors import AssemblyError as WriterAssemblyError
+    from generation.prompt_writer.modes import validate_writer_request
+
+    if not llm_queue_manager:
+        raise HTTPException(status_code=503, detail="LLM queue not available")
+    try:
+        normalized = validate_writer_request(req.model_dump())
+    except WriterAssemblyError as error:
+        raise HTTPException(status_code=400, detail=error.message)
+    request_data = {
+        "task": "prompt_writer",
+        **normalized,
+        "user_id": user.id,
+    }
+    job = llm_queue_manager.submit(request_data, user_id=user.id)
+    return {"job_id": job.job_id, "queue_position": job.queue_position}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Image Analysis with Vision LLM (via Guardian proxy)
 # ─────────────────────────────────────────────────────────────────────────────
 
-VISION_MODEL = os.getenv("VISION_MODEL", "Huihui-gemma-4-26B-A4B-it-abliterated")
+VISION_MODEL = ai_settings.env_vision_model()
 
 
-async def analyze_image_with_vision(
-    image_base64: str,
-    custom_prompt: str = None,
-    model_override: Optional[str] = None,
-    max_tokens: Optional[int] = None,
-    system_message: Optional[str] = None,
-    temperature: Optional[float] = None,
-) -> str:
-    """
-    Use a vision LLM via Guardian proxy to analyze an image and return a description.
-    Uses OpenAI /v1/chat/completions multimodal format (required for llama.cpp).
-
-    Args:
-        image_base64: Base64 encoded image data
-        custom_prompt: Optional custom prompt for the analysis
-        model_override: Guardian model ID to use; falls back to VISION_MODEL env var
-        max_tokens: Optional response cap; None = no limit (models run until EOS)
-
-    Returns:
-        Text description of the image
-    """
-
-    analysis_prompt = (
-        custom_prompt
-        or "Describe this image in detail. Focus on: the main subject, their appearance, clothing, pose, expression, the setting/background, lighting, colors, and overall mood. Be specific and descriptive."
-    )
-    vision_model = model_override or VISION_MODEL
-
-    # Detect actual image MIME type from base64 header bytes
+def _detect_image_mime(image_base64: str) -> str:
+    """Detect the MIME type from the first decoded bytes of a base64 image."""
     import base64 as _b64detect
 
     try:
         raw_header = _b64detect.b64decode(image_base64[:16])
         if raw_header[:8] == b"\x89PNG\r\n\x1a\n":
-            img_mime = "image/png"
-        elif raw_header[:3] == b"\xff\xd8\xff":
-            img_mime = "image/jpeg"
-        elif raw_header[:4] == b"RIFF" and raw_header[8:12] == b"WEBP":
-            img_mime = "image/webp"
-        else:
-            img_mime = "image/jpeg"  # safe default
-    except Exception:
-        img_mime = "image/jpeg"
+            return "image/png"
+        if raw_header[:3] == b"\xff\xd8\xff":
+            return "image/jpeg"
+        if raw_header[:4] == b"RIFF" and raw_header[8:12] == b"WEBP":
+            return "image/webp"
+    except Exception:  # noqa: BLE001 - fall back to a safe default MIME type
+        pass
+    return "image/jpeg"
+
+
+async def analyze_vision_content(
+    content: List[dict],
+    *,
+    model_override: Optional[str] = None,
+    max_tokens: Optional[int] = None,
+    system_message: Optional[str] = None,
+    temperature: Optional[float] = None,
+) -> str:
+    """Send OpenAI-style multimodal content blocks to Guardian vision.
+
+    Reusable by image analysis, multi-image requests, and the Prompt Writer's
+    reference analysis. No provider-specific code beyond Guardian's chat API.
+    """
+    vision_model = model_override or _effective_vision_model()
 
     # Wait for ComfyUI to finish any active generation before vision LLM call
     from guardian_client import (
@@ -9661,21 +9927,7 @@ async def analyze_image_with_vision(
     messages = []
     if system_message:
         messages.append({"role": "system", "content": system_message})
-    messages.append(
-        {
-            "role": "user",
-            "content": [
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:{img_mime};base64,{image_base64}"},
-                },
-                {
-                    "type": "text",
-                    "text": analysis_prompt,
-                },
-            ],
-        }
-    )
+    messages.append({"role": "user", "content": content})
 
     vision_request_body = {
         "model": vision_model,
@@ -9686,7 +9938,6 @@ async def analyze_image_with_vision(
         # Explicit opt-in cap only — default is no token limit
         vision_request_body["max_tokens"] = max_tokens
 
-    # Retry loop for 503 (Guardian loading model after VRAM free)
     max_retries = 3
     retry_delay = 15
 
@@ -9700,12 +9951,14 @@ async def analyze_image_with_vision(
                     json=vision_request_body,
                 )
 
-                if response.status_code == 503 and attempt < max_retries - 1:
+                if (
+                    response.status_code in (502, 503, 504)
+                    and attempt < max_retries - 1
+                ):
                     logger.info(
-                        f"⏳ Guardian 503 (vision model loading), retry {attempt + 1}/{max_retries} in {retry_delay}s..."
+                        f"⏳ Guardian {response.status_code} (vision model loading), "
+                        f"retry {attempt + 1}/{max_retries} in {retry_delay}s..."
                     )
-                    import asyncio
-
                     await asyncio.sleep(retry_delay)
                     continue
 
@@ -9719,13 +9972,25 @@ async def analyze_image_with_vision(
         except httpx.ConnectError:
             logger.warning("Guardian not available for vision analysis")
             raise HTTPException(status_code=503, detail="Vision model not available")
-        except Exception as e:
-            if "503" in str(e) and attempt < max_retries - 1:
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            if status in (502, 503, 504) and attempt < max_retries - 1:
                 logger.info(
-                    f"⏳ Guardian 503 (vision), retry {attempt + 1}/{max_retries} in {retry_delay}s..."
+                    f"⏳ Guardian {status} (vision), retry {attempt + 1}/{max_retries} in {retry_delay}s..."
                 )
-                import asyncio
-
+                await asyncio.sleep(retry_delay)
+                continue
+            logger.error(f"Vision analysis failed: {error}")
+            raise HTTPException(
+                status_code=500, detail=f"Vision analysis failed: {status}"
+            )
+        except Exception as e:
+            if attempt < max_retries - 1 and any(
+                code in str(e) for code in ("502", "503", "504")
+            ):
+                logger.info(
+                    f"⏳ Guardian gateway error (vision), retry {attempt + 1}/{max_retries} in {retry_delay}s..."
+                )
                 await asyncio.sleep(retry_delay)
                 continue
             logger.error(f"Vision analysis failed: {e}")
@@ -9736,6 +10001,72 @@ async def analyze_image_with_vision(
     raise HTTPException(
         status_code=503,
         detail="Vision model still loading after retries — try again in a moment",
+    )
+
+
+async def analyze_image_with_vision(
+    image_base64: str,
+    custom_prompt: str = None,
+    model_override: Optional[str] = None,
+    max_tokens: Optional[int] = None,
+    system_message: Optional[str] = None,
+    temperature: Optional[float] = None,
+) -> str:
+    """Analyze one base64 image with Guardian vision; returns the text answer."""
+    analysis_prompt = (
+        custom_prompt
+        or "Describe this image in detail. Focus on: the main subject, their appearance, clothing, pose, expression, the setting/background, lighting, colors, and overall mood. Be specific and descriptive."
+    )
+    img_mime = _detect_image_mime(image_base64)
+    content = [
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:{img_mime};base64,{image_base64}"},
+        },
+        {"type": "text", "text": analysis_prompt},
+    ]
+    return await analyze_vision_content(
+        content,
+        model_override=model_override,
+        max_tokens=max_tokens,
+        system_message=system_message,
+        temperature=temperature,
+    )
+
+
+async def analyze_images_with_vision(
+    images: List[str],
+    custom_prompt: str = None,
+    model_override: Optional[str] = None,
+    max_tokens: Optional[int] = None,
+    system_message: Optional[str] = None,
+    temperature: Optional[float] = None,
+) -> str:
+    """Analyze several base64 images in one Guardian multimodal request."""
+    if not images:
+        raise HTTPException(status_code=400, detail="At least one image is required")
+    content: List[dict] = []
+    for image_base64 in images:
+        img_mime = _detect_image_mime(image_base64)
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{img_mime};base64,{image_base64}"},
+            }
+        )
+    content.append(
+        {
+            "type": "text",
+            "text": custom_prompt
+            or "Describe these images in detail, in the order they were supplied. For each image cover the main subject, appearance, pose, setting, lighting, colours and mood.",
+        }
+    )
+    return await analyze_vision_content(
+        content,
+        model_override=model_override,
+        max_tokens=max_tokens,
+        system_message=system_message,
+        temperature=temperature,
     )
 
 
@@ -9782,13 +10113,8 @@ async def generate_i2v_prompt_from_description(
     """
     import random
 
-    ai_settings = load_ai_settings()
-    # Support legacy 'ollama_model' key during migration
-    model = (
-        ai_settings.get("llm_model")
-        or ai_settings.get("ollama_model")
-        or GUARDIAN_MODEL
-    )
+    settings = load_ai_settings()
+    model = _effective_llm_model(settings)
 
     system_prompt = I2V_NSFW_SCENE_SYSTEM_PROMPT if nsfw else I2V_SCENE_SYSTEM_PROMPT
 
@@ -9953,7 +10279,7 @@ async def analyze_image(
 
     return {
         "description": description,
-        "model": VISION_MODEL,
+        "model": _effective_vision_model(),
     }
 
 
@@ -9978,7 +10304,7 @@ async def analyze_and_generate(
         image_data = image_data.split(",", 1)[1]
 
     # Step 1: Analyze image with vision model
-    logger.info(f"🔮 Analyzing image with {VISION_MODEL}...")
+    logger.info(f"🔮 Analyzing image with {_effective_vision_model()}...")
     description = await analyze_image_with_vision(image_data)
     logger.info(f"📝 Image description: {description[:100]}...")
 
@@ -9991,7 +10317,7 @@ async def analyze_and_generate(
         "prompt": prompts["prompt"],
         "negative_prompt": prompts["negative_prompt"],
         "motion_prompt": prompts["motion_prompt"],
-        "vision_model": VISION_MODEL,
+        "vision_model": _effective_vision_model(),
         "nsfw": request.nsfw,
     }
 
@@ -10000,6 +10326,9 @@ async def analyze_and_generate(
 async def guardian_status():
     """Check Guardian proxy availability and available models"""
 
+    settings = load_ai_settings()
+    h3_model = _effective_h3_prompt_model(settings)
+    vision_model = _effective_vision_model(settings)
     try:
         async with httpx.AsyncClient(
             timeout=5.0, headers=_guardian_headers()
@@ -10014,6 +10343,10 @@ async def guardian_status():
                 "base_url": GUARDIAN_BASE,
                 "configured_model": GUARDIAN_MODEL,
                 "model_available": GUARDIAN_MODEL in model_ids,
+                "h3_prompt_model": h3_model,
+                "h3_prompt_model_available": h3_model in model_ids,
+                "vision_model": vision_model,
+                "vision_model_available": vision_model in model_ids,
                 "models": model_ids[:20],
             }
     except Exception as e:
@@ -10021,15 +10354,10 @@ async def guardian_status():
             "available": False,
             "base_url": GUARDIAN_BASE,
             "configured_model": GUARDIAN_MODEL,
+            "h3_prompt_model": h3_model,
+            "vision_model": vision_model,
             "error": "Guardian status check failed",
         }
-
-
-# Keep the old /ollama/status route as an alias for backward compat
-@app.get("/ollama/status")
-async def ollama_status():
-    """Deprecated: use /guardian/status instead"""
-    return await guardian_status()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

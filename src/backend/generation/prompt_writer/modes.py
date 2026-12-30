@@ -1,0 +1,422 @@
+"""Public contract for Oelala's H3 Prompt Writer modes.
+
+The mode ids in this module are the v2 API contract. Internally each maps to the
+vendored upstream Writer mode (T2VA, Reference, H3Image, ...).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+from .assembly import ASPECT_RATIOS
+from .errors import AssemblyError
+
+
+DEFAULT_DURATION_S = 5
+MAX_DURATION_S = 15
+DEFAULT_ASPECT_RATIO = "16:9"
+ASPECT_RATIO_ORDER = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "3:2", "2:3")
+KIND_FOLDER = {"image": "images", "video": "videos", "audio": "audio"}
+FOLDER_KIND = {value: key for key, value in KIND_FOLDER.items()}
+
+
+@dataclass(frozen=True)
+class ModeSpec:
+    id: str
+    label: str
+    family: str
+    upstream_mode: str | None
+    requires_images: int
+    max_images: int
+    max_videos: int
+    max_audios: int
+    max_total: int
+    supports_duration: bool
+    supports_aspect: bool
+    image_task: str | None = None
+
+
+MODE_SPECS: tuple[ModeSpec, ...] = (
+    ModeSpec(
+        "h3_video_t2va",
+        "H3 Video · Text to Video + Audio",
+        "h3_video",
+        "T2VA",
+        0,
+        0,
+        0,
+        0,
+        0,
+        True,
+        True,
+    ),
+    ModeSpec(
+        "h3_video_i2va",
+        "H3 Video · Opening image (I2VA)",
+        "h3_video",
+        "I2VA",
+        1,
+        1,
+        0,
+        0,
+        1,
+        True,
+        True,
+    ),
+    ModeSpec(
+        "h3_video_fl2va",
+        "H3 Video · First and last frame (FL2VA)",
+        "h3_video",
+        "FL2VA",
+        2,
+        2,
+        0,
+        0,
+        2,
+        True,
+        True,
+    ),
+    ModeSpec(
+        "h3_video_l2va",
+        "H3 Video · Closing image (L2VA)",
+        "h3_video",
+        "L2VA",
+        1,
+        1,
+        0,
+        0,
+        1,
+        True,
+        True,
+    ),
+    ModeSpec(
+        "h3_video_reference",
+        "H3 Video · Reference (images, video, audio)",
+        "h3_video",
+        "Reference",
+        0,
+        9,
+        3,
+        3,
+        12,
+        True,
+        True,
+    ),
+    ModeSpec(
+        "h3_image",
+        "H3 Image · Text to image",
+        "h3_image",
+        "H3Image",
+        0,
+        4,
+        0,
+        0,
+        4,
+        False,
+        False,
+        image_task="describe",
+    ),
+    ModeSpec(
+        "h3_image_edit",
+        "H3 Image · Edit a photo",
+        "h3_image",
+        "H3Image",
+        1,
+        4,
+        0,
+        0,
+        4,
+        False,
+        False,
+        image_task="edit",
+    ),
+    ModeSpec(
+        "sequence",
+        "Sequence · Timed clip prompts",
+        "sequence",
+        None,
+        0,
+        9,
+        3,
+        3,
+        12,
+        True,
+        True,
+    ),
+    ModeSpec(
+        "music3",
+        "Music 3 · Structured Caption",
+        "music3",
+        "Music3",
+        0,
+        0,
+        0,
+        0,
+        0,
+        False,
+        False,
+    ),
+    ModeSpec(
+        "music3_lyrics",
+        "Music 3 · Lyrics",
+        "music3",
+        None,
+        0,
+        0,
+        0,
+        0,
+        0,
+        False,
+        False,
+    ),
+)
+
+MODES: dict[str, ModeSpec] = {spec.id: spec for spec in MODE_SPECS}
+
+
+def mode_descriptor(spec: ModeSpec) -> dict[str, Any]:
+    return {
+        "id": spec.id,
+        "label": spec.label,
+        "family": spec.family,
+        "requires_images": spec.requires_images,
+        "max_images": spec.max_images,
+        "max_videos": spec.max_videos,
+        "max_audios": spec.max_audios,
+        "max_total": spec.max_total,
+        "supports_duration": spec.supports_duration,
+        "supports_aspect": spec.supports_aspect,
+    }
+
+
+def modes_payload(models: list[dict[str, str]], default_model: str) -> dict[str, Any]:
+    ratios = [ratio for ratio in ASPECT_RATIO_ORDER if ratio in ASPECT_RATIOS]
+    ratios.extend(sorted(ASPECT_RATIOS - set(ratios)))
+    return {
+        "modes": [mode_descriptor(spec) for spec in MODE_SPECS],
+        "aspect_ratios": ratios,
+        "default_duration_s": DEFAULT_DURATION_S,
+        "max_duration_s": MAX_DURATION_S,
+        "models": models,
+        "default_model": default_model,
+    }
+
+
+def _invalid(message: str, field: str | None = None) -> AssemblyError:
+    return AssemblyError(
+        "INVALID_REQUEST", message, {"field": field} if field else None
+    )
+
+
+def parse_user_media_url(url: Any, kind: str) -> tuple[str, str]:
+    """Split a stable ``/user/media/<plural>/<filename>`` URL for one kind."""
+    if not isinstance(url, str) or not url.strip():
+        raise _invalid(
+            "A valid /user/media reference URL is required.", "references.url"
+        )
+    expected_folder = KIND_FOLDER.get(kind)
+    if expected_folder is None:
+        raise _invalid(
+            "Reference kind must be image, video, or audio.", "references.kind"
+        )
+    prefix = "/user/media/"
+    if not url.startswith(prefix):
+        raise _invalid("Reference URL must start with /user/media/.", "references.url")
+    remainder = url[len(prefix) :]
+    parts = remainder.split("/", 1)
+    if len(parts) != 2:
+        raise _invalid(
+            "Reference URL is missing its media type or filename.", "references.url"
+        )
+    folder, filename = parts
+    if folder != expected_folder:
+        raise _invalid(
+            f"A {kind} reference must use /user/media/{expected_folder}/.",
+            "references.url",
+        )
+    filename = filename.split("?", 1)[0].split("#", 1)[0]
+    if (
+        not filename
+        or filename in {".", ".."}
+        or "/" in filename
+        or "\\" in filename
+        or any(ord(character) < 32 for character in filename)
+    ):
+        raise _invalid("Reference filename is invalid.", "references.url")
+    return expected_folder, filename
+
+
+def _validate_duration(value: Any, spec: ModeSpec) -> float | None:
+    if value is None:
+        return float(DEFAULT_DURATION_S) if spec.supports_duration else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _invalid("duration_s must be a number between 1 and 15.", "duration_s")
+    if not math.isfinite(value) or not 1 <= value <= MAX_DURATION_S:
+        raise _invalid(
+            f"duration_s must be between 1 and {MAX_DURATION_S} seconds.", "duration_s"
+        )
+    return float(value)
+
+
+def _validate_aspect(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or value not in ASPECT_RATIOS:
+        raise _invalid("The selected aspect ratio is not supported.", "aspect_ratio")
+    return value
+
+
+def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
+    """Validate the v2 generate body and return a normalized request dict."""
+    mode = data.get("mode")
+    spec = MODES.get(mode) if isinstance(mode, str) else None
+    if spec is None:
+        raise _invalid("Unknown prompt-writer mode.", "mode")
+
+    brief = data.get("brief")
+    if not isinstance(brief, str):
+        raise _invalid("brief is required.", "brief")
+    brief = brief.strip()
+    refine_instruction = data.get("refine_instruction")
+    if refine_instruction is not None and not isinstance(refine_instruction, str):
+        raise _invalid("refine_instruction must be text or null.", "refine_instruction")
+    refine_instruction = (
+        refine_instruction.strip() if isinstance(refine_instruction, str) else ""
+    )
+    base_prompt = data.get("base_prompt")
+    if base_prompt is not None and not isinstance(base_prompt, str):
+        raise _invalid("base_prompt must be text or null.", "base_prompt")
+    base_prompt = base_prompt.strip() if isinstance(base_prompt, str) else ""
+
+    if not brief:
+        lyrics_mode = mode == "music3_lyrics"
+        if not (
+            lyrics_mode and (base_prompt or refine_instruction or data.get("lyrics"))
+        ):
+            raise _invalid("brief is required.", "brief")
+    if refine_instruction and not base_prompt:
+        raise _invalid(
+            "base_prompt is required when refine_instruction is given.", "base_prompt"
+        )
+    if len(refine_instruction) > 2_000:
+        raise _invalid(
+            "refine_instruction cannot exceed 2,000 characters.", "refine_instruction"
+        )
+    if len(base_prompt) > 20_000:
+        raise _invalid("base_prompt cannot exceed 20,000 characters.", "base_prompt")
+
+    duration = _validate_duration(data.get("duration_s"), spec)
+    aspect = _validate_aspect(data.get("aspect_ratio"))
+    if spec.supports_aspect and aspect is None:
+        aspect = DEFAULT_ASPECT_RATIO
+
+    references = data.get("references") or []
+    if not isinstance(references, list):
+        raise _invalid("references must be a list.", "references")
+    normalized_references: list[dict[str, Any]] = []
+    counts = {"image": 0, "video": 0, "audio": 0}
+    for index, item in enumerate(references):
+        if not isinstance(item, dict):
+            raise _invalid("Every reference must be an object.", "references")
+        kind = item.get("kind")
+        if kind not in KIND_FOLDER:
+            raise _invalid(
+                f"references[{index}].kind must be image, video, or audio.",
+                "references.kind",
+            )
+        folder, filename = parse_user_media_url(item.get("url"), kind)
+        role = item.get("role")
+        name = item.get("name")
+        if role is not None and not isinstance(role, str):
+            raise _invalid(
+                f"references[{index}].role must be text or null.", "references.role"
+            )
+        if name is not None and not isinstance(name, str):
+            raise _invalid(
+                f"references[{index}].name must be text or null.", "references.name"
+            )
+        counts[kind] += 1
+        normalized_references.append(
+            {
+                "kind": kind,
+                "url": item["url"],
+                "folder": folder,
+                "filename": filename,
+                "role": role.strip()
+                if isinstance(role, str) and role.strip()
+                else None,
+                "name": name.strip()
+                if isinstance(name, str) and name.strip()
+                else None,
+            }
+        )
+
+    if counts["image"] > spec.max_images:
+        raise _invalid(
+            f"{spec.label} accepts at most {spec.max_images} image reference(s).",
+            "references",
+        )
+    if counts["video"] > spec.max_videos:
+        raise _invalid(
+            f"{spec.label} accepts at most {spec.max_videos} video reference(s).",
+            "references",
+        )
+    if counts["audio"] > spec.max_audios:
+        raise _invalid(
+            f"{spec.label} accepts at most {spec.max_audios} audio reference(s).",
+            "references",
+        )
+    if len(normalized_references) > spec.max_total:
+        raise _invalid(
+            f"{spec.label} accepts at most {spec.max_total} reference(s) in total.",
+            "references",
+        )
+    if counts["image"] < spec.requires_images:
+        raise _invalid(
+            f"{spec.label} requires {spec.requires_images} image reference(s).",
+            "references",
+        )
+
+    extra: dict[str, Any] = {}
+    lyrics = data.get("lyrics")
+    if lyrics is not None and not isinstance(lyrics, str):
+        raise _invalid("lyrics must be text or null.", "lyrics")
+    extra["lyrics"] = lyrics
+    chunks = data.get("chunks")
+    if chunks is not None:
+        if not isinstance(chunks, list) or not chunks:
+            raise _invalid("chunks must be a non-empty list.", "chunks")
+        extra["chunks"] = chunks
+    sequence_instructions = data.get("sequence_instructions")
+    if sequence_instructions is not None and not isinstance(sequence_instructions, str):
+        raise _invalid(
+            "sequence_instructions must be text or null.", "sequence_instructions"
+        )
+    extra["sequence_instructions"] = sequence_instructions
+    output_format = data.get("output_format")
+    if output_format is not None and output_format not in {"official", "compact"}:
+        raise _invalid("output_format must be official or compact.", "output_format")
+    extra["output_format"] = output_format
+    use_music_brief = data.get("use_music_brief")
+    if use_music_brief is not None and not isinstance(use_music_brief, bool):
+        raise _invalid("use_music_brief must be a boolean.", "use_music_brief")
+    extra["use_music_brief"] = use_music_brief
+
+    model = data.get("model")
+    if model is not None and not isinstance(model, str):
+        raise _invalid("model must be text or null.", "model")
+    model = model.strip() if isinstance(model, str) and model.strip() else None
+
+    return {
+        "mode": mode,
+        "brief": brief,
+        "duration_s": duration,
+        "aspect_ratio": aspect,
+        "references": normalized_references,
+        "model": model,
+        "refine_instruction": refine_instruction,
+        "base_prompt": base_prompt,
+        **extra,
+    }

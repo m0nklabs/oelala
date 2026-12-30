@@ -1,0 +1,584 @@
+"""API tests for the v2 Prompt Writer endpoints and Guardian wiring."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+BACKEND = Path(__file__).parent.parent / "src" / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+import app as app_module  # noqa: E402
+import guardian_client  # noqa: E402
+from generation.prompt_writer import pipeline  # noqa: E402
+
+
+class _User:
+    id = "user-1"
+    email = "writer@example.invalid"
+    is_admin = False
+
+
+OTHER_USER = SimpleNamespace(id="user-2", email="other@example.invalid", is_admin=False)
+
+
+def _png_bytes(color=(255, 0, 0), size=(24, 24)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _jpeg_bytes(color=(0, 128, 255), size=(64, 36)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", color=color, size=size).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+VALID_T2VA = (
+    "integrated_multimodal_description:\n"
+    "[Shot 1] A baker opens the shop at sunrise.\n\n"
+    "overall_soundscape:\nWooden shutters scrape open.\n\n"
+    "non_diegetic_music:\nN/A"
+)
+VALID_REFERENCE = (
+    "subject_definitions:\n"
+    "<Subject 1> comes from <Picture 1>.\n"
+    "<Subject 2> comes from <Video 1>.\n\n"
+    "summary:\n"
+    "[reference generation] A restrained shot.\n\n"
+    "retention_analysis:\n"
+    "<Subject 1>: fully_preserved.\n\n"
+    "detailed_description:\n"
+    "[Shot 1] A subject from <Picture 1> rests in a quiet room while a motion from <Video 1> plays.\n\n"
+    "overall_soundscape:\n"
+    "Quiet room tone.\n\n"
+    "non_diegetic_music:\n"
+    "N/A"
+)
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setattr(app_module, "AI_SETTINGS_FILE", tmp_path / "ai_settings.json")
+    monkeypatch.setenv("H3_PROMPT_MODEL", "dummy.test/h3-model")
+    monkeypatch.setenv("VISION_MODEL", "dummy.test/vision-model")
+    monkeypatch.setenv("GUARDIAN_MODEL", "dummy.test/llm-model")
+    monkeypatch.setattr(
+        guardian_client, "wait_for_comfyui_idle", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        guardian_client, "free_comfyui_vram", AsyncMock(return_value=True)
+    )
+    app_module.app.dependency_overrides[app_module.get_current_user] = lambda: _User()
+    yield TestClient(app_module.app, raise_server_exceptions=False)
+    app_module.app.dependency_overrides.pop(app_module.get_current_user, None)
+
+
+class _FakeQueue:
+    def __init__(self):
+        self.calls = []
+
+    def submit(self, request_data, user_id=None):
+        self.calls.append((request_data, user_id))
+        return SimpleNamespace(job_id="llm_testjob", queue_position=0)
+
+
+# ── /v2/prompt-writer/modes ──────────────────────────────────────────────────
+
+
+def test_modes_endpoint_returns_the_contract(client, monkeypatch):
+    monkeypatch.setattr(
+        app_module,
+        "_available_guardian_model_ids",
+        AsyncMock(
+            return_value=[
+                "ai-kvm2-local/qwen/qwen4-35b-a3b",
+                "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
+                "openrouter/paid/model",
+            ]
+        ),
+    )
+    response = client.get("/v2/prompt-writer/modes")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["default_model"] == "dummy.test/h3-model"
+    assert data["models"][0]["id"] == "dummy.test/h3-model"
+    assert "ai-kvm2-local/qwen/qwen4-35b-a3b" in [m["id"] for m in data["models"]]
+    assert "openrouter/paid/model" not in [m["id"] for m in data["models"]]
+    assert data["default_duration_s"] == 5
+    assert data["max_duration_s"] == 15
+    assert "16:9" in data["aspect_ratios"]
+    ids = [mode["id"] for mode in data["modes"]]
+    assert ids == [
+        "h3_video_t2va",
+        "h3_video_i2va",
+        "h3_video_fl2va",
+        "h3_video_l2va",
+        "h3_video_reference",
+        "h3_image",
+        "h3_image_edit",
+        "sequence",
+        "music3",
+        "music3_lyrics",
+    ]
+    for mode in data["modes"]:
+        assert set(mode) >= {
+            "id",
+            "label",
+            "family",
+            "requires_images",
+            "max_images",
+            "max_videos",
+            "max_audios",
+            "max_total",
+            "supports_duration",
+            "supports_aspect",
+        }
+    reference = next(m for m in data["modes"] if m["id"] == "h3_video_reference")
+    assert (
+        reference["max_images"],
+        reference["max_videos"],
+        reference["max_audios"],
+        reference["max_total"],
+    ) == (9, 3, 3, 12)
+
+
+def test_modes_endpoint_falls_back_when_no_guardian_models_are_listed(
+    client, monkeypatch
+):
+    monkeypatch.setattr(
+        app_module,
+        "_available_guardian_model_ids",
+        AsyncMock(return_value=[]),
+    )
+    response = client.get("/v2/prompt-writer/modes")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["models"] == [
+        {"id": "dummy.test/h3-model", "label": "H3 Model (default)"}
+    ]
+
+
+# ── /v2/prompt-writer/generate ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "body, fragment",
+    [
+        ({"mode": "nope", "brief": "x"}, "mode"),
+        ({"mode": "h3_video_t2va", "brief": " "}, "brief"),
+        ({"mode": "h3_video_t2va", "brief": "x", "duration_s": 30}, "duration_s"),
+        (
+            {"mode": "h3_video_t2va", "brief": "x", "aspect_ratio": "5:4"},
+            "aspect ratio",
+        ),
+        ({"mode": "h3_video_i2va", "brief": "x", "references": []}, "image"),
+        (
+            {
+                "mode": "h3_video_reference",
+                "brief": "x",
+                "references": [{"kind": "image", "url": "/user/media/videos/a.png"}],
+            },
+            "images",
+        ),
+        (
+            {
+                "mode": "h3_video_reference",
+                "brief": "x",
+                "references": [{"kind": "audio", "url": "/user/media/audio/a.wav"}] * 4,
+            },
+            "audio",
+        ),
+        (
+            {"mode": "h3_video_t2va", "brief": "x", "refine_instruction": "slower"},
+            "base_prompt",
+        ),
+        (
+            {
+                "mode": "h3_video_t2va",
+                "brief": "x",
+                "references": [{"kind": "smell", "url": "/user/media/audio/a.wav"}],
+            },
+            "kind",
+        ),
+    ],
+)
+def test_generate_validates_the_contract(client, monkeypatch, body, fragment):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    response = client.post("/v2/prompt-writer/generate", json=body)
+    assert response.status_code == 400
+    assert fragment.lower() in response.json()["detail"].lower()
+    assert fake_queue.calls == []
+
+
+def test_generate_submits_the_job_with_user_scope(client, monkeypatch):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={
+            "mode": "h3_video_i2va",
+            "brief": "  Continue from the photo.  ",
+            "duration_s": 6,
+            "aspect_ratio": "9:16",
+            "references": [
+                {
+                    "kind": "image",
+                    "url": "/user/media/images/a.png",
+                    "role": "first frame",
+                }
+            ],
+            "model": "dummy.test/override",
+            "refine_instruction": None,
+            "base_prompt": None,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {"job_id": "llm_testjob", "queue_position": 0}
+    request_data, user_id = fake_queue.calls[0]
+    assert user_id == "user-1"
+    assert request_data["task"] == "prompt_writer"
+    assert request_data["mode"] == "h3_video_i2va"
+    assert request_data["brief"] == "Continue from the photo."
+    assert request_data["duration_s"] == 6.0
+    assert request_data["aspect_ratio"] == "9:16"
+    assert request_data["model"] == "dummy.test/override"
+    assert request_data["references"][0] == {
+        "kind": "image",
+        "url": "/user/media/images/a.png",
+        "folder": "images",
+        "filename": "a.png",
+        "role": "first frame",
+        "name": None,
+    }
+    assert request_data["user_id"] == "user-1"
+
+
+def test_generate_requires_the_queue(client, monkeypatch):
+    monkeypatch.setattr(app_module, "llm_queue_manager", None)
+    response = client.post(
+        "/v2/prompt-writer/generate", json={"mode": "h3_video_t2va", "brief": "x"}
+    )
+    assert response.status_code == 503
+
+
+def test_llm_job_endpoint_scopes_jobs_to_their_owner(client, monkeypatch):
+    from llm_queue import LLMQueueManager
+
+    manager = LLMQueueManager()
+    monkeypatch.setattr(app_module, "llm_queue_manager", manager)
+    job = manager.submit({"input": "x"}, user_id="user-1")
+    assert client.get(f"/llm-job/{job.job_id}").status_code == 200
+    app_module.app.dependency_overrides[app_module.get_current_user] = (
+        lambda: OTHER_USER
+    )
+    assert client.get(f"/llm-job/{job.job_id}").status_code == 404
+
+
+def test_ollama_status_alias_is_gone():
+    paths = {getattr(route, "path", "") for route in app_module.app.routes}
+    assert "/ollama/status" not in paths
+    assert "/guardian/status" in paths
+
+
+# ── Worker integration (mocked Guardian + storage) ────────────────────────────
+
+
+def _normalized_request(**overrides):
+    from generation.prompt_writer.modes import validate_writer_request
+
+    body = {
+        "mode": "h3_video_t2va",
+        "brief": "A baker opens his shop.",
+        "duration_s": 5,
+        "aspect_ratio": "16:9",
+        "references": [],
+    }
+    body.update(overrides)
+    return validate_writer_request(body)
+
+
+def test_worker_runs_t2va_through_guardian(client, monkeypatch):
+    complete = AsyncMock(
+        return_value={"content": VALID_T2VA, "finish_reason": "stop", "usage": {}}
+    )
+    monkeypatch.setattr(app_module, "_guardian_chat_completion", complete)
+    request_data = {
+        "task": "prompt_writer",
+        **_normalized_request(),
+        "user_id": "user-1",
+    }
+    result = asyncio.run(app_module._process_prompt_writer_job(request_data))
+    assert result["prompt"] == VALID_T2VA
+    assert result["mode"] == "h3_video_t2va"
+    assert result["model"] == "dummy.test/h3-model"
+    assert result["llm_used"] is True
+    assert result["negative_prompt"] == ""
+    assert result["motion_prompt"] == ""
+    assert result["references_analyzed"] == 0
+    assert result["reference_analyses"] == []
+    messages = complete.call_args.args[0]
+    assert messages[0]["role"] == "system"
+    assert "integrated_multimodal_description" in messages[0]["content"]
+    assert "A baker opens his shop." in messages[1]["content"]
+    assert complete.call_args.args[1] == "dummy.test/h3-model"
+    assert complete.call_args.kwargs["temperature"] == 1.0
+    assert complete.call_args.kwargs["top_p"] == 0.95
+
+
+def test_worker_analyzes_image_video_and_never_audio(client, monkeypatch):
+    storage_calls = []
+
+    class _FakeStorage:
+        def get_user_media(self, user_id, media_type, filename):
+            storage_calls.append((user_id, media_type, filename))
+            if media_type == "images":
+                return _png_bytes()
+            if media_type == "videos":
+                return b"video-bytes"
+            return b"audio-bytes"
+
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: _FakeStorage())
+    analyze = AsyncMock(side_effect=["A red square.", "A dancer turns left to right."])
+    monkeypatch.setattr(app_module, "analyze_image_with_vision", analyze)
+
+    def fake_extract(data, **kwargs):
+        return {
+            "duration": 3.0,
+            "frames": [{"timestamp": 0.0}, {"timestamp": 1.5}, {"timestamp": 2.9}],
+            "contact_sheet_bytes": _jpeg_bytes(),
+            "contact_sheet_width": 384,
+            "contact_sheet_height": 512,
+        }
+
+    monkeypatch.setattr(pipeline, "extract_video_frames", fake_extract)
+    complete = AsyncMock(
+        return_value={"content": VALID_REFERENCE, "finish_reason": "stop", "usage": {}}
+    )
+    monkeypatch.setattr(app_module, "_guardian_chat_completion", complete)
+    request_data = {
+        "task": "prompt_writer",
+        **_normalized_request(
+            mode="h3_video_reference",
+            brief="A red square on a table with a dancer's motion.",
+            references=[
+                {
+                    "kind": "image",
+                    "url": "/user/media/images/square.png",
+                    "name": "Square",
+                },
+                {
+                    "kind": "video",
+                    "url": "/user/media/videos/dance.mp4",
+                    "role": "motion only",
+                },
+                {"kind": "audio", "url": "/user/media/audio/wind.wav", "role": "wind"},
+            ],
+        ),
+        "user_id": "user-1",
+    }
+    result = asyncio.run(app_module._process_prompt_writer_job(request_data))
+    assert result["prompt"] == VALID_REFERENCE
+    assert result["mode"] == "h3_video_reference"
+    assert result["references_analyzed"] == 2
+    by_reference = {item["reference"]: item for item in result["reference_analyses"]}
+    assert by_reference["<Picture 1>"]["analyzed"] is True
+    assert by_reference["<Picture 1>"]["analysis"] == "A red square."
+    assert by_reference["<Video 1>"]["analyzed"] is True
+    assert by_reference["<Video 1>"]["frames"] == [0.0, 1.5, 2.9]
+    assert by_reference["<Audio 1>"]["analyzed"] is False
+    assert by_reference["<Audio 1>"]["declared_only"] is True
+    assert storage_calls == [
+        ("user-1", "images", "square.png"),
+        ("user-1", "videos", "dance.mp4"),
+        ("user-1", "audio", "wind.wav"),
+    ]
+    assert analyze.await_count == 2
+    first_prompt = analyze.await_args_list[0].args[1]
+    assert "<Picture 1>" in first_prompt
+    second_prompt = analyze.await_args_list[1].args[1]
+    assert "<Video 1>" in second_prompt
+    assert "cell 1 = 0.00s" in second_prompt
+    assert "motion only" in second_prompt
+    # Both analyses reach the Writer prompt manifest.
+    writer_user = complete.call_args.args[0][1]["content"]
+    assert "A red square." in writer_user
+    assert "A dancer turns left to right." in writer_user
+    assert "not analyzed by the local model" in writer_user
+
+
+# ── Legacy /generate-prompt H3 reroute ────────────────────────────────────────
+
+
+def test_generate_prompt_minimax_h3_routes_through_vendored_writer(client, monkeypatch):
+    complete = AsyncMock(
+        return_value={"content": VALID_T2VA, "finish_reason": "stop", "usage": {}}
+    )
+    monkeypatch.setattr(app_module, "_guardian_chat_completion", complete)
+    result = asyncio.run(
+        app_module.generate_prompt_with_llm(
+            "A baker opens his shop.",
+            "cinematic",
+            "expand",
+            False,
+            target_model="minimax_h3",
+            duration_s=5.0,
+        )
+    )
+    assert result["prompt"] == VALID_T2VA
+    assert result["negative_prompt"] == ""
+    assert result["motion_prompt"] == ""
+    assert result["llm_model"] == "dummy.test/h3-model"
+    assert result["llm_used"] is True
+    messages = complete.call_args.args[0]
+    system = messages[0]["content"]
+    assert "MiniMax H3" in system
+    assert (
+        "official_minimax_h3_guide" not in system
+    )  # collapsed into one system message
+    assert "Creative brief:" in messages[1]["content"]
+    assert "A baker opens his shop." in messages[1]["content"]
+
+
+def test_generate_prompt_minimax_h3_refine_uses_current_prompt(client, monkeypatch):
+    complete = AsyncMock(
+        return_value={"content": VALID_T2VA, "finish_reason": "stop", "usage": {}}
+    )
+    monkeypatch.setattr(app_module, "_guardian_chat_completion", complete)
+    current = "integrated_multimodal_description: [Shot 1] A baker opens his shop."
+    result = asyncio.run(
+        app_module.generate_prompt_with_llm(
+            current,
+            None,
+            "refine",
+            False,
+            refine_instruction="Make it slower.",
+            target_model="minimax_h3",
+            duration_s=5.0,
+        )
+    )
+    assert result["prompt"] == VALID_T2VA
+    user = complete.call_args.args[0][1]["content"]
+    assert "Current prompt:" in user
+    assert current in user
+    assert "Make it slower." in user
+
+
+def test_generate_prompt_minimax_h3_reports_fallback_on_guardian_failure(
+    client, monkeypatch
+):
+    monkeypatch.setattr(
+        app_module,
+        "_guardian_chat_completion",
+        AsyncMock(side_effect=RuntimeError("Guardian is not reachable")),
+    )
+    result = asyncio.run(
+        app_module._process_llm_job(
+            {
+                "input": "A baker opens his shop.",
+                "style": None,
+                "mode": "expand",
+                "include_negative": False,
+                "include_motion": False,
+                "use_llm": True,
+                "target_model": "minimax_h3",
+            }
+        )
+    )
+    assert result["llm_used"] is False
+    assert result["prompt"] == "A baker opens his shop."
+    assert result["negative_prompt"] == ""
+
+
+# ── Vision helper (multi-image + configured model) ────────────────────────────
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self.status_code = 200
+        self._payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+
+def test_vision_helpers_use_multimodal_blocks_and_the_configured_model(
+    client, monkeypatch
+):
+    saved = app_module.AI_SETTINGS_FILE
+    app_module.save_ai_settings({"vision_model": "dummy.test/vision-config"})
+    monkeypatch.setattr(
+        guardian_client, "wait_for_comfyui_idle", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        guardian_client, "free_comfyui_vram", AsyncMock(return_value=True)
+    )
+    calls = []
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None):
+            calls.append({"url": url, "json": json})
+            return _FakeResponse(
+                {
+                    "choices": [
+                        {"message": {"content": "A red square and a blue circle."}}
+                    ]
+                }
+            )
+
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", _FakeAsyncClient)
+    assert saved.exists()
+    image = base64.b64encode(_png_bytes()).decode("ascii")
+    result = asyncio.run(
+        app_module.analyze_images_with_vision(
+            [image, image], custom_prompt="Describe both images in order."
+        )
+    )
+    assert result == "A red square and a blue circle."
+    body = calls[0]["json"]
+    assert body["model"] == "dummy.test/vision-config"
+    content = body["messages"][-1]["content"]
+    image_blocks = [block for block in content if block["type"] == "image_url"]
+    assert len(image_blocks) == 2
+    assert image_blocks[0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert content[-1] == {"type": "text", "text": "Describe both images in order."}
+
+    single = asyncio.run(
+        app_module.analyze_image_with_vision(image, "What colour is it?")
+    )
+    assert single == "A red square and a blue circle."
+    assert calls[1]["json"]["model"] == "dummy.test/vision-config"
+    assert (
+        calls[1]["json"]["messages"][-1]["content"][-1]["text"] == "What colour is it?"
+    )
+
+
+def test_vision_model_defaults_fall_back_to_env_when_settings_absent(client):
+    settings = app_module.load_ai_settings()
+    assert settings["h3_prompt_model"] == "dummy.test/h3-model"
+    assert settings["vision_model"] == "dummy.test/vision-model"
+    assert app_module._effective_h3_prompt_model() == "dummy.test/h3-model"
+    assert app_module._effective_vision_model() == "dummy.test/vision-model"

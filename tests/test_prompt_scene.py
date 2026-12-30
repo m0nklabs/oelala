@@ -136,16 +136,32 @@ def test_extraction_parses_a_page(extractor, tmp_path):
 
 
 def test_h3_skill_carries_the_guards():
-    """Regression: the H3 system prompt must keep the sound/anatomy guards."""
-    source = (PROJECT_ROOT / "src" / "backend" / "app.py").read_text(encoding="utf-8")
-    assert "SOUND AND BODY GUARDS" in source
-    for phrase in (
-        "never let wet sound read as chewing",
-        "five separate fingers",
-        "Continuity carries between shots",
-        "One camera move per shot",
-    ):
-        assert phrase in source, f"H3 guard missing: {phrase}"
+    """Regression: H3 instructions live in the vendored Writer, not app.py."""
+    import sys
+
+    backend = PROJECT_ROOT / "src" / "backend"
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    from generation.prompt_writer.guides import load_guide
+    from generation.prompt_writer.system_prompts import (
+        REFERENCE_SYSTEM_WRAPPER,
+        SYSTEM_WRAPPER,
+    )
+
+    source = (backend / "app.py").read_text(encoding="utf-8")
+    assert (
+        "DEFAULT_H3_PROMPT_SYSTEM" not in source
+    ), "the simplified H3 instruction duplicate must stay removed"
+    base_guide = load_guide("base")["content"]
+    assert "integrated_multimodal_description" in base_guide
+    assert "overall_soundscape" in base_guide
+    assert "explicit user instruction first" in SYSTEM_WRAPPER
+    assert "stable ID such as (S1)" in SYSTEM_WRAPPER
+    assert "non_diegetic_music" in base_guide
+    assert "non_diegetic_music" in REFERENCE_SYSTEM_WRAPPER
+    assert "must not contribute its performer identity" in REFERENCE_SYSTEM_WRAPPER
+    assert "contact sheet" in REFERENCE_SYSTEM_WRAPPER.lower()
+    assert "retention_analysis" in load_guide("reference")["content"]
 
 
 def test_shortlist_is_bounded_and_deterministic():
@@ -172,9 +188,9 @@ def test_scene_from_picks_lands_on_the_scene_keys():
     }
     scene = scene_from_picks(picks, seed=3, duration_s=5.0)
     for dimension, (scene_key, _label) in PICK_DIMENSIONS.items():
-        assert scene[scene_key] == picks[dimension], (
-            f"{dimension} did not reach {scene_key}"
-        )
+        assert (
+            scene[scene_key] == picks[dimension]
+        ), f"{dimension} did not reach {scene_key}"
         if scene_key != dimension:
             assert dimension not in scene, f"{dimension} leaked in as its own key"
     assert scene["picked_by"] == "llm"
@@ -280,9 +296,9 @@ def test_picker_wiring_uses_the_pure_parser():
     source = (PROJECT_ROOT / "src" / "backend" / "app.py").read_text(encoding="utf-8")
     assert "parse_scene_picks(content)" in source
     assert "reasoning_content" in source, "picker must also scan the thinking field"
-    assert "Scene picker gave no usable JSON" in source, (
-        "failure needs a greppable warning"
-    )
+    assert (
+        "Scene picker gave no usable JSON" in source
+    ), "failure needs a greppable warning"
     assert "_SCENE_PICK_TIMEOUT_S" in source
 
 
