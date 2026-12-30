@@ -238,7 +238,7 @@ When touching an area, read its detail-skill:
   the per-scene list (or `None`), and `new_sequence_state` persists the top-level default.
   Per-scene LoRAs flow through `_h3_sequence_scene_request` for both the estimate and the
   runner; `GenerationRouter.filter_loras` trims excess entries to `max_loras` (no 400).
-  Evidence: per-scene H3 LoRA feature, 2026-12-30.
+  Evidence: PR #389, 2026-12-30.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
