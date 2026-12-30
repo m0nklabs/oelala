@@ -48,35 +48,68 @@ const creationKindFor = (item) => {
   return 'images'
 }
 
+const CREATION_MIME_TYPES = {
+  images: new Set(['image/png', 'image/jpeg', 'image/webp']),
+  videos: new Set([
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
+    'video/x-matroska',
+    'video/x-msvideo',
+    'video/x-m4v',
+  ]),
+  audios: new Set([
+    'audio/wav',
+    'audio/x-wav',
+    'audio/wave',
+    'audio/mpeg',
+    'audio/flac',
+    'audio/x-flac',
+    'audio/mp4',
+    'audio/x-m4a',
+    'audio/aac',
+    'audio/ogg',
+    'audio/opus',
+  ]),
+}
+
+const CREATION_EXTENSION_MIME = {
+  images: {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+  },
+  videos: {
+    mp4: 'video/mp4',
+    m4v: 'video/x-m4v',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    mkv: 'video/x-matroska',
+    avi: 'video/x-msvideo',
+  },
+  audios: {
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    flac: 'audio/flac',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    ogg: 'audio/ogg',
+    opus: 'audio/opus',
+  },
+}
+
 const creationMimeType = (blob, filename, kind) => {
+  const allowed = CREATION_MIME_TYPES[kind]
+  if (!allowed) return null
   const mime = (blob?.type || '').toLowerCase()
-  if (kind === 'images' && mime.startsWith('image/')) return mime
-  if (kind === 'videos' && mime.startsWith('video/')) return mime
-  if (kind === 'audios' && mime.startsWith('audio/')) return mime
+  if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') {
+    if (mime === 'image/jpg') return 'image/jpeg'
+    if (mime === 'audio/mp3') return 'audio/mpeg'
+    return allowed.has(mime) ? mime : null
+  }
   const ext = (filename.split('.').pop() || '').toLowerCase()
-  if (kind === 'images') {
-    if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg'
-    if (ext === 'webp') return 'image/webp'
-    return 'image/png'
-  }
-  if (kind === 'videos') {
-    if (ext === 'webm') return 'video/webm'
-    if (ext === 'mov') return 'video/quicktime'
-    if (ext === 'mkv') return 'video/x-matroska'
-    if (ext === 'avi') return 'video/x-msvideo'
-    if (ext === 'm4v') return 'video/x-m4v'
-    return 'video/mp4'
-  }
-  if (kind === 'audios') {
-    if (ext === 'wav') return 'audio/wav'
-    if (ext === 'flac') return 'audio/flac'
-    if (ext === 'm4a') return 'audio/mp4'
-    if (ext === 'aac') return 'audio/aac'
-    if (ext === 'ogg') return 'audio/ogg'
-    if (ext === 'opus') return 'audio/opus'
-    return 'audio/mpeg'
-  }
-  return mime || 'application/octet-stream'
+  return CREATION_EXTENSION_MIME[kind][ext] || null
 }
 
 const referenceKindsFor = (config) => ({
@@ -585,6 +618,7 @@ export default function VideoToVideoTool({
       kind === 'images' ? 'source.png' : kind === 'audios' ? 'source.mp3' : 'source.mp4'
     const files = []
     let failed = 0
+    let unsupported = 0
     for (const item of accepted) {
       const rawUrl = item.signed_url || item.url || ''
       if (!rawUrl) {
@@ -600,6 +634,10 @@ export default function VideoToVideoTool({
         const filename =
           item.filename || rawUrl.split('/').pop()?.split('?')[0] || fallbackName
         const type = creationMimeType(blob, filename, kind)
+        if (!type) {
+          unsupported += 1
+          continue
+        }
         files.push(new File([blob], filename, { type }))
       } catch (err) {
         failed += 1
@@ -613,6 +651,11 @@ export default function VideoToVideoTool({
     if (failed > 0) {
       warnings.push(
         `${failed} creation${failed === 1 ? '' : 's'} could not be loaded`
+      )
+    }
+    if (unsupported > 0) {
+      warnings.push(
+        `${unsupported} creation${unsupported === 1 ? '' : 's'} ignored (unsupported format)`
       )
     }
     if (warnings.length > 0) {

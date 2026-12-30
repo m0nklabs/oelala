@@ -35,9 +35,26 @@ vi.mock('../MyMediaTool', () => ({
       ],
     }
     return (
-      <button type="button" onClick={() => onSelectItems(itemsByFilter[filter] || [])}>
-        mock-add-selected
-      </button>
+      <>
+        <button type="button" onClick={() => onSelectItems(itemsByFilter[filter] || [])}>
+          mock-add-selected
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                filename:
+                  filter === 'image' ? 'bad.gif' : filter === 'video' ? 'bad.ogg' : 'bad.wma',
+                url: `/media/${filter === 'image' ? 'bad.gif' : filter === 'video' ? 'bad.ogg' : 'bad.wma'}`,
+                type: filter === 'video' ? 'video' : filter === 'audio' ? 'audio' : 'image',
+              },
+            ])
+          }
+        >
+          mock-add-unsupported
+        </button>
+      </>
     )
   },
 }))
@@ -263,5 +280,39 @@ describe('VideoToVideoTool H3 reference inputs', () => {
       ([url]) => typeof url === 'string' && url.startsWith('/media/')
     )
     expect(mediaFetches).toHaveLength(1)
+  })
+
+  it('clamps My Creations picks to the remaining total room before fetching', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(5))
+    addFiles(container, 'video/*', videos(3))
+    addFiles(container, 'audio/*', audios(3))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-selected' }))
+
+    await waitFor(() => expect(screen.getByText('12/12 files')).toBeTruthy())
+    expect(screen.getByText(/1 file ignored \(maximum 12 files total\)/)).toBeTruthy()
+    const mediaFetches = apiFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/media/')
+    )
+    expect(mediaFetches).toHaveLength(1)
+  })
+
+  it('rejects unsupported creation formats instead of relabelling them', async () => {
+    render(<VideoToVideoTool />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-unsupported' }))
+
+    await waitFor(() =>
+      expect(screen.getByText(/1 creation ignored \(unsupported format\)/)).toBeTruthy()
+    )
+    expect(screen.queryByText('Picture 1')).toBeNull()
+    expect(screen.getByText('0/12 files')).toBeTruthy()
   })
 })

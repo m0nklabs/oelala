@@ -171,8 +171,9 @@ When touching an area, read its detail-skill:
         My Creations reference picks use `MyMediaTool`'s opt-in `multiSelect` +
         `onSelectItems` mode for images, videos and audio; `creationMimeType` must derive the
         MIME type per kind before `addReferences`, and picks are clamped to the remaining room
-        before downloading. Serving a new frontend chunk is not proof the GUI picker works: test
-        the actual browser flow, not only build/chunk markers.
+        before downloading; unrecognized formats return null and are skipped rather than
+        relabelled. Serving a new frontend chunk is not proof the GUI picker works: test the actual
+        browser flow, not only build/chunk markers.
       `post_audio_file` is not a generation reference in
       `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
       `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report
