@@ -248,6 +248,17 @@ When touching an area, read its detail-skill:
   the key inherits the sequence default). `guide_from_previous_scene` records what actually ran.
   Evidence: PR #390, 2026-12-30.
 
+- **H3 sequence single-scene regeneration**:
+  `POST /v2/h3/sequence/{id}/scenes/{idx}/regenerate` regenerates one scene with a new prompt
+  and re-stitches the sequence. The persisted state is media-free, so the client resends the
+  references; allow it only when the sequence is not active and every other scene is completed.
+  `_run_h3_sequence_scene` is shared with the full runner so the state machine, credit recording
+  and timing stay identical; `_h3_sequence_stitch_and_complete` re-stitches with
+  `idempotency_key=sequence_id`, overwriting the final storage object. The generation settings
+  (`aspect_ratio`, `megapixels`, `quality_mode`, `steps`, `seed`, `model_variant`) are persisted
+  in `new_sequence_state` for legacy-safe regeneration.
+  Evidence: PR #391, 2026-12-30.
+
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
   `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a

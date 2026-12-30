@@ -54,12 +54,24 @@ def endpoint_env(monkeypatch, tmp_path):
     async def fake_runner(*args, **kwargs):
         return None
 
+    async def fake_regenerate(*args, **kwargs):
+        return None
+
     async def fake_check(user, credits):
         check_calls.append((user.id, credits))
 
+    class FakeCostAdapter:
+        def cost(self, _req):
+            return 7
+
+    router = SimpleNamespace(
+        resolve_adapter=lambda _req: FakeCostAdapter(),
+        validate_controls=lambda req, _adapter: req,
+    )
     monkeypatch.setattr(app_module, "_h3_sequence_store", store)
-    monkeypatch.setattr(app_module, "_v2_gen_router", SimpleNamespace())
+    monkeypatch.setattr(app_module, "_v2_gen_router", router)
     monkeypatch.setattr(app_module, "_run_h3_sequence", fake_runner)
+    monkeypatch.setattr(app_module, "_regenerate_h3_sequence_scene", fake_regenerate)
     monkeypatch.setattr(app_module, "_h3_sequence_estimate_credits", lambda *a, **k: 10)
     monkeypatch.setattr(app_module, "find_ffmpeg_binary", lambda: "/usr/bin/ffmpeg")
     monkeypatch.setattr(app_module, "check_credits", fake_check)
@@ -255,6 +267,29 @@ def _seed_state(store: H3SequenceStore, req: H3SequenceRequest) -> str:
         )
     )
     return sequence_id
+
+
+def _complete_seeded_scenes(
+    store: H3SequenceStore,
+    sequence_id: str,
+    statuses: tuple[str, ...],
+    *,
+    sequence_result: dict | None = None,
+) -> None:
+    def mutate(job):
+        job["status"] = "completed"
+        for index, status in enumerate(statuses):
+            scene = job["scenes"][index]
+            scene["status"] = status
+            if status == "completed":
+                scene["result"] = {
+                    "storage_path": f"users/user-1/videos/scene{index}.mp4",
+                    "url": f"/user/media/videos/scene{index}.mp4",
+                }
+        if sequence_result is not None:
+            job["result"] = sequence_result
+
+    store.update(sequence_id, mutator=mutate)
 
 
 def test_sequence_scene_request_uses_configured_fps(monkeypatch):
@@ -458,6 +493,225 @@ def test_sequence_endpoint_persists_and_echoes_per_scene_continue_flags(endpoint
         assert [
             scene["continue_from_previous_frame"] for scene in state["scenes"]
         ] == expected
+
+
+def test_regenerate_scene_endpoint_rejects_unknown_sequence_and_owner(endpoint_env):
+    client, store, _check_calls = endpoint_env
+    payload = {"prompt": "New prompt", "input_images": [_image()]}
+
+    missing = client.post(
+        "/v2/h3/sequence/h3seq-missing000000/scenes/0/regenerate", json=payload
+    )
+    assert missing.status_code == 404
+
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(store, req)
+    _complete_seeded_scenes(store, sequence_id, ("completed", "completed"))
+
+    other = _make_user("user-2")
+    app_module.app.dependency_overrides[app_module.get_current_user] = lambda: other
+    foreign = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/0/regenerate", json=payload
+    )
+    assert foreign.status_code == 404
+
+
+def test_regenerate_scene_endpoint_validates_scene_index_and_references(endpoint_env):
+    client, store, _check_calls = endpoint_env
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(store, req)
+    _complete_seeded_scenes(store, sequence_id, ("completed", "completed"))
+
+    out_of_range = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/5/regenerate",
+        json={"prompt": "New prompt", "input_images": [_image()]},
+    )
+    assert out_of_range.status_code == 400
+
+    audio_only = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/0/regenerate",
+        json={
+            "prompt": "New prompt",
+            "input_audios": [
+                "data:audio/wav;base64," + base64.b64encode(b"audio").decode()
+            ],
+        },
+    )
+    assert audio_only.status_code == 400
+    assert "image or video" in audio_only.json()["detail"].lower()
+
+
+def test_regenerate_scene_endpoint_requires_initialized_services(
+    endpoint_env, monkeypatch
+):
+    client, store, _check_calls = endpoint_env
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(store, req)
+    _complete_seeded_scenes(store, sequence_id, ("completed", "completed"))
+    payload = {"prompt": "New prompt", "input_images": [_image()]}
+
+    monkeypatch.setattr(app_module, "_h3_sequence_store", None)
+    no_store = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/0/regenerate", json=payload
+    )
+    assert no_store.status_code == 503
+
+    monkeypatch.setattr(app_module, "_h3_sequence_store", store)
+    monkeypatch.setattr(app_module, "_v2_gen_router", None)
+    no_router = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/0/regenerate", json=payload
+    )
+    assert no_router.status_code == 503
+
+
+def test_regenerate_scene_endpoint_conflicts_while_active(endpoint_env):
+    client, store, _check_calls = endpoint_env
+    payload = {"prompt": "New prompt", "input_images": [_image()]}
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(store, req)
+
+    # Seeded state is still queued, so every scene regeneration is rejected.
+    active = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/0/regenerate", json=payload
+    )
+    assert active.status_code == 409
+
+    _complete_seeded_scenes(store, sequence_id, ("completed", "completed"))
+    # An in-flight task registered for the sequence also blocks regeneration.
+    app_module._h3_sequence_tasks[sequence_id] = object()
+    in_flight = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/0/regenerate", json=payload
+    )
+    assert in_flight.status_code == 409
+
+
+def test_regenerate_scene_endpoint_requires_other_scenes_completed(endpoint_env):
+    client, store, _check_calls = endpoint_env
+    payload = {"prompt": "New prompt", "input_images": [_image()]}
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5), ("Scene three", 5)])
+    sequence_id = _seed_state(store, req)
+    _complete_seeded_scenes(store, sequence_id, ("completed", "failed", "completed"))
+
+    # Target scene 2 (index 1) is failed and allowed, but regenerating scene 3
+    # is blocked while scene 2 is not completed.
+    blocked = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/2/regenerate", json=payload
+    )
+    assert blocked.status_code == 409
+    assert "not completed" in blocked.json()["detail"]
+
+    allowed = client.post(
+        f"/v2/h3/sequence/{sequence_id}/scenes/1/regenerate", json=payload
+    )
+    assert allowed.status_code == 200, allowed.text
+
+
+@pytest.mark.asyncio
+async def test_regenerate_scene_endpoint_updates_state_and_spawns_task(
+    endpoint_env, monkeypatch
+):
+    _client, store, check_calls = endpoint_env
+    spawned = []
+
+    async def fake_regenerate(sequence_id, user, scene_index, images, videos, audios):
+        spawned.append((sequence_id, user.id, scene_index, images, videos, audios))
+
+    monkeypatch.setattr(app_module, "_regenerate_h3_sequence_scene", fake_regenerate)
+    req = _sequence_request([("Scene one", 5), ("Scene two", 10), ("Scene three", 5)])
+    sequence_id = _seed_state(store, req)
+    _complete_seeded_scenes(
+        store,
+        sequence_id,
+        ("completed", "completed", "completed"),
+        sequence_result={
+            "storage_path": "users/user-1/videos/h3seq-test-run.mp4",
+            "url": "/user/media/videos/h3seq-test-run.mp4",
+        },
+    )
+    old_scene_result = store.get(sequence_id, "user-1")["scenes"][1]["result"]
+
+    transport = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            f"/v2/h3/sequence/{sequence_id}/scenes/1/regenerate",
+            json={"prompt": "  New scene two  ", "input_images": [_image(9)]},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        for _ in range(10):
+            if spawned:
+                break
+            await asyncio.sleep(0)
+
+    assert body["sequence_id"] == sequence_id
+    assert body["status"] == "running"
+    assert body["scene_index"] == 1
+    assert body["prompt"] == "New scene two"
+    assert body["estimated_credits"] == 7
+    assert body["eta"]["available"] is False
+    assert body["eta"]["phase"] == "waiting"
+    assert body["eta"]["scenes_remaining"] == 1
+    assert check_calls == [("user-1", 7)]
+
+    assert len(spawned) == 1
+    sid, uid, index, images, videos, audios = spawned[0]
+    assert (sid, uid, index) == (sequence_id, "user-1", 1)
+    assert images == [_image(9)]
+    assert videos == []
+    assert audios == []
+
+    state = store.get(sequence_id, "user-1")
+    assert state["status"] == "running"
+    assert state["current_scene"] == 1
+    assert state["error"] is None
+    target = state["scenes"][1]
+    assert target["prompt"] == "New scene two"
+    assert target["status"] == "queued"
+    assert target["error"] is None
+    assert target["started_at"] is None
+    assert target["completed_at"] is None
+    assert target["generation_seconds"] is None
+    assert target["result"] == old_scene_result
+    assert state["progress"]["completed_scenes"] == 2
+    assert state["progress"]["completed_duration_seconds"] == 10.0
+    assert state["result"]["storage_path"] == ("users/user-1/videos/h3seq-test-run.mp4")
+
+
+@pytest.mark.asyncio
+async def test_regenerate_scene_endpoint_rechecks_state_after_credit_check(
+    endpoint_env, monkeypatch
+):
+    """check_credits awaits I/O: a sequence that turns active during the await
+    must be rejected with 409 instead of spawning a second regeneration task."""
+    _client, store, _check_calls = endpoint_env
+    spawned = []
+
+    async def fake_regenerate(*args, **kwargs):
+        spawned.append(args)
+
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(store, req)
+    _complete_seeded_scenes(store, sequence_id, ("completed", "completed"))
+
+    async def racing_check(_user, _credits):
+        def mark_running(job):
+            job["status"] = "running"
+
+        store.update(sequence_id, mutator=mark_running)
+
+    monkeypatch.setattr(app_module, "_regenerate_h3_sequence_scene", fake_regenerate)
+    monkeypatch.setattr(app_module, "check_credits", racing_check)
+
+    transport = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            f"/v2/h3/sequence/{sequence_id}/scenes/0/regenerate",
+            json={"prompt": "New scene one", "input_images": [_image(9)]},
+        )
+
+    assert response.status_code == 409, response.text
+    assert spawned == []
+    assert store.get(sequence_id, "user-1")["scenes"][0]["prompt"] == "Scene one"
 
 
 @pytest.mark.asyncio
@@ -1616,3 +1870,308 @@ async def test_runner_records_scene_timing_fields(runner_env, monkeypatch):
         assert completed >= started
         assert isinstance(scene["generation_seconds"], float)
         assert scene["generation_seconds"] >= 0.0
+
+
+def test_sequence_settings_from_state_falls_back_for_legacy_state():
+    legacy = app_module._h3_sequence_settings_from_state(
+        {"adapter_hint": "minimax-h3-local-r2v"}
+    )
+    assert legacy.adapter_hint == "minimax-h3-local-r2v"
+    assert legacy.aspect_ratio == "16:9"
+    assert legacy.megapixels == 0.4
+    assert legacy.quality_mode == "draft"
+    assert legacy.steps is None
+    assert legacy.seed == -1
+    assert legacy.loras == []
+    assert legacy.model_variant is None
+    assert legacy.continue_from_previous_frame is False
+
+    explicit = app_module._h3_sequence_settings_from_state(
+        {
+            "adapter_hint": "minimax-h3-cloud-r2v",
+            "aspect_ratio": "9:16",
+            "megapixels": 0.6,
+            "quality_mode": "high",
+            "steps": 30,
+            "seed": 42,
+            "loras": [{"name": "lora-b", "strength": 0.5}],
+            "model_variant": "eros",
+            "continue_from_previous_frame": True,
+        }
+    )
+    assert explicit.aspect_ratio == "9:16"
+    assert explicit.megapixels == 0.6
+    assert explicit.quality_mode == "high"
+    assert explicit.steps == 30
+    assert explicit.seed == 42
+    assert explicit.loras == [{"name": "lora-b", "strength": 0.5}]
+    assert explicit.model_variant == "eros"
+    assert explicit.continue_from_previous_frame is True
+
+
+def _seed_completed_three_scenes(runner_env, req, *, old_sequence_result=None):
+    sequence_id = _seed_state(runner_env, req)
+
+    def prepare_completed(job):
+        job["status"] = "completed"
+        for index, scene in enumerate(job["scenes"]):
+            scene["status"] = "completed"
+            scene["result"] = {
+                "storage_path": f"users/user-1/videos/scene{index}.mp4",
+                "url": f"/user/media/videos/scene{index}.mp4",
+            }
+        if old_sequence_result is not None:
+            job["result"] = old_sequence_result
+
+    runner_env.update(sequence_id, mutator=prepare_completed)
+    return sequence_id
+
+
+@pytest.mark.asyncio
+async def test_regenerate_scene_task_dispatches_only_target_and_stitches(
+    runner_env, monkeypatch
+):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene three", duration_seconds=5),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        continue_from_previous_frame=True,
+        aspect_ratio="9:16",
+        megapixels=0.6,
+        quality_mode="high",
+        steps=30,
+        seed=42,
+        model_variant="eros",
+    )
+    sequence_id = _seed_completed_three_scenes(
+        runner_env,
+        req,
+        old_sequence_result={
+            "storage_path": "users/user-1/videos/old-sequence.mp4",
+            "url": "/user/media/videos/old-sequence.mp4",
+        },
+    )
+    runner_env.update(
+        sequence_id,
+        mutator=lambda job: job["scenes"][1].__setitem__("prompt", "New scene two"),
+    )
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    user = _make_user()
+    calls = []
+    finalize_calls = []
+    guide = "data:image/png;base64," + base64.b64encode(b"last-frame").decode()
+    read_calls = []
+    extract_calls = []
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = "pid-regen-1"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/regenerated-scene.mp4",
+                "url": "/user/media/videos/regenerated-scene.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=6)
+
+    async def fake_finalize(sid, _user):
+        finalize_calls.append(sid)
+        return {
+            "storage_path": f"users/{_user.id}/videos/{sid}.mp4",
+            "url": f"/user/media/videos/{sid}.mp4",
+            "signed_url": None,
+            "filename": f"{sid}.mp4",
+            "scene_count": 3,
+            "duration_seconds": 15.0,
+            "size_bytes": 4096,
+        }
+
+    def fake_read(result, user_id):
+        read_calls.append((result, user_id))
+        return b"previous-video"
+
+    def fake_extract(video_bytes):
+        extract_calls.append(video_bytes)
+        return guide
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", fake_finalize)
+    monkeypatch.setattr(app_module, "_h3_sequence_read_scene_bytes", fake_read)
+    monkeypatch.setattr(app_module, "extract_last_frame_data_url", fake_extract)
+
+    await app_module._regenerate_h3_sequence_scene(
+        sequence_id, user, 1, images, videos, audios
+    )
+
+    assert len(calls) == 1
+    assert calls[0].prompt == "New scene two"
+    assert calls[0].user_id == "user-1"
+    assert calls[0].guide_image == guide
+    assert calls[0].aspect_ratio == "9:16"
+    assert calls[0].megapixels == 0.6
+    assert calls[0].quality_mode == "high"
+    assert calls[0].steps == 30
+    assert calls[0].seed == 42
+    assert calls[0].model_variant == "eros"
+    assert read_calls == [
+        (
+            {
+                "storage_path": "users/user-1/videos/scene0.mp4",
+                "url": "/user/media/videos/scene0.mp4",
+            },
+            "user-1",
+        )
+    ]
+    assert extract_calls == [b"previous-video"]
+    assert finalize_calls == [sequence_id]
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert state["error"] is None
+    assert state["result"]["storage_path"] == (f"users/user-1/videos/{sequence_id}.mp4")
+    assert state["credits_used"] == 6
+    assert [scene["status"] for scene in state["scenes"]] == [
+        "completed",
+        "completed",
+        "completed",
+    ]
+    assert state["scenes"][1]["prompt"] == "New scene two"
+    assert state["scenes"][1]["result"]["storage_path"] == (
+        "users/user-1/videos/regenerated-scene.mp4"
+    )
+    assert state["scenes"][1]["guide_from_previous_scene"] is True
+    assert state["scenes"][0]["result"]["storage_path"] == (
+        "users/user-1/videos/scene0.mp4"
+    )
+    assert state["scenes"][2]["result"]["storage_path"] == (
+        "users/user-1/videos/scene2.mp4"
+    )
+    assert state["progress"]["completed_scenes"] == 3
+    assert state["progress"]["completed_duration_seconds"] == 15.0
+
+
+@pytest.mark.asyncio
+async def test_regenerate_first_scene_never_extracts_a_guide(runner_env, monkeypatch):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        continue_from_previous_frame=True,
+    )
+    sequence_id = _seed_completed_three_scenes(runner_env, req)
+
+    def set_new_prompt(job):
+        job["scenes"][0]["prompt"] = "New scene one"
+
+    runner_env.update(sequence_id, mutator=set_new_prompt)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    user = _make_user()
+    calls = []
+    finalize_calls = []
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = "pid-regen-first"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/regenerated-first.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    async def fake_finalize(sid, _user):
+        finalize_calls.append(sid)
+        return await _fake_finalize(sid, _user)
+
+    def fail_extract(*args, **kwargs):
+        raise AssertionError("first scene must never extract a guide frame")
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", fake_finalize)
+    monkeypatch.setattr(app_module, "extract_last_frame_data_url", fail_extract)
+
+    await app_module._regenerate_h3_sequence_scene(
+        sequence_id, user, 0, images, videos, audios
+    )
+
+    assert len(calls) == 1
+    assert calls[0].prompt == "New scene one"
+    assert calls[0].guide_image is None
+    assert finalize_calls == [sequence_id]
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert state["scenes"][0]["guide_from_previous_scene"] is False
+
+
+@pytest.mark.asyncio
+async def test_regenerate_scene_failure_keeps_other_scenes_and_old_result(
+    runner_env, monkeypatch
+):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene three", duration_seconds=5),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+    )
+    sequence_id = _seed_completed_three_scenes(
+        runner_env,
+        req,
+        old_sequence_result={
+            "storage_path": "users/user-1/videos/old-sequence.mp4",
+            "url": "/user/media/videos/old-sequence.mp4",
+        },
+    )
+    runner_env.update(
+        sequence_id,
+        mutator=lambda job: job["scenes"][1].__setitem__("prompt", "Broken prompt"),
+    )
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    user = _make_user()
+    calls = []
+
+    class FailingRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = "pid-regen-fail"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "failed",
+                "user_id": user.id,
+                "error": "new scene boom",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=6)
+
+    async def fail_finalize(*args, **kwargs):
+        raise AssertionError("finalize must not run when regeneration fails")
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FailingRouter())
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", fail_finalize)
+
+    await app_module._regenerate_h3_sequence_scene(
+        sequence_id, user, 1, images, videos, audios
+    )
+
+    assert len(calls) == 1
+    assert calls[0].prompt == "Broken prompt"
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "failed"
+    assert state["error"] == "new scene boom"
+    assert state["result"]["storage_path"] == ("users/user-1/videos/old-sequence.mp4")
+    assert [scene["status"] for scene in state["scenes"]] == [
+        "completed",
+        "failed",
+        "completed",
+    ]
+    assert state["scenes"][1]["error"] == "new scene boom"
+    assert state["credits_used"] == 6

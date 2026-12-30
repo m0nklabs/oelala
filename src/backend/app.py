@@ -17,6 +17,7 @@ import time
 # Load environment variables from .env file BEFORE any other imports
 # This must happen early so other modules get the env vars
 from pathlib import Path
+from types import SimpleNamespace
 
 from dotenv import load_dotenv
 
@@ -106,7 +107,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from typing import List, Optional
+from typing import Any, List, Optional
 import httpx
 import shutil
 from pathlib import Path
@@ -576,7 +577,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.6",
+    version="1.0.7",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes
@@ -714,10 +715,12 @@ from src.backend.generation.v2_api import router as v2_generation_router
 from src.backend.generation.h3_config import H3Config, get_h3_config
 from src.backend.generation.h3_sequence import (
     H3SequenceRequest,
+    H3SequenceSceneRegenerateRequest,
     H3SequenceStore,
     extract_last_frame_data_url,
     find_ffmpeg_binary,
     new_sequence_state,
+    normalize_h3_sequence_scene_references,
     sequence_eta,
     stitch_videos,
     validate_h3_sequence_request,
@@ -12256,6 +12259,23 @@ def _h3_sequence_scene_request(
     )
 
 
+def _h3_sequence_settings_from_state(state: dict) -> SimpleNamespace:
+    """Rebuild persisted sequence settings, falling back for legacy states."""
+    return SimpleNamespace(
+        adapter_hint=state.get("adapter_hint") or "minimax-h3-cloud-r2v",
+        aspect_ratio=state.get("aspect_ratio", "16:9"),
+        megapixels=state.get("megapixels", 0.4),
+        quality_mode=state.get("quality_mode", "draft"),
+        steps=state.get("steps"),
+        seed=state.get("seed", -1),
+        loras=state.get("loras", []),
+        model_variant=state.get("model_variant"),
+        continue_from_previous_frame=bool(
+            state.get("continue_from_previous_frame", False)
+        ),
+    )
+
+
 def _h3_sequence_estimate_credits(
     sequence_req: H3SequenceRequest,
     scenes: list[dict],
@@ -12500,6 +12520,187 @@ async def _h3_sequence_finalize_with_retry(
     raise RuntimeError("H3 sequence finalize retry loop exited unexpectedly")
 
 
+async def _h3_sequence_stitch_and_complete(
+    sequence_id: str, user: User, cfg: H3Config
+) -> dict:
+    """Stitch all scene clips and mark the sequence completed."""
+
+    def mark_stitching(job):
+        job["status"] = "stitching"
+        job["current_scene"] = None
+
+    _h3_sequence_store.update(sequence_id, mutator=mark_stitching)
+    final_result = await _h3_sequence_finalize_with_retry(sequence_id, user, cfg)
+
+    def mark_completed(job):
+        job["status"] = "completed"
+        job["result"] = final_result
+        job["error"] = None
+        job["progress"]["completed_scenes"] = len(job["scenes"])
+        job["progress"]["completed_duration_seconds"] = job["progress"][
+            "total_duration_seconds"
+        ]
+
+    _h3_sequence_store.update(sequence_id, mutator=mark_completed)
+    return final_result
+
+
+async def _run_h3_sequence_scene(
+    sequence_id: str,
+    user: User,
+    sequence_req: Any,
+    scene: dict,
+    idx: int,
+    images: list[str],
+    videos: list[str],
+    audios: list[str],
+    *,
+    previous_result: Optional[dict],
+    cfg: H3Config,
+) -> dict:
+    """Generate one scene and persist its lifecycle in the sequence store.
+
+    Shared by the full-sequence runner and single-scene regeneration so both
+    follow the same state machine, credit accounting and timing rules.
+    """
+    if _v2_gen_router is None or _h3_sequence_store is None:
+        raise RuntimeError("H3 sequence service is not initialized")
+    poll_interval = cfg.sequence_poll_interval_seconds
+    scene_timeout = cfg.sequence_scene_timeout_seconds
+    missing_grace = cfg.sequence_missing_grace_seconds
+    scene_started_monotonic = time.monotonic()
+    scene_started_at = datetime.now(timezone.utc).isoformat()
+
+    guide_image: Optional[str] = None
+    scene_continue = scene.get("continue_from_previous_frame")
+    if scene_continue is None:
+        scene_continue = sequence_req.continue_from_previous_frame
+    if idx > 0 and scene_continue:
+        if not previous_result:
+            raise RuntimeError(
+                f"Scene {idx + 1} cannot continue from the previous "
+                "frame: the previous scene has no usable video"
+            )
+        try:
+            previous_bytes = await asyncio.to_thread(
+                _h3_sequence_read_scene_bytes, previous_result, user.id
+            )
+            guide_image = await asyncio.to_thread(
+                extract_last_frame_data_url, previous_bytes
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"Scene {idx + 1} could not continue from the previous "
+                f"scene's last frame: {exc}"
+            ) from exc
+
+    def mark_queued(
+        job,
+        _idx=idx,
+        _started_at=scene_started_at,
+        _guide=bool(guide_image),
+    ):
+        job["status"] = "running"
+        job["current_scene"] = _idx
+        scene_state = job["scenes"][_idx]
+        scene_state["status"] = "queued"
+        scene_state["error"] = None
+        scene_state["started_at"] = _started_at
+        scene_state["completed_at"] = None
+        scene_state["generation_seconds"] = None
+        scene_state["guide_from_previous_scene"] = _guide
+
+    _h3_sequence_store.update(sequence_id, mutator=mark_queued)
+    scene_req = _h3_sequence_scene_request(
+        sequence_req,
+        scene,
+        images,
+        videos,
+        audios,
+        guide_image=guide_image,
+    ).model_copy(update={"user_id": user.id})
+    dispatch_result = await _v2_gen_router.dispatch(
+        scene_req,
+        user,
+        check_credits_fn=check_credits,
+        deduct_credits_fn=deduct_credits,
+    )
+    prompt_id = dispatch_result.prompt_id
+    credits = int(dispatch_result.credits_used or 0)
+
+    def mark_running(job, _idx=idx, _pid=prompt_id, _credits=credits):
+        job["scenes"][_idx]["status"] = "running"
+        job["scenes"][_idx]["prompt_id"] = _pid
+        # The router deducts credits before returning from dispatch;
+        # record them now so a later scene failure still reports the
+        # amount that was charged.
+        job["credits_used"] = int(job.get("credits_used") or 0) + _credits
+
+    _h3_sequence_store.update(sequence_id, mutator=mark_running)
+
+    deadline = time.monotonic() + scene_timeout
+    last_seen = time.monotonic()
+    scene_result: Optional[dict] = None
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            raise RuntimeError(f"Scene {idx + 1} timed out after {scene_timeout}s")
+        completion, result = _h3_sequence_scene_status(prompt_id, user.id)
+        if completion == "completed":
+            scene_result = result
+            break
+        if completion == "failed":
+            raise RuntimeError(
+                (result or {}).get("error") or f"Scene {idx + 1} generation failed"
+            )
+        if completion == "active":
+            last_seen = now
+        elif completion == "missing" and now - last_seen > missing_grace:
+            raise RuntimeError(f"Scene {idx + 1} disappeared from job tracking")
+        await asyncio.sleep(poll_interval)
+
+    if not scene_result or not (
+        scene_result.get("storage_path")
+        or scene_result.get("output_video")
+        or scene_result.get("url")
+    ):
+        raise RuntimeError(f"Scene {idx + 1} produced no usable video")
+
+    def mark_completed(
+        job,
+        _idx=idx,
+        _pid=prompt_id,
+        _result=scene_result,
+        _started=scene_started_monotonic,
+    ):
+        scene_state = job["scenes"][_idx]
+        scene_state["status"] = "completed"
+        scene_state["prompt_id"] = _pid
+        scene_state["error"] = None
+        scene_state["completed_at"] = datetime.now(timezone.utc).isoformat()
+        scene_state["generation_seconds"] = round(time.monotonic() - _started, 2)
+        scene_state["result"] = {
+            key: _result.get(key)
+            for key in (
+                "storage_path",
+                "url",
+                "signed_url",
+                "output_video",
+            )
+            if _result.get(key) is not None
+        }
+        completed = [
+            item for item in job["scenes"] if item.get("status") == "completed"
+        ]
+        job["progress"]["completed_scenes"] = len(completed)
+        job["progress"]["completed_duration_seconds"] = round(
+            sum(float(item["duration_seconds"]) for item in completed), 2
+        )
+
+    _h3_sequence_store.update(sequence_id, mutator=mark_completed)
+    return scene_result
+
+
 async def _run_h3_sequence(
     sequence_id: str,
     user: User,
@@ -12514,9 +12715,6 @@ async def _run_h3_sequence(
         if _v2_gen_router is None or _h3_sequence_store is None:
             raise RuntimeError("H3 sequence service is not initialized")
         cfg = get_h3_config()
-        poll_interval = cfg.sequence_poll_interval_seconds
-        scene_timeout = cfg.sequence_scene_timeout_seconds
-        missing_grace = cfg.sequence_missing_grace_seconds
         state = _h3_sequence_store.get(sequence_id)
         if not state:
             raise RuntimeError("H3 sequence state disappeared")
@@ -12524,160 +12722,20 @@ async def _run_h3_sequence(
         previous_result: Optional[dict] = None
         for idx, scene in enumerate(state["scenes"]):
             current_index = idx
-            scene_started_monotonic = time.monotonic()
-            scene_started_at = datetime.now(timezone.utc).isoformat()
-
-            guide_image: Optional[str] = None
-            scene_continue = scene.get("continue_from_previous_frame")
-            if scene_continue is None:
-                scene_continue = sequence_req.continue_from_previous_frame
-            if idx > 0 and scene_continue:
-                if not previous_result:
-                    raise RuntimeError(
-                        f"Scene {idx + 1} cannot continue from the previous "
-                        "frame: the previous scene has no usable video"
-                    )
-                try:
-                    previous_bytes = await asyncio.to_thread(
-                        _h3_sequence_read_scene_bytes, previous_result, user.id
-                    )
-                    guide_image = await asyncio.to_thread(
-                        extract_last_frame_data_url, previous_bytes
-                    )
-                except Exception as exc:
-                    raise RuntimeError(
-                        f"Scene {idx + 1} could not continue from the previous "
-                        f"scene's last frame: {exc}"
-                    ) from exc
-
-            def mark_queued(
-                job,
-                _idx=idx,
-                _started_at=scene_started_at,
-                _guide=bool(guide_image),
-            ):
-                job["status"] = "running"
-                job["current_scene"] = _idx
-                scene_state = job["scenes"][_idx]
-                scene_state["status"] = "queued"
-                scene_state["error"] = None
-                scene_state["started_at"] = _started_at
-                scene_state["completed_at"] = None
-                scene_state["generation_seconds"] = None
-                scene_state["guide_from_previous_scene"] = _guide
-
-            _h3_sequence_store.update(sequence_id, mutator=mark_queued)
-            scene_req = _h3_sequence_scene_request(
+            previous_result = await _run_h3_sequence_scene(
+                sequence_id,
+                user,
                 sequence_req,
                 scene,
+                idx,
                 images,
                 videos,
                 audios,
-                guide_image=guide_image,
-            ).model_copy(update={"user_id": user.id})
-            dispatch_result = await _v2_gen_router.dispatch(
-                scene_req,
-                user,
-                check_credits_fn=check_credits,
-                deduct_credits_fn=deduct_credits,
+                previous_result=previous_result,
+                cfg=cfg,
             )
-            prompt_id = dispatch_result.prompt_id
-            credits = int(dispatch_result.credits_used or 0)
 
-            def mark_running(job, _idx=idx, _pid=prompt_id, _credits=credits):
-                job["scenes"][_idx]["status"] = "running"
-                job["scenes"][_idx]["prompt_id"] = _pid
-                # The router deducts credits before returning from dispatch;
-                # record them now so a later scene failure still reports the
-                # amount that was charged.
-                job["credits_used"] = int(job.get("credits_used") or 0) + _credits
-
-            _h3_sequence_store.update(sequence_id, mutator=mark_running)
-
-            deadline = time.monotonic() + scene_timeout
-            last_seen = time.monotonic()
-            scene_result: Optional[dict] = None
-            while True:
-                now = time.monotonic()
-                if now >= deadline:
-                    raise RuntimeError(
-                        f"Scene {idx + 1} timed out after {scene_timeout}s"
-                    )
-                completion, result = _h3_sequence_scene_status(prompt_id, user.id)
-                if completion == "completed":
-                    scene_result = result
-                    break
-                if completion == "failed":
-                    raise RuntimeError(
-                        (result or {}).get("error")
-                        or f"Scene {idx + 1} generation failed"
-                    )
-                if completion == "active":
-                    last_seen = now
-                elif completion == "missing" and now - last_seen > missing_grace:
-                    raise RuntimeError(f"Scene {idx + 1} disappeared from job tracking")
-                await asyncio.sleep(poll_interval)
-
-            if not scene_result or not (
-                scene_result.get("storage_path")
-                or scene_result.get("output_video")
-                or scene_result.get("url")
-            ):
-                raise RuntimeError(f"Scene {idx + 1} produced no usable video")
-
-            def mark_completed(
-                job,
-                _idx=idx,
-                _pid=prompt_id,
-                _result=scene_result,
-                _started=scene_started_monotonic,
-            ):
-                scene_state = job["scenes"][_idx]
-                scene_state["status"] = "completed"
-                scene_state["prompt_id"] = _pid
-                scene_state["error"] = None
-                scene_state["completed_at"] = datetime.now(timezone.utc).isoformat()
-                scene_state["generation_seconds"] = round(
-                    time.monotonic() - _started, 2
-                )
-                scene_state["result"] = {
-                    key: _result.get(key)
-                    for key in (
-                        "storage_path",
-                        "url",
-                        "signed_url",
-                        "output_video",
-                    )
-                    if _result.get(key) is not None
-                }
-                completed = [
-                    item for item in job["scenes"] if item.get("status") == "completed"
-                ]
-                job["progress"]["completed_scenes"] = len(completed)
-                job["progress"]["completed_duration_seconds"] = round(
-                    sum(float(item["duration_seconds"]) for item in completed), 2
-                )
-
-            _h3_sequence_store.update(sequence_id, mutator=mark_completed)
-            previous_result = scene_result
-
-        def mark_stitching(job):
-            job["status"] = "stitching"
-            job["current_scene"] = None
-
-        _h3_sequence_store.update(sequence_id, mutator=mark_stitching)
-        final_result = await _h3_sequence_finalize_with_retry(sequence_id, user, cfg)
-
-        def mark_completed(job):
-            job["status"] = "completed"
-            job["result"] = final_result
-            job["error"] = None
-            job["progress"]["completed_scenes"] = len(job["scenes"])
-            job["progress"]["completed_duration_seconds"] = job["progress"][
-                "total_duration_seconds"
-            ]
-
-        _h3_sequence_store.update(sequence_id, mutator=mark_completed)
+        await _h3_sequence_stitch_and_complete(sequence_id, user, cfg)
     except asyncio.CancelledError:
         _h3_sequence_fail(sequence_id, "Sequence cancelled", current_index)
         raise
@@ -12686,6 +12744,58 @@ async def _run_h3_sequence(
         _h3_sequence_fail(sequence_id, str(exc), current_index)
     finally:
         _h3_sequence_tasks.pop(sequence_id, None)
+
+
+async def _regenerate_h3_sequence_scene(
+    sequence_id: str,
+    user: User,
+    scene_index: int,
+    images: list[str],
+    videos: list[str],
+    audios: list[str],
+) -> None:
+    """Regenerate one scene of a finished sequence, then re-stitch it."""
+    try:
+        if _v2_gen_router is None or _h3_sequence_store is None:
+            raise RuntimeError("H3 sequence service is not initialized")
+        cfg = get_h3_config()
+        state = _h3_sequence_store.get(sequence_id)
+        if not state:
+            raise RuntimeError("H3 sequence state disappeared")
+        scenes = state.get("scenes") or []
+        if scene_index < 0 or scene_index >= len(scenes):
+            raise RuntimeError(f"Scene {scene_index + 1} is not part of the sequence")
+        sequence_req = _h3_sequence_settings_from_state(state)
+        scene = scenes[scene_index]
+        previous_result = (
+            scenes[scene_index - 1].get("result") if scene_index > 0 else None
+        )
+        await _run_h3_sequence_scene(
+            sequence_id,
+            user,
+            sequence_req,
+            scene,
+            scene_index,
+            images,
+            videos,
+            audios,
+            previous_result=previous_result,
+            cfg=cfg,
+        )
+        await _h3_sequence_stitch_and_complete(sequence_id, user, cfg)
+    except asyncio.CancelledError:
+        _h3_sequence_fail(sequence_id, "Sequence cancelled", scene_index)
+        raise
+    except Exception as exc:
+        logger.error(
+            f"❌ H3 sequence {sequence_id} scene {scene_index + 1} "
+            f"regeneration failed: {exc}",
+            exc_info=True,
+        )
+        _h3_sequence_fail(sequence_id, str(exc), scene_index)
+    finally:
+        if _h3_sequence_tasks.get(sequence_id) is asyncio.current_task():
+            _h3_sequence_tasks.pop(sequence_id, None)
 
 
 @app.get("/v2/h3/config")
@@ -12776,6 +12886,143 @@ async def create_h3_sequence(
             }
             for scene in scenes
         ],
+    }
+
+
+@app.post("/v2/h3/sequence/{sequence_id}/scenes/{scene_index}/regenerate")
+async def regenerate_h3_sequence_scene(
+    sequence_id: str,
+    scene_index: int,
+    request: H3SequenceSceneRegenerateRequest,
+    user: User = Depends(get_current_user),
+):
+    """Regenerate a single scene of an existing H3 sequence."""
+    if _v2_gen_router is None or _h3_sequence_store is None:
+        raise HTTPException(
+            status_code=503, detail="H3 sequence service not initialized"
+        )
+    safe_sequence_id = _safe_external_id(sequence_id, "sequence ID")
+    state = _h3_sequence_store.get(safe_sequence_id, user.id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="H3 sequence not found")
+    if state.get("status") in {"queued", "running", "stitching"} or (
+        safe_sequence_id in _h3_sequence_tasks
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="H3 sequence is still active; wait for it to finish",
+        )
+
+    scenes = state.get("scenes") or []
+    if scene_index < 0 or scene_index >= len(scenes):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Scene index {scene_index} is out of range",
+        )
+    for idx, scene in enumerate(scenes):
+        if idx == scene_index:
+            continue
+        if scene.get("status") != "completed":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Scene {idx + 1} is not completed; finish all other "
+                    "scenes before regenerating this one"
+                ),
+            )
+
+    try:
+        images, videos, audios = normalize_h3_sequence_scene_references(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    try:
+        find_ffmpeg_binary()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+    prompt = request.prompt.strip()
+    scene = dict(scenes[scene_index])
+    scene["prompt"] = prompt
+    sequence_req = _h3_sequence_settings_from_state(state)
+    try:
+        scene_req = _h3_sequence_scene_request(
+            sequence_req, scene, images, videos, audios
+        )
+        adapter = _v2_gen_router.resolve_adapter(scene_req)
+        validated = _v2_gen_router.validate_controls(scene_req, adapter)
+        cost = adapter.cost(validated)
+        await check_credits(user, cost)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.error(
+            f"❌ H3 sequence {safe_sequence_id} scene credit estimate failed: {exc}",
+            exc_info=True,
+        )
+        raise HTTPException(status_code=500, detail="Could not estimate scene credits")
+
+    # check_credits awaits I/O; re-check the sequence state and the task map
+    # synchronously right before the state transition so two concurrent
+    # regenerate requests cannot both spawn a task.
+    fresh = _h3_sequence_store.get(safe_sequence_id, user.id)
+    if fresh is None:
+        raise HTTPException(status_code=404, detail="H3 sequence not found")
+    if fresh.get("status") in {"queued", "running", "stitching"} or (
+        safe_sequence_id in _h3_sequence_tasks
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="H3 sequence is still active; wait for it to finish",
+        )
+
+    def prepare_regeneration(job, _idx=scene_index, _prompt=prompt):
+        job["status"] = "running"
+        job["current_scene"] = _idx
+        job["error"] = None
+        scene_state = job["scenes"][_idx]
+        scene_state["prompt"] = _prompt
+        scene_state["status"] = "queued"
+        scene_state["error"] = None
+        scene_state["started_at"] = None
+        scene_state["completed_at"] = None
+        scene_state["generation_seconds"] = None
+        completed = [
+            item
+            for position, item in enumerate(job["scenes"])
+            if position != _idx and item.get("status") == "completed"
+        ]
+        job["progress"]["completed_scenes"] = len(completed)
+        job["progress"]["completed_duration_seconds"] = round(
+            sum(float(item["duration_seconds"]) for item in completed), 2
+        )
+
+    updated = _h3_sequence_store.update(safe_sequence_id, mutator=prepare_regeneration)
+    task = asyncio.create_task(
+        _regenerate_h3_sequence_scene(
+            safe_sequence_id, user, scene_index, images, videos, audios
+        )
+    )
+    _h3_sequence_tasks[safe_sequence_id] = task
+
+    def _drop_regenerate_task(_task, sid=safe_sequence_id):
+        if _h3_sequence_tasks.get(sid) is _task:
+            _h3_sequence_tasks.pop(sid, None)
+
+    task.add_done_callback(_drop_regenerate_task)
+    logger.info(
+        f"🎞️ H3 sequence scene queued for regeneration: {safe_sequence_id} "
+        f"scene {scene_index + 1} ({cost} credits estimated)"
+    )
+    return {
+        "sequence_id": safe_sequence_id,
+        "status": "running",
+        "scene_index": scene_index,
+        "prompt": prompt,
+        "estimated_credits": cost,
+        "eta": sequence_eta(updated if updated is not None else state),
     }
 
 

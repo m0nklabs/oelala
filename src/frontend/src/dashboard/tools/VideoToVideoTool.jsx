@@ -436,6 +436,12 @@ export default function VideoToVideoTool({
   // Which scene cards currently show their expanded per-scene LoRA editor,
   // keyed by scene id so removing a scene does not shift another's state.
   const [expandedSceneLoras, setExpandedSceneLoras] = useState({})
+  // Per-scene prompt regeneration in the sequence result card. Only one
+  // scene's inline editor is open at a time, keyed by backend scene index.
+  const [editingSceneIndex, setEditingSceneIndex] = useState(null)
+  const [scenePromptDraft, setScenePromptDraft] = useState('')
+  const [sceneRegenerateError, setSceneRegenerateError] = useState('')
+  const [regeneratingScene, setRegeneratingScene] = useState(false)
 
   // Generation settings
   const [prompt, setPrompt] = useState('')
@@ -491,13 +497,20 @@ export default function VideoToVideoTool({
     `${h3Config.max_reference_total} files in total`
   const sequenceActive =
     !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
+  // Regenerating one scene submits a request too; block a parallel sequence
+  // submit until that request settles and the result polling takes over.
   const canSubmit =
     hasVisualReference &&
     !referenceLimitExceeded &&
     !busy &&
-    !sequenceActive
+    !sequenceActive &&
+    !regeneratingScene
   const canSubmitSequence =
-    hasVisualReference && !referenceLimitExceeded && !busy && !sequenceActive
+    hasVisualReference &&
+    !referenceLimitExceeded &&
+    !busy &&
+    !sequenceActive &&
+    !regeneratingScene
   const estimatedSequenceCredits = useMemo(
     () =>
       scenes.reduce(
@@ -593,6 +606,15 @@ export default function VideoToVideoTool({
       setContinueFromPreviousFrame(sequenceJob.continue_from_previous_frame)
     }
   }, [sequenceJob?.sequence_id, sequenceJob?.continue_from_previous_frame])
+
+  // Switching to a different sequence (or starting a new one) invalidates any
+  // open scene editor or regenerate error from the previous sequence.
+  useEffect(() => {
+    setEditingSceneIndex(null)
+    setScenePromptDraft('')
+    setSceneRegenerateError('')
+    setRegeneratingScene(false)
+  }, [sequenceJob?.sequence_id])
 
   // Poll the backend sequence while it runs/stitches. The full sequence state is
   // owned by the backend and restored from sessionStorage after a refresh.
@@ -1000,6 +1022,76 @@ export default function VideoToVideoTool({
       inputAudios.push(await readFileAsDataUrl(ref.file))
     }
     return { inputImages, inputVideos, inputAudios }
+  }
+
+  const closeSceneEditor = () => {
+    setEditingSceneIndex(null)
+    setScenePromptDraft('')
+  }
+
+  const openSceneEditor = (scene) => {
+    if (sequenceActive || regeneratingScene) return
+    setSceneRegenerateError('')
+    setEditingSceneIndex(scene.index)
+    setScenePromptDraft(scene.prompt || '')
+  }
+
+  const handleRegenerateScene = async (scene) => {
+    if (!sequenceJob?.sequence_id || sequenceActive || regeneratingScene) return
+    const trimmed = scenePromptDraft.trim()
+    if (!trimmed) return
+    if (!hasVisualReference) {
+      setSceneRegenerateError(
+        'Add a reference image or video to regenerate this scene'
+      )
+      return
+    }
+    setRegeneratingScene(true)
+    setSceneRegenerateError('')
+    try {
+      const { inputImages, inputVideos, inputAudios } = await readReferencePayload()
+      const res = await apiFetch(
+        `/v2/h3/sequence/${sequenceJob.sequence_id}/scenes/${scene.index}/regenerate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            prompt: trimmed,
+            input_images: inputImages,
+            input_videos: inputVideos,
+            input_audios: inputAudios,
+          }),
+        }
+      )
+      if (!res.ok) {
+        throw new Error(await parseApiError(res))
+      }
+      const data = await res.json()
+      // The polled sequence status drives the result card; a running status
+      // makes the polling effect fetch the regenerated scene and stitched file.
+      setSequenceJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: data.status || 'running',
+              // The stitched video is being rebuilt; do not show the stale one.
+              result: null,
+              error: null,
+              scenes: Array.isArray(prev.scenes)
+                ? prev.scenes.map((s) =>
+                    s.index === scene.index ? { ...s, prompt: trimmed, status: 'queued' } : s
+                  )
+                : prev.scenes,
+            }
+          : prev
+      )
+      closeSceneEditor()
+    } catch (e) {
+      setSceneRegenerateError(
+        `Regenerate scene failed: ${e?.message || 'unknown error'}`
+      )
+    } finally {
+      setRegeneratingScene(false)
+    }
   }
 
   const handleSubmit = async () => {
@@ -2444,47 +2536,141 @@ export default function VideoToVideoTool({
 
           {Array.isArray(sequenceJob.scenes) && sequenceJob.scenes.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '10px' }}>
-              {sequenceJob.scenes.map((scene, idx) => (
-                <div
-                  key={scene.index ?? idx}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    fontSize: '0.78rem',
-                    padding: '4px 0',
-                  }}
-                >
-                  <span style={{ width: '20px', opacity: 0.7 }}>{idx + 1}.</span>
-                    <span style={{ fontWeight: 600, minWidth: '58px' }}>
-                      {scene.duration_seconds}s · {scene.frames ?? h3FramesForDuration(scene.duration_seconds, h3Config)}f
-                  </span>
-                  <span
+              {sequenceJob.scenes.map((scene, idx) => {
+                const sceneIndex = scene.index ?? idx
+                const sceneNumber = sceneIndex + 1
+                const isEditing = editingSceneIndex === sceneIndex
+                return (
+                  <div
+                    key={sceneIndex}
                     style={{
-                      color:
-                        scene.status === 'failed'
-                          ? '#ef4444'
-                          : scene.status === 'completed'
-                            ? '#22c55e'
-                            : 'var(--text-muted)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                      padding: '4px 0',
                     }}
                   >
-                    {scene.status}
-                  </span>
-                  <span
-                    style={{
-                      flex: 1,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      color: 'var(--text-muted)',
-                    }}
-                    title={scene.prompt}
-                  >
-                    {scene.prompt}
-                  </span>
-                </div>
-              ))}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        fontSize: '0.78rem',
+                      }}
+                    >
+                      <span style={{ width: '20px', opacity: 0.7 }}>{idx + 1}.</span>
+                      <span style={{ fontWeight: 600, minWidth: '58px' }}>
+                        {scene.duration_seconds}s ·{' '}
+                        {scene.frames ?? h3FramesForDuration(scene.duration_seconds, h3Config)}f
+                      </span>
+                      <span
+                        style={{
+                          color:
+                            scene.status === 'failed'
+                              ? '#ef4444'
+                              : scene.status === 'completed'
+                                ? '#22c55e'
+                                : 'var(--text-muted)',
+                        }}
+                      >
+                        {scene.status}
+                      </span>
+                      <span
+                        style={{
+                          flex: 1,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          color: 'var(--text-muted)',
+                        }}
+                        title={scene.prompt}
+                      >
+                        {scene.prompt}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        aria-label={`Edit prompt for scene ${sceneNumber}`}
+                        disabled={sequenceActive}
+                        onClick={() => openSceneEditor(scene)}
+                        style={{ whiteSpace: 'nowrap' }}
+                      >
+                        Edit prompt
+                      </button>
+                    </div>
+                    {isEditing && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                          padding: '8px',
+                          borderRadius: '6px',
+                          backgroundColor: 'var(--bg-secondary)',
+                          opacity: sequenceActive ? 0.7 : 1,
+                        }}
+                      >
+                        <textarea
+                          className="form-textarea"
+                          aria-label={`Scene ${sceneNumber} prompt`}
+                          value={scenePromptDraft}
+                          onChange={(e) => setScenePromptDraft(e.target.value)}
+                          rows={2}
+                          disabled={sequenceActive}
+                          style={{
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            padding: '8px',
+                            backgroundColor: '#0f0f0f',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: '8px',
+                            resize: 'vertical',
+                            fontSize: '0.82rem',
+                          }}
+                        />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            aria-label={`Regenerate scene ${sceneNumber}`}
+                            disabled={
+                              sequenceActive ||
+                              regeneratingScene ||
+                              !scenePromptDraft.trim() ||
+                              !hasVisualReference
+                            }
+                            onClick={() => handleRegenerateScene(scene)}
+                            style={{ whiteSpace: 'nowrap' }}
+                          >
+                            Regenerate scene
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            aria-label={`Cancel editing scene ${sceneNumber}`}
+                            disabled={sequenceActive}
+                            onClick={closeSceneEditor}
+                            style={{ whiteSpace: 'nowrap' }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {!hasVisualReference && (
+                          <p
+                            style={{
+                              margin: '6px 0 0',
+                              fontSize: '0.72rem',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            Add a reference image or video to regenerate this scene.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )}
 
@@ -2500,6 +2686,22 @@ export default function VideoToVideoTool({
               }}
             >
               {sequenceJob.error}
+            </div>
+          )}
+
+          {sceneRegenerateError && (
+            <div
+              role="alert"
+              style={{
+                marginTop: '10px',
+                padding: '8px',
+                borderRadius: '6px',
+                backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                color: '#ef4444',
+                fontSize: '0.85rem',
+              }}
+            >
+              {sceneRegenerateError}
             </div>
           )}
 
@@ -2540,8 +2742,8 @@ export default function VideoToVideoTool({
 
           {sequenceJob.status === 'completed' && (
             <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              All scenes completed and stitched. Change scenes or references and generate again to
-              start a new sequence.
+              All scenes completed and stitched. Edit a scene prompt and regenerate that scene, or
+              change scenes or references and generate again to start a new sequence.
             </p>
           )}
         </div>
