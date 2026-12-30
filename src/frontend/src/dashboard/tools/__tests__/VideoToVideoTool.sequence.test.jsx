@@ -965,6 +965,7 @@ const addGlobalLora = async (loraPath) => {
         regenerateResponse = errorResponse(409, 'Another scene is not completed yet')
         const { container } = render(<VideoToVideoTool />)
         await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+        addImage(container)
 
         fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
         fireEvent.change(screen.getByLabelText('Scene 2 prompt'), {
@@ -982,5 +983,23 @@ const addGlobalLora = async (loraPath) => {
         expect(container.querySelector('video').getAttribute('src')).toBe(
           'https://storage.example.invalid/h3seq-test.mp4?sig=1'
         )
+      })
+
+      it('disables scene regeneration and hints when no references are loaded', async () => {
+        window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one prompt', duration_seconds: 5 },
+          { prompt: 'Scene two prompt', duration_seconds: 5 },
+        ])
+        const { container } = render(<VideoToVideoTool />)
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
+        const regenerate = screen.getByRole('button', { name: 'Regenerate scene 2' })
+        expect(regenerate.disabled).toBe(true)
+        expect(
+          screen.getByText(/Add a reference image or video to regenerate this scene/)
+        ).toBeTruthy()
+        expect(regenerateCalls).toHaveLength(0)
       })
     })

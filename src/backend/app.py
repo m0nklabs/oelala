@@ -12794,7 +12794,8 @@ async def _regenerate_h3_sequence_scene(
         )
         _h3_sequence_fail(sequence_id, str(exc), scene_index)
     finally:
-        _h3_sequence_tasks.pop(sequence_id, None)
+        if _h3_sequence_tasks.get(sequence_id) is asyncio.current_task():
+            _h3_sequence_tasks.pop(sequence_id, None)
 
 
 @app.get("/v2/h3/config")
@@ -12963,6 +12964,20 @@ async def regenerate_h3_sequence_scene(
         )
         raise HTTPException(status_code=500, detail="Could not estimate scene credits")
 
+    # check_credits awaits I/O; re-check the sequence state and the task map
+    # synchronously right before the state transition so two concurrent
+    # regenerate requests cannot both spawn a task.
+    fresh = _h3_sequence_store.get(safe_sequence_id, user.id)
+    if fresh is None:
+        raise HTTPException(status_code=404, detail="H3 sequence not found")
+    if fresh.get("status") in {"queued", "running", "stitching"} or (
+        safe_sequence_id in _h3_sequence_tasks
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="H3 sequence is still active; wait for it to finish",
+        )
+
     def prepare_regeneration(job, _idx=scene_index, _prompt=prompt):
         job["status"] = "running"
         job["current_scene"] = _idx
@@ -12991,9 +13006,12 @@ async def regenerate_h3_sequence_scene(
         )
     )
     _h3_sequence_tasks[safe_sequence_id] = task
-    task.add_done_callback(
-        lambda _task, sid=safe_sequence_id: _h3_sequence_tasks.pop(sid, None)
-    )
+
+    def _drop_regenerate_task(_task, sid=safe_sequence_id):
+        if _h3_sequence_tasks.get(sid) is _task:
+            _h3_sequence_tasks.pop(sid, None)
+
+    task.add_done_callback(_drop_regenerate_task)
     logger.info(
         f"🎞️ H3 sequence scene queued for regeneration: {safe_sequence_id} "
         f"scene {scene_index + 1} ({cost} credits estimated)"

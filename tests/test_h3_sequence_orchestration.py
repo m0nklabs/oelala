@@ -678,6 +678,43 @@ async def test_regenerate_scene_endpoint_updates_state_and_spawns_task(
 
 
 @pytest.mark.asyncio
+async def test_regenerate_scene_endpoint_rechecks_state_after_credit_check(
+    endpoint_env, monkeypatch
+):
+    """check_credits awaits I/O: a sequence that turns active during the await
+    must be rejected with 409 instead of spawning a second regeneration task."""
+    _client, store, _check_calls = endpoint_env
+    spawned = []
+
+    async def fake_regenerate(*args, **kwargs):
+        spawned.append(args)
+
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(store, req)
+    _complete_seeded_scenes(store, sequence_id, ("completed", "completed"))
+
+    async def racing_check(_user, _credits):
+        def mark_running(job):
+            job["status"] = "running"
+
+        store.update(sequence_id, mutator=mark_running)
+
+    monkeypatch.setattr(app_module, "_regenerate_h3_sequence_scene", fake_regenerate)
+    monkeypatch.setattr(app_module, "check_credits", racing_check)
+
+    transport = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            f"/v2/h3/sequence/{sequence_id}/scenes/0/regenerate",
+            json={"prompt": "New scene one", "input_images": [_image(9)]},
+        )
+
+    assert response.status_code == 409, response.text
+    assert spawned == []
+    assert store.get(sequence_id, "user-1")["scenes"][0]["prompt"] == "Scene one"
+
+
+@pytest.mark.asyncio
 async def test_runner_generates_scenes_in_order_and_stitches(runner_env, monkeypatch):
     monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
     req = _sequence_request([("Scene one", 5), ("Scene two", 10)])

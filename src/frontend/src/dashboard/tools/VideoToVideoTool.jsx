@@ -1040,6 +1040,12 @@ export default function VideoToVideoTool({
     if (!sequenceJob?.sequence_id || sequenceActive || regeneratingScene) return
     const trimmed = scenePromptDraft.trim()
     if (!trimmed) return
+    if (!hasVisualReference) {
+      setSceneRegenerateError(
+        'Add a reference image or video to regenerate this scene'
+      )
+      return
+    }
     setRegeneratingScene(true)
     setSceneRegenerateError('')
     try {
@@ -2628,7 +2634,10 @@ export default function VideoToVideoTool({
                             className="btn ghost sm"
                             aria-label={`Regenerate scene ${sceneNumber}`}
                             disabled={
-                              sequenceActive || regeneratingScene || !scenePromptDraft.trim()
+                              sequenceActive ||
+                              regeneratingScene ||
+                              !scenePromptDraft.trim() ||
+                              !hasVisualReference
                             }
                             onClick={() => handleRegenerateScene(scene)}
                             style={{ whiteSpace: 'nowrap' }}
@@ -2646,6 +2655,17 @@ export default function VideoToVideoTool({
                             Cancel
                           </button>
                         </div>
+                        {!hasVisualReference && (
+                          <p
+                            style={{
+                              margin: '6px 0 0',
+                              fontSize: '0.72rem',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            Add a reference image or video to regenerate this scene.
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
