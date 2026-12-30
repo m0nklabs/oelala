@@ -415,8 +415,20 @@ export default function VideoToVideoTool({
   // settings above; each scene adds its own prompt and duration.
   const [generationMode, setGenerationMode] = useState('single')
   const [scenes, setScenes] = useState(() => [
-    { id: 1, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds, loras: null },
-    { id: 2, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds, loras: null },
+    {
+      id: 1,
+      prompt: '',
+      durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds,
+      loras: null,
+      continueFromPreviousFrame: null,
+    },
+    {
+      id: 2,
+      prompt: '',
+      durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds,
+      loras: null,
+      continueFromPreviousFrame: null,
+    },
   ])
   const nextSceneIdRef = useRef(3)
   const [sequenceJob, setSequenceJob] = useState(null)
@@ -960,6 +972,7 @@ export default function VideoToVideoTool({
               prompt: '',
               durationSeconds: h3Config.default_scene_seconds,
               loras: null,
+              continueFromPreviousFrame: null,
             },
           ]
     )
@@ -1120,6 +1133,7 @@ export default function VideoToVideoTool({
           duration_seconds: Number(scene.durationSeconds),
           // null = inherit the global stack; [] = explicitly no LoRAs.
           loras: scene.loras,
+          continue_from_previous_frame: scene.continueFromPreviousFrame,
         })),
         input_images: inputImages,
         input_videos: inputVideos,
@@ -1740,14 +1754,18 @@ export default function VideoToVideoTool({
                   htmlFor="h3-continue-from-previous-frame"
                   style={{ cursor: sequenceActive ? 'not-allowed' : 'pointer' }}
                 >
-                  Continue from previous scene&apos;s last frame
+                  Continue from previous scene&apos;s last frame — default for all scenes
                 </label>
-                <InfoTooltip text="Each scene after the first starts from the previous scene's last frame via the H3 guide keyframe. No extra credits are charged." />
+                <InfoTooltip text="Default for every scene after the first: each scene starts from the previous scene's last frame via the H3 guide keyframe. Override it per scene below. No extra credits are charged." />
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
                 {scenes.map((scene, idx) => {
                   const framesForScene = h3FramesForDuration(scene.durationSeconds, h3Config)
+                  const effectiveContinueFromPreviousFrame =
+                    scene.continueFromPreviousFrame === null
+                      ? continueFromPreviousFrame
+                      : scene.continueFromPreviousFrame
                 return (
                   <div
                     key={scene.id}
@@ -1836,6 +1854,60 @@ export default function VideoToVideoTool({
                       <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                         {framesForScene} frames · {(framesForScene / h3Config.fps).toFixed(1)}s at {h3Config.fps} fps
                       </p>
+                      {idx === 0 ? (
+                        <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                          First scene — no previous frame to continue from.
+                        </p>
+                      ) : (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            flexWrap: 'wrap',
+                            marginTop: '8px',
+                            fontSize: '0.78rem',
+                            opacity: sequenceActive ? 0.6 : 1,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            aria-label={`Continue from previous scene for scene ${idx + 1}`}
+                            checked={effectiveContinueFromPreviousFrame}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                              updateScene(idx, {
+                                continueFromPreviousFrame: next === continueFromPreviousFrame ? null : next,
+                              })
+                            }}
+                            disabled={sequenceActive}
+                            style={{
+                              accentColor: 'var(--accent-color, #a78bfa)',
+                              cursor: sequenceActive ? 'not-allowed' : 'pointer',
+                            }}
+                          />
+                          <span style={{ color: 'var(--text-muted)' }}>
+                            Continue from previous scene&apos;s last frame
+                            {scene.continueFromPreviousFrame === null
+                              ? ' — using default'
+                              : ' — overridden for this scene'}
+                          </span>
+                          {scene.continueFromPreviousFrame !== null && (
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              aria-label={`Use default continuity for scene ${idx + 1}`}
+                              disabled={sequenceActive}
+                              onClick={() =>
+                                updateScene(idx, { continueFromPreviousFrame: null })
+                              }
+                              style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
+                            >
+                              Use default
+                            </button>
+                          )}
+                        </div>
+                      )}
                       <div
                         style={{
                           marginTop: '10px',

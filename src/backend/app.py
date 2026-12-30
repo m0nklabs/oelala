@@ -576,7 +576,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.5",
+    version="1.0.6",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes
@@ -12528,7 +12528,10 @@ async def _run_h3_sequence(
             scene_started_at = datetime.now(timezone.utc).isoformat()
 
             guide_image: Optional[str] = None
-            if idx > 0 and sequence_req.continue_from_previous_frame:
+            scene_continue = scene.get("continue_from_previous_frame")
+            if scene_continue is None:
+                scene_continue = sequence_req.continue_from_previous_frame
+            if idx > 0 and scene_continue:
                 if not previous_result:
                     raise RuntimeError(
                         f"Scene {idx + 1} cannot continue from the previous "
