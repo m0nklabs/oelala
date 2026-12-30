@@ -8017,3 +8017,160 @@ def test_glob_matching_dirs_beside_a_regular_file_is_not_incomplete(tmp_path, ca
 
     assert code == 0, report
     assert not report["notes"], report
+
+
+class _MidIterationFailure:
+    """Yield entries, then fail like an EIO/ESTALE directory iterator."""
+
+    def __init__(self, inner, fail_after: int = 1):
+        self._inner = inner
+        self._fail_after = fail_after
+        self._seen = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._seen >= self._fail_after:
+            raise OSError(5, "Input/output error")
+        self._seen += 1
+        return next(self._inner)
+
+    def close(self):
+        self._inner.close()
+
+
+def _fail_scandir_mid_iteration(monkeypatch, target: Path, *, fail_after: int = 1) -> None:
+    real_scandir = os.scandir
+
+    def failing_scandir(path):
+        inner = real_scandir(path)
+        if Path(path) == target:
+            return _MidIterationFailure(inner, fail_after=fail_after)
+        return inner
+
+    monkeypatch.setattr(audit.os, "scandir", failing_scandir)
+
+
+@pytest.mark.parametrize("scanner", ["_scan_tree", "_scan_directory"])
+def test_scandir_mid_iteration_error_is_a_status_note(tmp_path, monkeypatch, scanner):
+    root = tmp_path / "tree"
+    root.mkdir()
+    _write(root / "a.txt", "first\n")
+    _write(root / "b.txt", "second\n")
+    _fail_scandir_mid_iteration(monkeypatch, root)
+
+    hits = getattr(audit, scanner)(root, NEEDLE)
+
+    assert any(
+        hit.get("status") and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
+
+
+def test_scandir_mid_iteration_error_in_pointer_tree_is_a_status_note(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "venvs"
+    root.mkdir()
+    _write(root / "a.txt", "first\n")
+    _write(root / "b.txt", "second\n")
+    _fail_scandir_mid_iteration(monkeypatch, root)
+
+    hits = audit._scan_pointer_tree(root, NEEDLE)
+
+    assert any(
+        hit.get("status") and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
+
+
+def test_scandir_mid_iteration_error_in_environment_directory_is_a_status_note(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "env"
+    root.mkdir()
+    _write(root / "a.env", "first\n")
+    _write(root / "b.env", "second\n")
+    _fail_scandir_mid_iteration(monkeypatch, root)
+
+    hits = audit._environment_directory_hits(root, NEEDLE, set())
+
+    assert any(
+        hit.get("status") and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
+
+
+def test_scandir_mid_iteration_error_in_unit_directory_is_a_status_note(
+    tmp_path, monkeypatch
+):
+    units = tmp_path / "units"
+    units.mkdir()
+    _write(units / "a.service", "ExecStart=/bin/true\n")
+    _write(units / "b.service", "ExecStart=/bin/true\n")
+    _fail_scandir_mid_iteration(monkeypatch, units)
+
+    hits = audit.scan_units([units], NEEDLE)
+
+    assert any(
+        hit.get("status") and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
+
+
+def test_scandir_mid_iteration_error_in_dropin_directory_is_a_status_note(
+    tmp_path, monkeypatch
+):
+    units = tmp_path / "units"
+    units.mkdir()
+    _write(units / "svc.service", "ExecStart=/bin/true\n")
+    dropin = units / "svc.service.d"
+    dropin.mkdir()
+    _write(dropin / "10-a.conf", "Environment=A=1\n")
+    _write(dropin / "20-b.conf", "Environment=B=1\n")
+    _fail_scandir_mid_iteration(monkeypatch, dropin)
+
+    hits = audit.scan_units([units], NEEDLE)
+
+    assert any(
+        hit.get("status")
+        and "drop-in directory listing was interrupted" in hit.get("text", "")
+        for hit in hits
+    ), hits
+
+
+def test_scandir_mid_iteration_error_cli_exits_6(tmp_path, monkeypatch, capsys):
+    units = tmp_path / "units"
+    units.mkdir()
+    _write(units / "a.service", "ExecStart=/bin/true\n")
+    _write(units / "b.service", "ExecStart=/bin/true\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _fail_scandir_mid_iteration(monkeypatch, units)
+
+    code = audit.main(
+        [
+            "--path",
+            NEEDLE,
+            "--units-dir",
+            str(units),
+            "--cron-dir",
+            str(empty),
+            "--proc-root",
+            str(empty),
+            "--home",
+            str(empty),
+            "--repos-root",
+            str(empty),
+            "--no-crontab",
+            "--json",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 6, report
+    assert any(
+        hit.get("status") and "NOT audited" in hit.get("text", "")
+        for hit in report["notes"]
+    ), report
