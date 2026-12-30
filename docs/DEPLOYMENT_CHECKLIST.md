@@ -47,10 +47,10 @@ Use this checklist when deploying the Oelala platform to production.
 
 ## Frontend Deployment
 
-- [ ] Build frontend: `npm run build`
+- [ ] Build frontend in a checkout that holds `src/frontend/.env.production` (Vite inlines the Supabase/Sentry config; a missing file disables auth): `npm run build`
 - [ ] Deploy frontend build
 - [ ] Clear CDN cache (if applicable)
-- [ ] Verify no console errors
+- [ ] Verify no console errors and no "Supabase credentials not configured" warning
 
 ## Verification
 

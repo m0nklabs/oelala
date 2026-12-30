@@ -190,6 +190,13 @@ When touching an area, read its detail-skill:
       what was charged.
     Evidence: H3 reference inputs + sequence feature, 2026-12-29.
 
+- **Frontend production build env**: `src/frontend/.env.production` is untracked and Vite inlines
+  `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`/`VITE_SENTRY_DSN` at build time. Building the
+  frontend dist from a fresh worktree without that file produces a bundle that disables auth
+  ("Supabase credentials not configured") and drops Sentry; build from the production checkout
+  that holds `.env.production` (or supply equivalent build-time env) and confirm the built main
+  chunk contains `supabase.co` before deploying. Evidence: PR #381 production deploy, 2026-12-30.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
