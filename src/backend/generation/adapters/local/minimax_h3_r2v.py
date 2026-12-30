@@ -117,6 +117,7 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
         video_names: list[str] | None = None,
         ref_image_names: list[str] | None = None,
         audio_names: list[str] | None = None,
+        guide_image_name: str = "",
     ) -> dict:
         """Build the local MiniMax-H3 R2V ComfyUI workflow.
 
@@ -132,6 +133,11 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
             if req.loras
             else None
         )
+        if req.guide_image and not guide_image_name:
+            guide_image_name = (
+                "r2v_guide_first_frame"
+                f"{data_url_extension(req.guide_image, '.png')}"
+            )
         return comfyui.build_local_minimax_h3_r2v_workflow(
             prompt=req.prompt,
             video_names=video_names or [],
@@ -147,6 +153,7 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
             quality_mode=req.quality_mode or "full",
             frame_step=cfg.frame_step,
             frame_offset=cfg.frame_offset,
+            guide_image_name=guide_image_name,
         )
 
     def cost(self, req: GenerationRequest) -> int:
@@ -237,11 +244,29 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
                 raise RuntimeError(f"ComfyUI audio upload failed for ref {idx}")
             audio_names.append(uploaded)
 
+        guide_image_name = ""
+        if req.guide_image:
+            ext = data_url_extension(req.guide_image, ".png")
+            try:
+                guide_bytes = self._decode_b64(req.guide_image)
+                uploaded = await asyncio.to_thread(
+                    client.upload_image_from_bytes,
+                    guide_bytes,
+                    filename=f"v2_minimax_r2v_guide_{upload_id}{ext}",
+                )
+            except Exception as e:
+                logger.exception("❌ Failed to upload R2V guide image")
+                raise RuntimeError(f"Failed to upload R2V guide image: {e}")
+            if not uploaded:
+                raise RuntimeError("ComfyUI image upload failed for R2V guide image")
+            guide_image_name = uploaded
+
         workflow = self.build_workflow(
             req,
             video_names=video_names,
             ref_image_names=ref_image_names,
             audio_names=audio_names,
+            guide_image_name=guide_image_name,
         )
         if not workflow:
             raise RuntimeError("Failed to build MiniMax-H3 local R2V workflow")
@@ -263,6 +288,7 @@ class MiniMaxH3LocalR2VAdapter(GenerationAdapter):
                 "video": video_names[0] if video_names else None,
                 "ref_images": ref_image_names,
                 "audios": audio_names,
+                "guide_image": guide_image_name or None,
                 "server": f"{client.host}:{client.port}",
             },
         )

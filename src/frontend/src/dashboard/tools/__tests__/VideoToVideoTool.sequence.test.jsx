@@ -68,6 +68,15 @@ const switchToSequence = () => {
   fireEvent.click(screen.getByRole('button', { name: /Multi-scene sequence/i }))
 }
 
+const fillScenePrompts = (first = 'Scene one', second = 'Scene two') => {
+  fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+    target: { value: first },
+  })
+  fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+    target: { value: second },
+  })
+}
+
   describe('VideoToVideoTool H3 sequence mode', () => {
         let postBodies
           let sequenceResponse
@@ -174,6 +183,11 @@ const switchToSequence = () => {
     expect(screen.getByRole('link', { name: /Download stitched video/i }).getAttribute('href')).toBe(
       'https://storage.example.invalid/h3seq-test.mp4?sig=1'
     )
+    expect(
+      screen.queryByText(
+        /remaining for|Stitching final video|Time estimate appears|Estimating remaining time/
+      )
+    ).toBeNull()
     expect(window.sessionStorage.getItem('oelala_h3_sequence_id')).toBe('h3seq-test')
   })
 
@@ -201,7 +215,9 @@ const switchToSequence = () => {
       screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 10 credits'))
     ).toBeTruthy()
 
-    fireEvent.change(screen.getByLabelText('Scene 1 duration'), { target: { value: '10' } })
+    const durationControl = screen.getByLabelText('Scene 1 duration')
+    expect(durationControl.getAttribute('type')).toBe('range')
+    fireEvent.change(durationControl, { target: { value: '10' } })
     expect(
       screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 20 credits'))
     ).toBeTruthy()
@@ -255,12 +271,19 @@ const switchToSequence = () => {
         screen.getByText(/Combine up to 2 pictures, 1 videos and 1 audio clips \(3 files total\)/)
       ).toBeTruthy()
       expect(screen.getByText('0/3 files')).toBeTruthy()
-      expect(screen.getByLabelText('Scene 1 duration').value).toBe('6')
+      const durationControl = screen.getByLabelText('Scene 1 duration')
+      expect(durationControl.getAttribute('type')).toBe('range')
+      expect(durationControl.value).toBe('6')
+      expect(durationControl.min).toBe('6')
+      expect(durationControl.max).toBe('8')
       expect(
         screen.getByText(
           (_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 18 credits')
         )
       ).toBeTruthy()
+      expect(screen.getAllByText('6s · 158f · ~9 credits').length).toBeGreaterThan(0)
+      fireEvent.change(durationControl, { target: { value: '8' } })
+      expect(durationControl.value).toBe('8')
       expect(screen.getAllByText('8s · 192f · ~9 credits').length).toBeGreaterThan(0)
 
       fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
@@ -406,5 +429,157 @@ const switchToSequence = () => {
         )
         await waitFor(() => expect(generate.disabled).toBe(true))
         expect(screen.getByText('2/1 files')).toBeTruthy()
+      })
+
+      it('keeps continuity from the previous frame off by default and sends false', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        const toggle = screen.getByRole('checkbox', {
+          name: /Continue from previous scene's last frame/,
+        })
+        expect(toggle.checked).toBe(false)
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].continue_from_previous_frame).toBe(false)
+      })
+
+      it('sends continue_from_previous_frame: true when the toggle is checked', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        const toggle = screen.getByRole('checkbox', {
+          name: /Continue from previous scene's last frame/,
+        })
+        fireEvent.click(toggle)
+        expect(toggle.checked).toBe(true)
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].continue_from_previous_frame).toBe(true)
+      })
+
+      it('disables the continuity toggle and slider while a sequence is active', async () => {
+        sequenceResponse = {
+          sequence_id: 'h3seq-test',
+          status: 'running',
+          continue_from_previous_frame: true,
+          scenes: [],
+          progress: {
+            completed_scenes: 0,
+            total_scenes: 2,
+            completed_duration_seconds: 0,
+            total_duration_seconds: 10,
+          },
+          credits_used: 0,
+        }
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        const toggle = screen.getByRole('checkbox', {
+          name: /Continue from previous scene's last frame/,
+        })
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => {
+          expect(toggle.disabled).toBe(true)
+          expect(toggle.checked).toBe(true)
+        })
+        expect(screen.getByLabelText('Scene 1 duration').disabled).toBe(true)
+      })
+
+      it('uses the duration slider value in the sequence payload', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        const slider = screen.getByLabelText('Scene 1 duration')
+        expect(slider.getAttribute('type')).toBe('range')
+        expect(slider.min).toBe('5')
+        expect(slider.max).toBe('15')
+        fireEvent.change(slider, { target: { value: '10' } })
+        expect(slider.value).toBe('10')
+        expect(screen.getAllByText('10s · 243f · ~15 credits').length).toBeGreaterThan(0)
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].scenes[0].duration_seconds).toBe(10)
+      })
+
+      it('shows the ETA remaining time from the sequence status response', async () => {
+        const runningWithEta = {
+          sequence_id: 'h3seq-test',
+          status: 'running',
+          scenes: [],
+          progress: {
+            completed_scenes: 1,
+            total_scenes: 2,
+            completed_duration_seconds: 5,
+            total_duration_seconds: 10,
+          },
+          credits_used: 5,
+          eta: {
+            available: true,
+            phase: 'generating',
+            estimated_remaining_seconds: 125,
+            estimated_completion_at: null,
+            completed_scene_samples: 1,
+            scenes_remaining: 1,
+          },
+        }
+        sequenceStatusResponses = [jsonResponse(runningWithEta)]
+        sequenceResponse = runningWithEta
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() =>
+          expect(screen.getByText('~2m 5s remaining for 1 scene')).toBeTruthy()
+        )
+      })
+
+      it('shows the stitching message while the final video is stitched', async () => {
+        sequenceResponse = {
+          sequence_id: 'h3seq-test',
+          status: 'stitching',
+          scenes: [],
+          progress: {
+            completed_scenes: 2,
+            total_scenes: 2,
+            completed_duration_seconds: 10,
+            total_duration_seconds: 10,
+          },
+          credits_used: 10,
+          eta: {
+            available: false,
+            phase: 'stitching',
+            estimated_remaining_seconds: null,
+            estimated_completion_at: null,
+            completed_scene_samples: 2,
+            scenes_remaining: 0,
+          },
+        }
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(screen.getByText('Stitching final video…')).toBeTruthy())
+      })
+
+      it('shows the waiting message before the first scene finishes without an ETA', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() =>
+          expect(screen.getByText('Time estimate appears after the first scene finishes.')).toBeTruthy()
+        )
       })
     })

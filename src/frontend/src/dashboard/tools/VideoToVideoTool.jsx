@@ -212,6 +212,30 @@ const sceneCost = (durationSeconds, config, tiers) => {
   return h3CreditCost(tiers, frames)
 }
 
+// Human-readable remaining time for the sequence ETA line.
+const formatRemainingDuration = (seconds) => {
+  const value = Number(seconds)
+  if (!Number.isFinite(value)) return ''
+  const total = Math.max(0, Math.round(value))
+  if (total < 60) return `${total}s`
+  if (total < 3600) {
+    const minutes = Math.floor(total / 60)
+    const remainder = total % 60
+    return remainder > 0 ? `${minutes}m ${remainder}s` : `${minutes}m`
+  }
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+}
+
+// Local HH:MM for the ETA clock, or '' when the timestamp is missing/invalid.
+const formatEtaClock = (isoValue) => {
+  if (!isoValue) return ''
+  const date = new Date(isoValue)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
 const parseApiError = async (res) => {
   try {
     const body = await res.json()
@@ -275,6 +299,7 @@ export default function VideoToVideoTool({
   ])
   const nextSceneIdRef = useRef(3)
   const [sequenceJob, setSequenceJob] = useState(null)
+  const [continueFromPreviousFrame, setContinueFromPreviousFrame] = useState(false)
 
   // Generation settings
   const [prompt, setPrompt] = useState('')
@@ -422,6 +447,16 @@ export default function VideoToVideoTool({
       cancelled = true
     }
   }, [])
+
+  // Mirror the continuation setting of a restored or freshly submitted
+  // sequence so the checkbox shows the option that sequence actually used.
+  // Keyed on the sequence id/echoed flag, so a user toggle after completion is
+  // never overwritten by a poll response.
+  useEffect(() => {
+    if (typeof sequenceJob?.continue_from_previous_frame === 'boolean') {
+      setContinueFromPreviousFrame(sequenceJob.continue_from_previous_frame)
+    }
+  }, [sequenceJob?.sequence_id, sequenceJob?.continue_from_previous_frame])
 
   // Poll the backend sequence while it runs/stitches. The full sequence state is
   // owned by the backend and restored from sessionStorage after a refresh.
@@ -968,6 +1003,7 @@ export default function VideoToVideoTool({
           seed,
           quality_mode: qualityMode,
           steps: qualityMode === 'full' ? 20 : 4,
+          continue_from_previous_frame: continueFromPreviousFrame,
         }
         if (modelMode === 'cloud') {
           reqPayload.model_variant = h3Variant
@@ -1552,6 +1588,36 @@ export default function VideoToVideoTool({
                 </span>
               </div>
 
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  marginTop: '10px',
+                  fontSize: '0.8rem',
+                  opacity: sequenceActive ? 0.6 : 1,
+                }}
+              >
+                <input
+                  id="h3-continue-from-previous-frame"
+                  type="checkbox"
+                  checked={continueFromPreviousFrame}
+                  onChange={(e) => setContinueFromPreviousFrame(e.target.checked)}
+                  disabled={sequenceActive}
+                  style={{
+                    accentColor: 'var(--accent-color, #a78bfa)',
+                    cursor: sequenceActive ? 'not-allowed' : 'pointer',
+                  }}
+                />
+                <label
+                  htmlFor="h3-continue-from-previous-frame"
+                  style={{ cursor: sequenceActive ? 'not-allowed' : 'pointer' }}
+                >
+                  Continue from previous scene&apos;s last frame
+                </label>
+                <InfoTooltip text="Each scene after the first starts from the previous scene's last frame via the H3 guide keyframe. No extra credits are charged." />
+              </div>
+
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
                 {scenes.map((scene, idx) => {
                   const framesForScene = h3FramesForDuration(scene.durationSeconds, h3Config)
@@ -1565,27 +1631,48 @@ export default function VideoToVideoTool({
                       backgroundColor: 'var(--bg-secondary)',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Scene {idx + 1}</span>
-                      <select
-                        className="form-input"
+                      <input
+                        type="range"
+                        min={sceneSeconds[0]}
+                        max={sceneSeconds[sceneSeconds.length - 1]}
+                        step={sceneSeconds.every((seconds) => Number.isInteger(seconds)) ? 1 : 'any'}
                         value={scene.durationSeconds}
-                        onChange={(e) => updateScene(idx, { durationSeconds: Number(e.target.value) })}
+                        onChange={(e) => {
+                          const rawValue = Number(e.target.value)
+                          const nearest = sceneSeconds.reduce(
+                            (best, seconds) =>
+                              Math.abs(seconds - rawValue) < Math.abs(best - rawValue)
+                                ? seconds
+                                : best,
+                            sceneSeconds[0]
+                          )
+                          updateScene(idx, { durationSeconds: nearest })
+                        }}
                         disabled={sequenceActive}
-                        style={{ width: 'auto', padding: '4px 8px', fontSize: '0.8rem' }}
+                        style={{
+                          flex: 1,
+                          minWidth: '120px',
+                          accentColor: 'var(--accent-color, #a78bfa)',
+                          cursor: sequenceActive ? 'not-allowed' : 'pointer',
+                        }}
                         aria-label={`Scene ${idx + 1} duration`}
+                      />
+                      <span
+                        style={{
+                          fontSize: '0.78rem',
+                          color: 'var(--text-muted)',
+                          whiteSpace: 'nowrap',
+                        }}
                       >
-                            {sceneSeconds.map((seconds) => (
-                              <option key={seconds} value={seconds}>
-                                {seconds}s · {h3FramesForDuration(seconds, h3Config)}f
-                                {modeIsFree
-                                  ? modelMode === 'local'
-                                    ? ' · local'
-                                    : ' · no credits'
-                                  : ` · ~${sceneCost(seconds, h3Config, modeTiers)} credits`}
-                              </option>
-                            ))}
-                      </select>
+                        {scene.durationSeconds}s · {framesForScene}f
+                        {modeIsFree
+                          ? modelMode === 'local'
+                            ? ' · local'
+                            : ' · no credits'
+                          : ` · ~${sceneCost(scene.durationSeconds, h3Config, modeTiers)} credits`}
+                      </span>
                       <button
                         type="button"
                         className="btn ghost sm"
@@ -2059,6 +2146,69 @@ export default function VideoToVideoTool({
                 {Number(sequenceJob.progress.total_duration_seconds || 0).toFixed(1)}s done ·{' '}
                 {sequenceJob.credits_used ?? 0} credits charged
               </p>
+              {(() => {
+                if (!sequenceActive) return null
+                const eta = sequenceJob.eta
+                const completedScenes = Number(sequenceJob.progress.completed_scenes ?? 0)
+                const totalScenes = Number(sequenceJob.progress.total_scenes ?? completedScenes)
+                const etaStyle = {
+                  margin: '4px 0 0',
+                  fontSize: '0.75rem',
+                  color: 'var(--text-muted)',
+                }
+                if (sequenceJob.status === 'stitching' || eta?.phase === 'stitching') {
+                  return (
+                    <p style={etaStyle} aria-live="polite">
+                      Stitching final video…
+                    </p>
+                  )
+                }
+                if (eta?.available) {
+                  const remaining = formatRemainingDuration(eta.estimated_remaining_seconds)
+                  const scenesRemaining = Number(eta.scenes_remaining ?? 0)
+                  const completedSamples = Number(eta.completed_scene_samples ?? 0)
+                  const etaClock = formatEtaClock(eta.estimated_completion_at)
+                  return (
+                    <p
+                      style={etaStyle}
+                      aria-live="polite"
+                      title={
+                        completedSamples > 0
+                          ? `Estimated from ${completedSamples} completed ${
+                              completedSamples === 1 ? 'scene' : 'scenes'
+                            }`
+                          : undefined
+                      }
+                    >
+                      {remaining
+                        ? `~${remaining} remaining for ${scenesRemaining} ${
+                            scenesRemaining === 1 ? 'scene' : 'scenes'
+                          }`
+                        : 'Estimating remaining time…'}
+                      {etaClock ? ` · ETA ${etaClock}` : ''}
+                    </p>
+                  )
+                }
+                if (completedScenes === 0) {
+                  return (
+                    <p style={etaStyle} aria-live="polite">
+                      Time estimate appears after the first scene finishes.
+                    </p>
+                  )
+                }
+                if (completedScenes >= totalScenes) {
+                  return (
+                    <p style={etaStyle} aria-live="polite">
+                      Finalizing sequence…
+                    </p>
+                  )
+                }
+                return (
+                  <p style={etaStyle} aria-live="polite">
+                    Estimating remaining time…
+                  </p>
+                )
+              })()}
             </div>
           )}
 

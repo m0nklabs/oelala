@@ -181,6 +181,99 @@ def test_builder_wires_all_reference_types():
     assert loader_ids == set(range(40, 48))
 
 
+def test_builder_guide_image_adds_add_guide_and_keeps_references():
+    client = ComfyUIClient()
+    workflow = client.build_cloud_minimax_h3_r2v_workflow(
+        prompt="Continue from the previous frame",
+        ref_image_names=["i0.png", "i1.jpg"],
+        audio_names=["a0.wav"],
+        lora_configs=[{"name": "turbo.safetensors", "strength": 1.0}],
+        quality_mode="draft",
+        guide_image_name="r2v_guide_first_frame.png",
+    )
+    guide_loaders = [
+        (node_id, node)
+        for node_id, node in workflow.items()
+        if node["class_type"] == "LoadImage"
+        and node["inputs"].get("image") == "r2v_guide_first_frame.png"
+    ]
+    assert len(guide_loaders) == 1
+    guide_loader_id, _guide_loader = guide_loaders[0]
+    assert int(guide_loader_id) >= 40
+
+    add_guides = [
+        (node_id, node)
+        for node_id, node in workflow.items()
+        if node["class_type"] == "MiniMaxH3AddGuide"
+    ]
+    assert len(add_guides) == 1
+    add_guide_id, add_guide = add_guides[0]
+    assert int(add_guide_id) == max(int(key) for key in workflow)
+    assert add_guide["inputs"] == {
+        "positive": ["5", 0],
+        "vae": ["3", 0],
+        "latent": ["5", 1],
+        "image": [guide_loader_id, 0],
+        "frame_idx": 0,
+    }
+    assert workflow["6"]["inputs"]["conditioning"] == [add_guide_id, 0]
+    # Sampler keeps sampling from the original AV latent.
+    assert workflow["10"]["inputs"]["latent_image"] == ["5", 1]
+
+    # Reference conditioning stays wired into the R2V node.
+    conditioning = _conditioning_node(workflow)
+    assert conditioning["inputs"]["ref_images.ref_image_0"] == ["40", 0]
+    assert conditioning["inputs"]["ref_images.ref_image_1"] == ["41", 0]
+    assert conditioning["inputs"]["ref_audios.ref_audio_0"] == ["42", 0]
+    # Every node id is unique by construction, and the guide loader occupies
+    # the next free slot after the reference loaders.
+    assert int(guide_loader_id) == 43
+
+
+def test_builder_without_guide_leaves_conditioning_unchanged():
+    client = ComfyUIClient()
+    workflow = client.build_cloud_minimax_h3_r2v_workflow(
+        prompt="No guide",
+        ref_image_names=["i0.png"],
+    )
+    assert not any(
+        node["class_type"] == "MiniMaxH3AddGuide" for node in workflow.values()
+    )
+    assert workflow["6"]["inputs"]["conditioning"] == ["5", 0]
+    assert workflow["10"]["inputs"]["latent_image"] == ["5", 1]
+
+
+def test_local_r2v_builder_forwards_guide_image_name(monkeypatch):
+    client = ComfyUIClient()
+    captured = {}
+
+    def fake_build(**kwargs):
+        captured.update(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(client, "build_cloud_minimax_h3_r2v_workflow", fake_build)
+    assert client.build_local_minimax_h3_r2v_workflow(
+        prompt="guide",
+        ref_image_names=["i0.png"],
+        guide_image_name="r2v_guide_first_frame.png",
+    ) == {"ok": True}
+    assert captured["guide_image_name"] == "r2v_guide_first_frame.png"
+
+
+def test_local_r2v_builder_with_guide_wires_add_guide_node():
+    client = ComfyUIClient()
+    workflow = client.build_local_minimax_h3_r2v_workflow(
+        prompt="guide",
+        ref_image_names=["i0.png"],
+        guide_image_name="r2v_guide_first_frame.png",
+    )
+    assert any(
+        node["class_type"] == "MiniMaxH3AddGuide" for node in workflow.values()
+    )
+    assert workflow["6"]["inputs"]["conditioning"][0] != "5"
+    assert workflow["10"]["inputs"]["latent_image"] == ["5", 1]
+
+
 def test_builder_allows_images_only_and_legacy_video_name():
     client = ComfyUIClient()
     workflow = client.build_cloud_minimax_h3_r2v_workflow(
@@ -239,6 +332,30 @@ def test_cloud_adapter_build_workflow_uses_full_reference_set():
     assert kwargs["audio_names"] == ["r2v_audio_0.mp3", "r2v_audio_1.wav"]
 
 
+def test_cloud_adapter_build_workflow_passes_guide_name():
+    mock_comfyui = MagicMock()
+    mock_comfyui.build_cloud_minimax_h3_r2v_workflow.return_value = {"ok": True}
+    adapter = MiniMaxH3CloudR2VAdapter(comfyui_client_fn=lambda: mock_comfyui)
+    req = _req(
+        input_images=[_image(0)],
+        guide_image="data:image/jpeg;base64," + base64.b64encode(b"guide").decode(),
+    )
+    assert adapter.build_workflow(req) == {"ok": True}
+    kwargs = mock_comfyui.build_cloud_minimax_h3_r2v_workflow.call_args.kwargs
+    assert kwargs["guide_image_name"] == "r2v_guide_first_frame.jpg"
+    # The guide is not a reference image.
+    assert kwargs["ref_image_names"] == ["r2v_ref_0.png"]
+
+
+def test_cloud_adapter_build_workflow_without_guide_passes_empty_name():
+    mock_comfyui = MagicMock()
+    mock_comfyui.build_cloud_minimax_h3_r2v_workflow.return_value = {"ok": True}
+    adapter = MiniMaxH3CloudR2VAdapter(comfyui_client_fn=lambda: mock_comfyui)
+    adapter.build_workflow(_req(input_images=[_image(0)]))
+    kwargs = mock_comfyui.build_cloud_minimax_h3_r2v_workflow.call_args.kwargs
+    assert kwargs["guide_image_name"] == ""
+
+
 @pytest.mark.asyncio
 async def test_cloud_adapter_submits_all_media(monkeypatch):
     monkeypatch.setenv("RUNPOD_MINIMAX_H3_ENDPOINT_ID", "endpoint-test")
@@ -259,6 +376,33 @@ async def test_cloud_adapter_submits_all_media(monkeypatch):
     assert set(kwargs["videos"]) == {"r2v_video_0.mp4", "r2v_video_1.webm"}
     assert set(kwargs["audios"]) == {"r2v_audio_0.mp3"}
     assert kwargs["workflow"]["40"]["inputs"]["file"] == "r2v_video_0.mp4"
+
+
+@pytest.mark.asyncio
+async def test_cloud_adapter_submits_guide_image_without_counting_as_reference(
+    monkeypatch,
+):
+    monkeypatch.setenv("RUNPOD_MINIMAX_H3_ENDPOINT_ID", "endpoint-test")
+    submit_fn = AsyncMock(return_value={"prompt_id": "pid-guide", "runpod_job_id": "j"})
+    adapter = MiniMaxH3CloudR2VAdapter(
+        submit_to_runpod_fn=submit_fn,
+        comfyui_client_fn=ComfyUIClient,
+    )
+    guide = _image(9)
+    req = _req(input_images=[_image(0)], guide_image=guide)
+    result = await adapter.execute(req)
+    assert result.status == "queued_cloud"
+    kwargs = submit_fn.call_args.kwargs
+    assert set(kwargs["images"]) == {
+        "r2v_ref_0.png",
+        "r2v_guide_first_frame.png",
+    }
+    assert kwargs["images"]["r2v_guide_first_frame.png"] == guide
+    assert kwargs["workflow"]["6"]["inputs"]["conditioning"][0] not in {"5", "6"}
+    assert any(
+        node["class_type"] == "MiniMaxH3AddGuide"
+        for node in kwargs["workflow"].values()
+    )
 
 
 def test_cloud_adapter_rejects_audio_only_before_submit():

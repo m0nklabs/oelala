@@ -221,6 +221,17 @@ When touching an area, read its detail-skill:
   CLIPTokenizer` and start ComfyUI in the image (not just handler compile). Evidence:
   2026-12-30 H3 worker regression, image 20261230-121200.
 
+- **H3 sequence continuity and ETA**: anchor the previous scene's last frame at frame 0 with
+  `MiniMaxH3AddGuide` after the R2V conditioning node (positive from node 5 slot 0, latent from
+  node 5 slot 1, video VAE node 3), rewire `BasicGuider.conditioning` to the guide node, and
+  keep the sampler latent on `["5",1]`; allocate the guide node id after merging `extra_nodes`.
+  Extract the exact final frame with `ffmpeg -sseof -1 -i <video> -vf reverse -frames:v 1 ...`
+  (the common `-sseof -0.1 -frames:v 1` form returns an earlier frame). Sequence ETA is computed
+  on GET from completed scenes' `generation_seconds`/`frames`, subtracting elapsed time for the
+  queued/running scene; the duration slider renders only the selected value, so frontend tests
+  asserting another duration must move the slider first. Evidence: H3 sequence continuity
+  feature, 2026-12-30.
+
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
   `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a

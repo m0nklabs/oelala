@@ -1353,6 +1353,7 @@ class ComfyUIClient:
         audio_vae: str,
         first_frame_link: Optional[list] = None,
         last_frame_link: Optional[list] = None,
+        guide_image_link: Optional[list] = None,
         lora_configs: Optional[List[Dict[str, Any]]] = None,
         output_kind: str = "vhs",
         quality_mode: str = "full",
@@ -1634,6 +1635,30 @@ class ComfyUIClient:
 
         if extra_nodes:
             workflow.update(extra_nodes)
+
+        if guide_image_link:
+            # Anchor the guide image at frame 0 while keeping the reference
+            # conditioning: MiniMaxH3AddGuide consumes the conditioning and
+            # the AV latent, and returns the augmented conditioning. The
+            # sampler keeps sampling from the original latent ["5", 1].
+            guide_node_id = str(
+                max(int(k) for k in workflow if str(k).isdigit()) + 1
+            )
+            workflow[guide_node_id] = {
+                "class_type": "MiniMaxH3AddGuide",
+                "inputs": {
+                    "positive": ["5", 0],
+                    "vae": ["3", 0],
+                    "latent": ["5", 1],
+                    "image": guide_image_link,
+                    "frame_idx": 0,
+                },
+            }
+            workflow["6"]["inputs"]["conditioning"] = [guide_node_id, 0]
+            logger.info(
+                f"🖼️ MiniMax-H3 guide image anchored at frame 0 via node "
+                f"{guide_node_id} (image={guide_image_link})"
+            )
 
         return workflow
 
@@ -1927,6 +1952,7 @@ class ComfyUIClient:
         audio_names: Optional[List[str]] = None,
         frame_step: int = 17,
         frame_offset: int = 5,
+        guide_image_name: str = "",
     ) -> Optional[Dict[str, Any]]:
         """
         Build MiniMax-H3 Cloud R2V workflow — reference-to-video (+audio).
@@ -2009,6 +2035,20 @@ class ComfyUIClient:
             }
             r2v_inputs[f"ref_audios.ref_audio_{i}"] = [node_id, 0]
 
+        guide_image_link: Optional[list] = None
+        if guide_image_name:
+            node_id = str(next_node_id)
+            next_node_id += 1
+            workflow_extra[node_id] = {
+                "class_type": "LoadImage",
+                "inputs": {"image": guide_image_name},
+            }
+            guide_image_link = [node_id, 0]
+            logger.info(
+                f"🖼️ MiniMax-H3 R2V guide image: {guide_image_name} "
+                f"(node {node_id})"
+            )
+
         return self._build_minimax_h3_workflow(
             prompt=prompt,
             width=width,
@@ -2030,6 +2070,7 @@ class ComfyUIClient:
                 "class_type": "MiniMaxH3ReferenceToVideo",
                 "inputs": r2v_inputs,
             },
+            guide_image_link=guide_image_link,
             turbo_presets=MINIMAX_H3_REF2V_TURBO_PRESETS,
             extra_nodes=workflow_extra,
         )
@@ -2059,6 +2100,7 @@ class ComfyUIClient:
         audio_names: Optional[List[str]] = None,
         frame_step: int = 17,
         frame_offset: int = 5,
+        guide_image_name: str = "",
     ) -> Optional[Dict[str, Any]]:
         """
         Build MiniMax-H3 local (Windows PC ComfyUI) R2V workflow.
@@ -2088,6 +2130,7 @@ class ComfyUIClient:
             audio_names=audio_names,
             frame_step=frame_step,
             frame_offset=frame_offset,
+            guide_image_name=guide_image_name,
         )
 
     def queue_prompt(self, workflow: Dict[str, Any]) -> Optional[str]:

@@ -26,7 +26,7 @@ from generation.types import (
     MediaType,
     Operation,
 )
-from generation.adapters.local import minimax_h3_i2v, minimax_h3_t2v
+from generation.adapters.local import minimax_h3_i2v, minimax_h3_r2v, minimax_h3_t2v
 
 
 def _png_b64() -> str:
@@ -38,6 +38,11 @@ def _png_b64() -> str:
             "57bfabd40000000049454e44ae426082"
         )
     ).decode()
+
+
+def _image(index: int = 0) -> str:
+    payload = base64.b64encode(f"image-{index}".encode()).decode()
+    return f"data:image/png;base64,{payload}"
 
 
 def _req(**kw):
@@ -238,3 +243,59 @@ class TestMiniMaxH3LocalI2V:
         req = _req(input_images=[_png_b64()])
         with pytest.raises(RuntimeError):
             await a.execute(req)
+
+
+class TestMiniMaxH3LocalR2VGuide:
+    def test_build_workflow_uses_placeholder_guide_name(self):
+        mock = MagicMock()
+        mock.build_local_minimax_h3_r2v_workflow.return_value = {"h3": "wf"}
+        a = minimax_h3_r2v.MiniMaxH3LocalR2VAdapter(
+            comfyui_client_fn=lambda: mock
+        )
+        req = _req(
+            input_images=[_image(0)],
+            guide_image="data:image/jpeg;base64," + base64.b64encode(b"g").decode(),
+        )
+        assert a.build_workflow(req, ref_image_names=["ref.png"]) == {"h3": "wf"}
+        kwargs = mock.build_local_minimax_h3_r2v_workflow.call_args.kwargs
+        assert kwargs["guide_image_name"] == "r2v_guide_first_frame.jpg"
+
+    def test_build_workflow_without_guide_passes_empty_name(self):
+        mock = MagicMock()
+        mock.build_local_minimax_h3_r2v_workflow.return_value = {"h3": "wf"}
+        a = minimax_h3_r2v.MiniMaxH3LocalR2VAdapter(
+            comfyui_client_fn=lambda: mock
+        )
+        a.build_workflow(_req(input_images=[_image(0)]), ref_image_names=["ref.png"])
+        kwargs = mock.build_local_minimax_h3_r2v_workflow.call_args.kwargs
+        assert kwargs["guide_image_name"] == ""
+
+    @pytest.mark.asyncio
+    async def test_execute_uploads_guide_and_keeps_it_out_of_ref_images(self):
+        mock = MagicMock()
+        mock.host = "comfyui.test.internal"
+        mock.port = 8188
+        mock.is_available.return_value = True
+        mock.upload_image_from_bytes.side_effect = [
+            "up_image_0.png",
+            "up_guide.png",
+        ]
+        mock.build_local_minimax_h3_r2v_workflow.return_value = {"h3": "wf"}
+        mock.queue_prompt.return_value = "local-pid"
+        a = minimax_h3_r2v.MiniMaxH3LocalR2VAdapter(comfyui_client_fn=lambda: mock)
+        req = _req(
+            input_images=[_image(0)],
+            guide_image=_image(9),
+            frames=124,
+        )
+        result = await a.execute(req)
+
+        assert result.status == "queued_local"
+        assert mock.upload_image_from_bytes.call_count == 2
+        guide_call = mock.upload_image_from_bytes.call_args_list[1]
+        assert guide_call.kwargs["filename"].startswith("v2_minimax_r2v_guide_")
+        kwargs = mock.build_local_minimax_h3_r2v_workflow.call_args.kwargs
+        assert kwargs["ref_image_names"] == ["up_image_0.png"]
+        assert kwargs["guide_image_name"] == "up_guide.png"
+        assert result.meta["ref_images"] == ["up_image_0.png"]
+        assert result.meta["guide_image"] == "up_guide.png"

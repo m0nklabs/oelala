@@ -83,6 +83,12 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
     (the production venv needs that install).
   - The Video/R2V tool gained a Single clip / Multi-scene sequence toggle, scene editor,
     per-scene duration/credit estimate, progress polling and stitched video playback.
+  - Sequence continuity is optional (`continue_from_previous_frame`): the runner extracts the
+    previous scene's final frame with ffmpeg and anchors it at frame 0 of the next scene through
+    `MiniMaxH3AddGuide` in both R2V workflows, without consuming reference slots or credits.
+    `GET /v2/h3/sequence/{id}` now returns a dynamic `eta` (available after the first completed
+    scene, based on completed scene wall time and remaining frames) and the progress card displays
+    it; scene durations use a range slider.
 
 ## 3. Verified numbers (A40, 768×1344, 124 frames, same prompt/seed)
 

@@ -132,6 +132,10 @@ class GenerationRequest(BaseModel):
     input_videos: list[str] = Field(default_factory=list)  # base64 encoded
     input_audio: Optional[str] = None  # base64 or URL
     input_audios: list[str] = Field(default_factory=list)  # base64 encoded
+    # Optional guide frame (data URL/base64) anchored at frame 0 by the R2V
+    # adapters. Not a reference image: excluded from counts, limits, credits
+    # and persisted sequence state.
+    guide_image: Optional[str] = None
     # Adapter hint
     adapter_hint: Optional[str] = None  # Force specific adapter
     # Operation-specific

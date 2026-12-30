@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import json
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -302,6 +304,54 @@ def test_sequence_endpoint_accepts_model_variant(endpoint_env):
         },
     )
     assert response.status_code == 200, response.text
+
+
+def test_sequence_endpoints_expose_continue_flag_and_eta(endpoint_env):
+    client, _store, _check_calls = endpoint_env
+    payload = {
+        "scenes": [
+            {"prompt": "Scene one", "duration_seconds": 5},
+            {"prompt": "Scene two", "duration_seconds": 5},
+        ],
+        "input_images": [_image()],
+        "continue_from_previous_frame": True,
+    }
+    created = client.post("/v2/h3/sequence", json=payload)
+    assert created.status_code == 200, created.text
+    body = created.json()
+    assert body["continue_from_previous_frame"] is True
+    assert body["eta"]["available"] is False
+    assert body["eta"]["phase"] == "waiting"
+    assert body["eta"]["scenes_remaining"] == 2
+
+    fetched = client.get(f"/v2/h3/sequence/{body['sequence_id']}")
+    assert fetched.status_code == 200
+    job = fetched.json()
+    assert job["continue_from_previous_frame"] is True
+    assert job["eta"]["available"] is False
+    assert job["eta"]["phase"] == "waiting"
+    assert job["eta"]["scenes_remaining"] == 2
+    assert "eta" not in _store.get(body["sequence_id"], "user-1")
+
+    # Old payloads without the flag still work and default to disabled.
+    app_module.app.dependency_overrides[app_module.get_current_user] = lambda: (
+        _make_user("user-2")
+    )
+    legacy = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "Scene one", "duration_seconds": 5},
+                {"prompt": "Scene two", "duration_seconds": 5},
+            ],
+            "input_images": [_image()],
+        },
+    )
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["continue_from_previous_frame"] is False
+    legacy_id = legacy.json()["sequence_id"]
+    legacy_job = client.get(f"/v2/h3/sequence/{legacy_id}").json()
+    assert legacy_job["continue_from_previous_frame"] is False
 
 
 @pytest.mark.asyncio
@@ -1031,3 +1081,194 @@ async def test_runner_tracks_local_adapter_jobs_through_real_dispatch(
     for prompt_id in ("pid-local-124", "pid-local-243"):
         assert app_module.active_jobs[prompt_id]["compute_target"] == "local"
         assert app_module.active_jobs[prompt_id]["user_id"] == "user-1"
+
+
+@pytest.mark.asyncio
+async def test_runner_continues_from_previous_frame(runner_env, monkeypatch):
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        continue_from_previous_frame=True,
+    )
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+    guide = "data:image/png;base64," + base64.b64encode(b"last-frame").decode()
+    read_calls = []
+    extract_calls = []
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            index = len(calls) + 1
+            calls.append(scene_req)
+            prompt_id = f"pid-continue-{index}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{index}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    def fake_read(result, user_id):
+        read_calls.append((result, user_id))
+        return b"previous-video"
+
+    def fake_extract(video_bytes):
+        extract_calls.append(video_bytes)
+        return guide
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    monkeypatch.setattr(app_module, "_h3_sequence_read_scene_bytes", fake_read)
+    monkeypatch.setattr(app_module, "extract_last_frame_data_url", fake_extract)
+
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    assert len(calls) == 2
+    assert calls[0].guide_image is None
+    assert calls[1].guide_image == guide
+    assert len(extract_calls) == 1
+    assert extract_calls[0] == b"previous-video"
+    assert read_calls[0][1] == user.id
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert state["continue_from_previous_frame"] is True
+    assert state["scenes"][0]["guide_from_previous_scene"] is False
+    assert state["scenes"][1]["guide_from_previous_scene"] is True
+    assert "data:image" not in json.dumps(state)
+
+
+@pytest.mark.asyncio
+async def test_runner_without_continue_flag_never_extracts_guide(
+    runner_env, monkeypatch
+):
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-nocontinue-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{len(calls)}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    def fail_extract(*args, **kwargs):
+        raise AssertionError("guide extraction must not run when disabled")
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    monkeypatch.setattr(app_module, "extract_last_frame_data_url", fail_extract)
+
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    assert len(calls) == 2
+    assert [call.guide_image for call in calls] == [None, None]
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert all(
+        scene["guide_from_previous_scene"] is False for scene in state["scenes"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_runner_extraction_failure_fails_sequence_and_current_scene(
+    runner_env, monkeypatch
+):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene three", duration_seconds=5),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        continue_from_previous_frame=True,
+    )
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-extract-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{len(calls)}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    def fake_read(result, user_id):
+        return b"previous-video"
+
+    def failing_extract(video_bytes):
+        raise RuntimeError("ffmpeg last-frame extraction failed: bad frame")
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    monkeypatch.setattr(app_module, "_h3_sequence_read_scene_bytes", fake_read)
+    monkeypatch.setattr(
+        app_module, "extract_last_frame_data_url", failing_extract
+    )
+
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "failed"
+    assert "could not continue" in state["error"].lower()
+    assert "bad frame" in state["error"]
+    assert [scene["status"] for scene in state["scenes"]] == [
+        "completed",
+        "failed",
+        "cancelled",
+    ]
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_runner_records_scene_timing_fields(runner_env, monkeypatch):
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-timing-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{len(calls)}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    for scene in state["scenes"]:
+        assert scene["status"] == "completed"
+        started = datetime.fromisoformat(scene["started_at"])
+        completed = datetime.fromisoformat(scene["completed_at"])
+        assert started.tzinfo is not None
+        assert completed.tzinfo is not None
+        assert completed >= started
+        assert isinstance(scene["generation_seconds"], float)
+        assert scene["generation_seconds"] >= 0.0

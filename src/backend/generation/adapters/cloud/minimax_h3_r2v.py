@@ -36,6 +36,12 @@ logger = logging.getLogger(__name__)
 REF_IMAGE_KEY_PREFIX = "r2v_ref_"
 REF_VIDEO_KEY_PREFIX = "r2v_video_"
 REF_AUDIO_KEY_PREFIX = "r2v_audio_"
+GUIDE_IMAGE_KEY_PREFIX = "r2v_guide_first_frame"
+
+
+def _guide_image_name(guide_image: str) -> str:
+    """Deterministic workflow placeholder for an optional guide frame."""
+    return f"{GUIDE_IMAGE_KEY_PREFIX}{data_url_extension(guide_image, '.png')}"
 
 
 def _reference_filenames(
@@ -137,6 +143,9 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
         ref_image_names, video_names, audio_names = _reference_filenames(
             images, videos, audios
         )
+        guide_image_name = (
+            _guide_image_name(req.guide_image) if req.guide_image else ""
+        )
 
         return comfyui.build_cloud_minimax_h3_r2v_workflow(
             prompt=req.prompt,
@@ -156,6 +165,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             audio_names=audio_names,
             frame_step=cfg.frame_step,
             frame_offset=cfg.frame_offset,
+            guide_image_name=guide_image_name,
         )
 
     def cost(self, req: GenerationRequest) -> int:
@@ -192,6 +202,9 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
         ref_image_names, video_names, audio_names = _reference_filenames(
             images, videos, audios
         )
+        guide_image_name = (
+            _guide_image_name(req.guide_image) if req.guide_image else ""
+        )
 
         workflow = self.build_workflow(req)
         if not workflow:
@@ -202,6 +215,10 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
         input_images_b64 = dict(zip(ref_image_names, images, strict=True))
         input_videos_b64 = dict(zip(video_names, videos, strict=True))
         input_audios_b64 = dict(zip(audio_names, audios, strict=True))
+        if req.guide_image:
+            # The worker saves every images entry under its exact key, so the
+            # guide is passed alongside the references without counting as one.
+            input_images_b64[guide_image_name] = req.guide_image
 
         lora_dicts = (
             [lr.model_dump(exclude_none=True) for lr in req.loras] if req.loras else []
