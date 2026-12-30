@@ -77,7 +77,13 @@ def test_h3_r2v_workflow_models_are_registered_and_cataloged(
     from comfyui_client import ComfyUIClient, MINIMAX_H3_VARIANTS
 
     client = ComfyUIClient()
-    registry = {m["filename"] for m in handler_module.MINIMAX_H3_MODELS}
+    registry = {m["filename"]: m["target_dir"] for m in handler_module.MINIMAX_H3_MODELS}
+    loader_dirs = {
+        "unet_name": "diffusion_models",
+        "lora_name": "loras",
+        "clip_name": "text_encoders",
+        "vae_name": "vae",
+    }
     official_r2v_checkpoint = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
     for variant, spec in MINIMAX_H3_VARIANTS.items():
         expected_checkpoint = (
@@ -98,13 +104,17 @@ def test_h3_r2v_workflow_models_are_registered_and_cataloged(
             )
             for node in workflow.values():
                 inputs = node.get("inputs") or {}
-                for key in ("unet_name", "lora_name", "clip_name", "vae_name"):
+                for key, target_dir in loader_dirs.items():
                     filename = inputs.get(key)
                     if not filename:
                         continue
                     assert filename in registry, (
                         f"R2V {quality_mode}/{variant} workflow model not in worker "
                         f"registry: {filename}"
+                    )
+                    assert registry[filename] == target_dir, (
+                        f"R2V model {filename} registered under {registry[filename]}, "
+                        f"workflow loads it from {target_dir}"
                     )
                     assert filename in by_filename, (
                         f"R2V model not in catalog: {filename}"
