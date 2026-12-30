@@ -830,4 +830,58 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     expect(payload.adapter_hint).toBe('minimax-h3-local-r2v')
     expect(payload.model_variant).toBeUndefined()
   })
+
+  const submitSequence = async (container, { variant, local = false } = {}) => {
+    apiFetch.mockImplementation(async (url, options) => {
+      if (url === '/v2/h3/sequence' && options?.method === 'POST') {
+        return {
+          ok: true,
+          json: async () => ({ sequence_id: 'h3seq-1', status: 'completed' }),
+        }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
+    if (local) {
+      fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
+    } else if (variant) {
+      fireEvent.change(screen.getByLabelText('MiniMax-H3 checkpoint'), {
+        target: { value: variant },
+      })
+    }
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-scene sequence' }))
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+      target: { value: 'Scene one with <Picture 1>' },
+    })
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+      target: { value: 'Scene two with <Picture 1>' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+    await waitFor(() =>
+      expect(
+        apiFetch.mock.calls.some(
+          ([url, options]) => url === '/v2/h3/sequence' && options?.method === 'POST'
+        )
+      ).toBe(true)
+    )
+    const call = apiFetch.mock.calls.find(
+      ([url, options]) => url === '/v2/h3/sequence' && options?.method === 'POST'
+    )
+    return JSON.parse(call[1].body)
+  }
+
+  it('submits the selected cloud checkpoint in sequence mode', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    const body = await submitSequence(container, { variant: 'eros' })
+    expect(body.adapter_hint).toBe('minimax-h3-cloud-r2v')
+    expect(body.model_variant).toBe('eros')
+  })
+
+  it('omits model_variant for local sequence submissions', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    const body = await submitSequence(container, { local: true })
+    expect(body.adapter_hint).toBe('minimax-h3-local-r2v')
+    expect(body.model_variant).toBeUndefined()
+  })
 })
