@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -16,9 +17,11 @@ from generation.h3_sequence import (  # noqa: E402
     H3SequenceRequest,
     H3SequenceSceneInput,
     H3SequenceStore,
+    extract_last_frame_data_url,
     find_ffmpeg_binary,
     max_sequence_scenes,
     new_sequence_state,
+    sequence_eta,
     snap_h3_frames,
     stitch_videos,
     validate_h3_sequence_request,
@@ -66,6 +69,28 @@ def test_validate_sequence_request_accepts_shared_references():
     assert audios == []
     assert [scene["frames"] for scene in scenes] == [124, 243]
     assert [scene["status"] for scene in scenes] == ["pending", "pending"]
+
+
+def test_request_continue_flag_defaults_false_and_echoes_true():
+    assert _request().continue_from_previous_frame is False
+    assert _request(continue_from_previous_frame=True).continue_from_previous_frame
+
+
+def test_sequence_state_persists_continue_flag_and_scene_timing_slots():
+    req = _request(continue_from_previous_frame=True)
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+    state = new_sequence_state(
+        sequence_id="h3seq-continue",
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+    assert state["continue_from_previous_frame"] is True
+    for scene in state["scenes"]:
+        assert scene["started_at"] is None
+        assert scene["completed_at"] is None
+        assert scene["generation_seconds"] is None
+        assert scene["guide_from_previous_scene"] is False
 
 
 def test_validate_sequence_request_enforces_promptgen_limits():
@@ -313,3 +338,225 @@ def test_stitch_videos_concatenates_with_ffmpeg(tmp_path):
 def test_stitch_videos_requires_two_clips(tmp_path):
     with pytest.raises(ValueError, match="at least two"):
         stitch_videos([tmp_path / "one.mp4"], tmp_path / "out.mp4")
+
+
+def test_extract_last_frame_data_url_runs_verified_command(monkeypatch):
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        input_path = command[command.index("-i") + 1]
+        captured["input_bytes"] = Path(input_path).read_bytes()
+        return subprocess.CompletedProcess(command, 0, b"\x89PNG-frame", b"")
+
+    monkeypatch.setattr("generation.h3_sequence.subprocess.run", fake_run)
+    result = extract_last_frame_data_url(b"video-bytes", ffmpeg_bin="/fake/ffmpeg")
+
+    assert result == (
+        "data:image/png;base64," + base64.b64encode(b"\x89PNG-frame").decode()
+    )
+    command = captured["command"]
+    assert command[0] == "/fake/ffmpeg"
+    assert command[command.index("-sseof") + 1] == "-1"
+    assert command[command.index("-vf") + 1] == "reverse"
+    assert command[command.index("-frames:v") + 1] == "1"
+    assert command[command.index("-f") + 1] == "image2pipe"
+    assert command[command.index("-vcodec") + 1] == "png"
+    assert command[-1] == "-"
+    assert captured["input_bytes"] == b"video-bytes"
+
+
+def test_extract_last_frame_data_url_reports_stderr_tail(monkeypatch):
+    def fake_run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 1, b"", b"decoder exploded")
+
+    monkeypatch.setattr("generation.h3_sequence.subprocess.run", fake_run)
+    with pytest.raises(RuntimeError, match="decoder exploded"):
+        extract_last_frame_data_url(b"video-bytes", ffmpeg_bin="/fake/ffmpeg")
+
+
+def test_extract_last_frame_data_url_handles_timeout_and_empty_output(monkeypatch):
+    def timeout_run(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, 1)
+
+    monkeypatch.setattr("generation.h3_sequence.subprocess.run", timeout_run)
+    with pytest.raises(RuntimeError, match="timed out"):
+        extract_last_frame_data_url(b"video-bytes", ffmpeg_bin="/fake/ffmpeg")
+
+    def empty_run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr("generation.h3_sequence.subprocess.run", empty_run)
+    with pytest.raises(RuntimeError, match="produced no frame"):
+        extract_last_frame_data_url(b"video-bytes", ffmpeg_bin="/fake/ffmpeg")
+
+
+def test_extract_last_frame_data_url_real_ffmpeg(tmp_path):
+    ffmpeg_bin = _skip_without_ffmpeg()
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:r=24:d=0.25",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(clip),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    data_url = extract_last_frame_data_url(
+        clip.read_bytes(), ffmpeg_bin=ffmpeg_bin
+    )
+    assert data_url.startswith("data:image/png;base64,")
+    decoded = base64.b64decode(data_url.split(",", 1)[1])
+    assert decoded.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+_ETA_NOW = datetime(2026, 12, 30, 16, 0, 0, tzinfo=timezone.utc)
+
+
+def _eta_scene(status, *, frames=100, seconds=None, started_at=None):
+    return {
+        "status": status,
+        "frames": frames,
+        "generation_seconds": seconds,
+        "started_at": started_at,
+    }
+
+
+def test_sequence_eta_waiting_without_samples():
+    state = {"status": "running", "scenes": [_eta_scene("pending")]}
+    eta = sequence_eta(state, now=_ETA_NOW)
+    assert eta == {
+        "available": False,
+        "phase": "waiting",
+        "estimated_remaining_seconds": None,
+        "estimated_completion_at": None,
+        "completed_scene_samples": 0,
+        "scenes_remaining": 1,
+    }
+
+
+def test_sequence_eta_single_sample_estimates_pending_scenes():
+    state = {
+        "status": "running",
+        "scenes": [
+            _eta_scene("completed", frames=124, seconds=10.0),
+            _eta_scene("pending", frames=124),
+        ],
+    }
+    eta = sequence_eta(state, now=_ETA_NOW)
+    assert eta["available"] is True
+    assert eta["phase"] == "generating"
+    assert eta["completed_scene_samples"] == 1
+    assert eta["scenes_remaining"] == 1
+    assert eta["estimated_remaining_seconds"] == 10.0
+    assert eta["estimated_completion_at"] == (
+        _ETA_NOW + timedelta(seconds=10)
+    ).isoformat()
+
+
+def test_sequence_eta_weights_multiple_completed_samples():
+    state = {
+        "status": "running",
+        "scenes": [
+            _eta_scene("completed", frames=100, seconds=10.0),
+            _eta_scene("completed", frames=100, seconds=30.0),
+            _eta_scene("pending", frames=200),
+        ],
+    }
+    eta = sequence_eta(state, now=_ETA_NOW)
+    # (10 + 30) / (100 + 100) = 0.2 s/frame * 200 frames = 40s
+    assert eta["completed_scene_samples"] == 2
+    assert eta["estimated_remaining_seconds"] == 40.0
+    assert eta["estimated_completion_at"] == (
+        _ETA_NOW + timedelta(seconds=40)
+    ).isoformat()
+
+
+def test_sequence_eta_subtracts_running_elapsed_and_clamps():
+    started_recent = (_ETA_NOW - timedelta(seconds=5)).isoformat()
+    started_long_ago = (_ETA_NOW - timedelta(seconds=1000)).isoformat()
+    state = {
+        "status": "running",
+        "scenes": [
+            _eta_scene("completed", frames=100, seconds=20.0),
+            _eta_scene("running", frames=100, started_at=started_recent),
+            _eta_scene("queued", frames=100, started_at=started_long_ago),
+        ],
+    }
+    eta = sequence_eta(state, now=_ETA_NOW)
+    # 0.2 s/frame: running 20 - 5 = 15, queued clamps 20 - 1000 -> 0
+    assert eta["scenes_remaining"] == 2
+    assert eta["estimated_remaining_seconds"] == 15.0
+
+
+def test_sequence_eta_parses_z_and_naive_started_at_as_utc():
+    z_started = (_ETA_NOW - timedelta(seconds=5)).isoformat().replace(
+        "+00:00", "Z"
+    )
+    naive_started = (_ETA_NOW - timedelta(seconds=5)).replace(
+        tzinfo=None
+    ).isoformat()
+    state = {
+        "status": "running",
+        "scenes": [
+            _eta_scene("completed", frames=100, seconds=20.0),
+            _eta_scene("running", frames=100, started_at=z_started),
+            _eta_scene("running", frames=100, started_at=naive_started),
+        ],
+    }
+    eta = sequence_eta(state, now=_ETA_NOW)
+    assert eta["estimated_remaining_seconds"] == 30.0
+
+
+@pytest.mark.parametrize("status,phase", [("stitching", "stitching"),
+                                          ("completed", "completed"),
+                                          ("failed", "failed")])
+def test_sequence_eta_non_generating_phases_are_unavailable(status, phase):
+    state = {
+        "status": status,
+        "scenes": [
+            _eta_scene("completed", frames=100, seconds=10.0),
+            _eta_scene("pending", frames=100),
+        ],
+    }
+    eta = sequence_eta(state, now=_ETA_NOW)
+    assert eta["phase"] == phase
+    assert eta["available"] is False
+    assert eta["estimated_remaining_seconds"] is None
+    assert eta["estimated_completion_at"] is None
+    assert eta["scenes_remaining"] == 1
+
+
+def test_sequence_eta_ignores_missing_frames_and_timing_fields():
+    state = {
+        "status": "running",
+        "scenes": [
+            _eta_scene("completed", frames=None, seconds=5.0),
+            _eta_scene("completed", frames=0, seconds=5.0),
+            _eta_scene("completed", frames=100, seconds=None),
+            {"status": "pending"},
+        ],
+    }
+    eta = sequence_eta(state, now=_ETA_NOW)
+    assert eta["phase"] == "waiting"
+    assert eta["available"] is False
+    assert eta["completed_scene_samples"] == 0
+    assert eta["scenes_remaining"] == 1
+
+    # Old state records without timing keys at all must not crash.
+    legacy = sequence_eta({"status": "queued", "scenes": [{"status": "pending"}]})
+    assert legacy["available"] is False

@@ -8,14 +8,16 @@ persistent sequence state, and ffmpeg stitching.
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
@@ -67,6 +69,7 @@ class H3SequenceRequest(BaseModel):
     seed: int = -1
     loras: list[LoraStackItem] = Field(default_factory=list)
     model_variant: Optional[str] = None
+    continue_from_previous_frame: bool = False
 
     @field_validator("scenes")
     @classmethod
@@ -143,6 +146,10 @@ def validate_h3_sequence_request(
             "prompt_id": None,
             "error": None,
             "result": None,
+            "started_at": None,
+            "completed_at": None,
+            "generation_seconds": None,
+            "guide_from_previous_scene": False,
         }
         for idx, scene in enumerate(req.scenes)
     ]
@@ -170,6 +177,7 @@ def new_sequence_state(
         "scene_count": len(scenes),
         "scenes": scenes,
         "current_scene": 0,
+        "continue_from_previous_frame": req.continue_from_previous_frame,
         "progress": {
             "completed_scenes": 0,
             "total_scenes": len(scenes),
@@ -288,6 +296,176 @@ def _utcnow_iso() -> str:
 
 
 _ACTIVE_STATUSES = {"queued", "running", "stitching"}
+
+
+def _parse_iso_utc(value: Any) -> Optional[datetime]:
+    """Parse an ISO timestamp into an aware UTC datetime, or return None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def sequence_eta(
+    state: dict[str, Any], *, now: Optional[datetime] = None
+) -> dict[str, Any]:
+    """Compute a dynamic ETA for a sequence from recorded scene timings.
+
+    The estimate is derived from the seconds-per-frame rate of completed
+    scenes and the remaining frames of pending/queued/running scenes. Elapsed
+    time already spent on a started scene is subtracted (clamped at zero).
+    Stitching time is not estimated. Old states without timing fields simply
+    report an unavailable estimate.
+    """
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    else:
+        current = current.astimezone(timezone.utc)
+
+    status = str(state.get("status") or "")
+    raw_scenes = state.get("scenes") or []
+    scenes = (
+        [scene for scene in raw_scenes if isinstance(scene, dict)]
+        if isinstance(raw_scenes, list)
+        else []
+    )
+
+    remaining_scenes = [
+        scene
+        for scene in scenes
+        if scene.get("status") in {"pending", "queued", "running"}
+    ]
+
+    samples: list[tuple[float, float]] = []
+    for scene in scenes:
+        if scene.get("status") != "completed":
+            continue
+        seconds = scene.get("generation_seconds")
+        frames = scene.get("frames")
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            continue
+        if isinstance(frames, bool) or not isinstance(frames, (int, float)):
+            continue
+        if seconds <= 0 or frames <= 0:
+            continue
+        samples.append((float(seconds), float(frames)))
+
+    if status == "completed":
+        phase = "completed"
+    elif status in {"queued", "running"}:
+        phase = "generating" if samples else "waiting"
+    elif status == "stitching":
+        phase = "stitching"
+    else:
+        phase = "failed"
+
+    eta: dict[str, Any] = {
+        "available": False,
+        "phase": phase,
+        "estimated_remaining_seconds": None,
+        "estimated_completion_at": None,
+        "completed_scene_samples": len(samples),
+        "scenes_remaining": len(remaining_scenes),
+    }
+
+    if status not in {"queued", "running"} or not samples or not remaining_scenes:
+        return eta
+
+    total_sample_frames = sum(frames for _, frames in samples)
+    if total_sample_frames <= 0:
+        return eta
+    seconds_per_frame = sum(seconds for seconds, _ in samples) / total_sample_frames
+
+    total = 0.0
+    for scene in remaining_scenes:
+        frames = scene.get("frames")
+        if (
+            isinstance(frames, (int, float))
+            and not isinstance(frames, bool)
+            and frames > 0
+        ):
+            estimate = float(frames) * seconds_per_frame
+        else:
+            estimate = 0.0
+        started = _parse_iso_utc(scene.get("started_at"))
+        if started is not None:
+            elapsed = max(0.0, (current - started).total_seconds())
+            estimate = max(0.0, estimate - elapsed)
+        total += estimate
+
+    total = max(0.0, total)
+    eta["available"] = True
+    eta["estimated_remaining_seconds"] = round(total, 1)
+    eta["estimated_completion_at"] = (current + timedelta(seconds=total)).isoformat()
+    return eta
+
+
+def extract_last_frame_data_url(
+    video_bytes: bytes,
+    *,
+    ffmpeg_bin: Optional[str] = None,
+    timeout_seconds: int = 120,
+) -> str:
+    """Extract a video's final frame as a PNG data URL.
+
+    ``-sseof -1`` plus ``reverse`` + one frame is the verified way to reach
+    the true last frame (a small ``-sseof`` window lands one frame early).
+    """
+    if not video_bytes:
+        raise RuntimeError("Cannot extract the last frame of an empty video")
+    executable = ffmpeg_bin or find_ffmpeg_binary()
+    with tempfile.TemporaryDirectory(prefix="h3_last_frame_") as tempdir:
+        video_path = Path(tempdir) / "scene.mp4"
+        video_path.write_bytes(video_bytes)
+        command = [
+            executable,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-sseof",
+            "-1",
+            "-i",
+            str(video_path),
+            "-vf",
+            "reverse",
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-",
+        ]
+        try:
+            process = subprocess.run(
+                command,
+                capture_output=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"ffmpeg last-frame extraction timed out after {timeout_seconds}s"
+            ) from exc
+    if process.returncode != 0:
+        detail = (
+            (process.stderr or b"").decode("utf-8", errors="replace").strip()[-1200:]
+        )
+        raise RuntimeError(f"ffmpeg last-frame extraction failed: {detail}")
+    if not process.stdout:
+        raise RuntimeError("ffmpeg last-frame extraction produced no frame")
+    encoded = base64.b64encode(process.stdout).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
 
 
 class H3SequenceStore:

@@ -576,7 +576,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.3",
+    version="1.0.4",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes
@@ -715,8 +715,10 @@ from src.backend.generation.h3_config import H3Config, get_h3_config
 from src.backend.generation.h3_sequence import (
     H3SequenceRequest,
     H3SequenceStore,
+    extract_last_frame_data_url,
     find_ffmpeg_binary,
     new_sequence_state,
+    sequence_eta,
     stitch_videos,
     validate_h3_sequence_request,
 )
@@ -12221,6 +12223,7 @@ def _h3_sequence_scene_request(
     images: list[str],
     videos: list[str],
     audios: list[str],
+    guide_image: Optional[str] = None,
 ):
     """Build one regular reference-to-video request for a sequence scene."""
     from src.backend.generation.types import GenerationRequest, MediaType, Operation
@@ -12242,6 +12245,7 @@ def _h3_sequence_scene_request(
         seed=sequence_req.seed,
         loras=sequence_req.loras,
         model_variant=sequence_req.model_variant,
+        guide_image=guide_image,
     )
 
 
@@ -12510,18 +12514,56 @@ async def _run_h3_sequence(
         if not state:
             raise RuntimeError("H3 sequence state disappeared")
 
+        previous_result: Optional[dict] = None
         for idx, scene in enumerate(state["scenes"]):
             current_index = idx
+            scene_started_monotonic = time.monotonic()
+            scene_started_at = datetime.now(timezone.utc).isoformat()
 
-            def mark_queued(job, _idx=idx):
+            guide_image: Optional[str] = None
+            if idx > 0 and sequence_req.continue_from_previous_frame:
+                if not previous_result:
+                    raise RuntimeError(
+                        f"Scene {idx + 1} cannot continue from the previous "
+                        "frame: the previous scene has no usable video"
+                    )
+                try:
+                    previous_bytes = await asyncio.to_thread(
+                        _h3_sequence_read_scene_bytes, previous_result, user.id
+                    )
+                    guide_image = await asyncio.to_thread(
+                        extract_last_frame_data_url, previous_bytes
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Scene {idx + 1} could not continue from the previous "
+                        f"scene's last frame: {exc}"
+                    ) from exc
+
+            def mark_queued(
+                job,
+                _idx=idx,
+                _started_at=scene_started_at,
+                _guide=bool(guide_image),
+            ):
                 job["status"] = "running"
                 job["current_scene"] = _idx
-                job["scenes"][_idx]["status"] = "queued"
-                job["scenes"][_idx]["error"] = None
+                scene_state = job["scenes"][_idx]
+                scene_state["status"] = "queued"
+                scene_state["error"] = None
+                scene_state["started_at"] = _started_at
+                scene_state["completed_at"] = None
+                scene_state["generation_seconds"] = None
+                scene_state["guide_from_previous_scene"] = _guide
 
             _h3_sequence_store.update(sequence_id, mutator=mark_queued)
             scene_req = _h3_sequence_scene_request(
-                sequence_req, scene, images, videos, audios
+                sequence_req,
+                scene,
+                images,
+                videos,
+                audios,
+                guide_image=guide_image,
             ).model_copy(update={"user_id": user.id})
             dispatch_result = await _v2_gen_router.dispatch(
                 scene_req,
@@ -12578,11 +12620,16 @@ async def _run_h3_sequence(
                 _idx=idx,
                 _pid=prompt_id,
                 _result=scene_result,
+                _started=scene_started_monotonic,
             ):
                 scene_state = job["scenes"][_idx]
                 scene_state["status"] = "completed"
                 scene_state["prompt_id"] = _pid
                 scene_state["error"] = None
+                scene_state["completed_at"] = datetime.now(timezone.utc).isoformat()
+                scene_state["generation_seconds"] = round(
+                    time.monotonic() - _started, 2
+                )
                 scene_state["result"] = {
                     key: _result.get(key)
                     for key in (
@@ -12602,6 +12649,7 @@ async def _run_h3_sequence(
                 )
 
             _h3_sequence_store.update(sequence_id, mutator=mark_completed)
+            previous_result = scene_result
 
         def mark_stitching(job):
             job["status"] = "stitching"
@@ -12708,6 +12756,8 @@ async def create_h3_sequence(
         "status": "queued",
         "scene_count": len(scenes),
         "estimated_credits": estimated_credits,
+        "continue_from_previous_frame": request.continue_from_previous_frame,
+        "eta": sequence_eta(state),
         "scenes": [
             {
                 "index": scene["index"],
@@ -12749,6 +12799,8 @@ async def get_h3_sequence(
                 f"⚠️ Could not refresh signed URL for H3 sequence "
                 f"{safe_sequence_id}: {exc}"
             )
+    job.setdefault("continue_from_previous_frame", False)
+    job["eta"] = sequence_eta(job)
     return job
 
 
