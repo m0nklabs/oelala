@@ -257,7 +257,7 @@ When touching an area, read its detail-skill:
   `idempotency_key=sequence_id`, overwriting the final storage object. The generation settings
   (`aspect_ratio`, `megapixels`, `quality_mode`, `steps`, `seed`, `model_variant`) are persisted
   in `new_sequence_state` for legacy-safe regeneration.
-  Evidence: per-scene H3 regenerate feature, 2026-12-30.
+  Evidence: PR #391, 2026-12-30.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
