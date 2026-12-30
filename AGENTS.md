@@ -229,8 +229,7 @@ When touching an area, read its detail-skill:
   (the common `-sseof -0.1 -frames:v 1` form returns an earlier frame). Sequence ETA is computed
   on GET from completed scenes' `generation_seconds`/`frames`, subtracting elapsed time for the
   queued/running scene; the duration slider renders only the selected value, so frontend tests
-  asserting another duration must move the slider first. Evidence: H3 sequence continuity
-  feature, 2026-12-30.
+  asserting another duration must move the slider first. Evidence: PR #388, 2026-12-30.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
