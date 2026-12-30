@@ -246,7 +246,7 @@ When touching an area, read its detail-skill:
   `validate_h3_sequence_request` normalizes its stored value to `None`; the runner applies the
   guide only for `idx > 0` and resolves the value with an `is None` check (legacy state without
   the key inherits the sequence default). `guide_from_previous_scene` records what actually ran.
-  Evidence: per-scene H3 continuity feature, 2026-12-30.
+  Evidence: PR #390, 2026-12-30.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
