@@ -206,6 +206,13 @@ When touching an area, read its detail-skill:
   assets contain `supabase.co` (grep `dist/assets/*.js`; a vendor chunk may hold it) before
   deploying. Evidence: PR #381 production deploy, 2026-12-30.
 
+- **H3 worker image build**: the base image's apt `cryptography 41.0.7` has no pip RECORD,
+  so unpinned newer `runpod` (requiring `cryptography>=50.0.2`) fails the Docker build with
+  `uninstall-no-record-file`. Install a pinned pip `cryptography` with `--ignore-installed`
+  first and pin `runpod`/`requests`/`httpx`/`huggingface_hub` to the known-good runtime
+  versions in `deploy/runpod-minimax-h3/Dockerfile`. Evidence: PR #383 worker image deploy,
+  2026-12-30.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced

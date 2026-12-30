@@ -191,8 +191,8 @@ All current endpoints use `workersMin=0`, `workersMax=2`, and `idleTimeout=120`.
 
 ### MiniMax-H3 endpoint notes (`deploy/runpod-minimax-h3/`)
 
-- **Model**: MiniMax-H3 FL2VA (joint video+audio DiT, t2v + i2v via first-frame keyframes). Repack: `Comfy-Org/MiniMax-H3`; workflow mirrors the official Comfy-Org "Image to Video (MiniMax H3)" template.
-- **Models downloaded at cold start (~42.5 GB total)**: `minimax_h3_fl2va_pruned_int8_convrot.safetensors` (20.97 GB), `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` (15.69 GB, no Blackwell needed), `minimax_h3_video_vae_fp16.safetensors` (5.21 GB), `minimax_h3_audio_vae_fp32.safetensors` (0.61 GB).
+  - **Model**: MiniMax-H3 FL2VA/REF2VA (joint video+audio DiT; t2v + i2v via first-frame keyframes, r2v via reference media). Repack: `Comfy-Org/MiniMax-H3`; workflow mirrors the official Comfy-Org "Image to Video (MiniMax H3)" template.
+  - **Core models downloaded at cold start (~21.5 GB total)**: `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` (15.69 GB, no Blackwell needed), `minimax_h3_video_vae_fp16.safetensors` (5.21 GB), `minimax_h3_audio_vae_fp32.safetensors` (0.61 GB). Checkpoints and turbo LoRAs are fetched on demand per workflow, including the FL2VA/REF2VA diffusion models and the ref2v 4-step turbo LoRA for Reference-to-Video.
 - **ComfyUI**: cloned from official `Comfy-Org/ComfyUI` master — the H3 core nodes (`MiniMaxH3ImageToVideo`, `VAEDecodeAudio`, ...) landed there with the H3 release. Bump `CACHE_DATE` in the Dockerfile to refresh the checkout.
 - **GPU**: 80GB+ tiers (`AMPERE_80,ADA_80_PRO,HOPPER_141,BLACKWELL_96,BLACKWELL_180`). The int8/nvfp4 quantizations also fit 48GB tiers for short generations — untested, start on 80GB.
 - **Audio**: H3 always generates a synchronized soundtrack — no `audio_prompt` needed; the mp4 comes out with muxed audio.
