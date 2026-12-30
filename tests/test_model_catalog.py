@@ -70,6 +70,36 @@ def test_worker_registry_models_are_cataloged(by_filename, handler_module):
         assert entry["available_on"].get("runpod_h3_worker") is not None
 
 
+def test_h3_r2v_workflow_models_are_registered_and_cataloged(
+    by_filename, handler_module
+):
+    """The official cloud R2V workflow must be fully downloadable by the worker."""
+    from comfyui_client import ComfyUIClient
+
+    client = ComfyUIClient()
+    registry = {m["filename"] for m in handler_module.MINIMAX_H3_MODELS}
+    for quality_mode in ("full", "draft"):
+        workflow = client.build_cloud_minimax_h3_r2v_workflow(
+            prompt="Use <Picture 1>",
+            ref_image_names=["r2v_ref_0.png"],
+            num_frames=124,
+            seed=42,
+            quality_mode=quality_mode,
+        )
+        assert workflow
+        for node in workflow.values():
+            inputs = node.get("inputs") or {}
+            for key in ("unet_name", "lora_name", "clip_name", "vae_name"):
+                filename = inputs.get(key)
+                if not filename:
+                    continue
+                assert filename in registry, (
+                    f"R2V {quality_mode} workflow model not in worker registry: "
+                    f"{filename}"
+                )
+                assert filename in by_filename, f"R2V model not in catalog: {filename}"
+
+
 def test_h3_variant_checkpoints_are_cataloged(by_filename):
     from comfyui_client import MINIMAX_H3_VARIANTS
 

@@ -11,11 +11,11 @@ meta:
   - LORA_HF_MIRROR_REPO
   windows_pc_probe: unreachable during generation (marked unverified)
   counts:
-    entries: 222
+    entries: 224
     by_role:
       checkpoint: 7
-      diffusion_model: 15
-      lora: 131
+      diffusion_model: 16
+      lora: 132
       other: 45
       text_encoder: 14
       upscaler: 4
@@ -25,7 +25,7 @@ meta:
       flux2: 4
       krea2: 1
       ltx23: 18
-      minimax_h3: 16
+      minimax_h3: 18
       qwen_image_edit: 4
       sdxl: 20
       unknown: 117
@@ -731,6 +731,24 @@ entries:
   - 'minimax_h3 adapters: model_variant=official (non-turbo)'
   notes:
   - MiniMax-H3 FL2VA diffusion model (int8+convrot, t2v + i2v keyframes)
+- filename: minimax_h3_ref2va_pruned_int8_convrot.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: int8_convrot
+  size_gb: 20.97
+  sources:
+    hf_upstream:
+      repo: Comfy-Org/MiniMax-H3
+      path: diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  notes:
+  - MiniMax-H3 REF2VA diffusion model (int8+convrot, r2v references)
 - filename: persephoneFluxNSFWSFW_11FP8.safetensors
   role: diffusion_model
   target_dir: diffusion_models
@@ -2584,6 +2602,26 @@ entries:
   - minimax_h3 turbo preset 'standard' (8 steps, shift None/None)
   notes:
   - MiniMax-H3 FL2VA turbo LoRA 8-step (standard quality mode)
+- filename: minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: bf16
+  size_gb: 1.96
+  sources:
+    hf_upstream:
+      repo: Comfy-Org/MiniMax-H3
+      path: loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  - generation API user loras (no usage metadata)
+  - minimax_h3 r2v turbo preset 'draft' (4 steps, shift 6.0/3.0)
+  notes:
+  - MiniMax-H3 REF2VA turbo LoRA 4-step (r2v draft quality mode)
 - filename: natural_breasts_v1.safetensors
   role: lora
   target_dir: loras

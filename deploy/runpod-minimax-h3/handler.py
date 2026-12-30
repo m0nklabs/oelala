@@ -2,21 +2,27 @@
 RunPod Serverless Handler — MiniMax-H3 Worker
 =============================================
 Downloads MiniMax-H3 models from HuggingFace Hub, starts ComfyUI,
-and processes video+audio generation workflows (t2v / i2v).
+and processes video+audio generation workflows (t2v / i2v / r2v).
 
 Target: 80 GB+ VRAM GPUs (A100, H100, B200, GB200); the int8/nvfp4
 quantized files also fit on 48 GB tiers for short generations.
 
-Models (Comfy-Org/MiniMax-H3 repack, all startup-required):
-  - minimax_h3_fl2va_pruned_int8_convrot.safetensors  (20.97 GB, diffusion, t2v + i2v keyframes)
+Core models (Comfy-Org/MiniMax-H3 repack, downloaded at startup):
   - qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors      (15.69 GB, text encoder, no Blackwell needed)
   - minimax_h3_video_vae_fp16.safetensors             ( 5.21 GB, video VAE)
   - minimax_h3_audio_vae_fp32.safetensors             ( 0.61 GB, audio VAE — H3 generates audio too)
 
+On-demand models fetched for the job's workflow:
+  - minimax_h3_fl2va_pruned_int8_convrot.safetensors  (20.97 GB, diffusion, t2v + i2v keyframes)
+  - minimax_h3_ref2va_pruned_int8_convrot.safetensors (20.97 GB, diffusion, r2v references)
+  - minimax_h3_fl2v_turbo_4step/8step LoRAs           ( 1.96 GB each, t2v/i2v turbo modes)
+  - minimax_h3_ref2v_turbo_4step LoRA                 ( 1.96 GB, r2v draft turbo mode)
+  - community checkpoints / LoRAs registered below
+
 The workflow is provided by the Oelala backend (ComfyUIClient
-build_cloud_minimax_h3_{t2v,i2v}_workflow) and uses ComfyUI core nodes
-(MiniMaxH3ImageToVideo, BasicGuider, VAEDecodeAudio) + VHS_VideoCombine
-for the final mp4 with muxed audio.
+build_cloud_minimax_h3_{t2v,i2v,r2v}_workflow) and uses ComfyUI core nodes
+(MiniMaxH3ImageToVideo / MiniMaxH3ReferenceToVideo, BasicGuider,
+VAEDecodeAudio) + VHS_VideoCombine for the final mp4 with muxed audio.
 """
 
 import base64
@@ -81,6 +87,15 @@ MINIMAX_H3_MODELS = [
         "startup_required": False,
     },
     {
+        "filename": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "hf_path": "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "target_dir": "diffusion_models",
+        "size_gb": 20.97,
+        "description": "MiniMax-H3 REF2VA diffusion model (int8+convrot, r2v references)",
+        "startup_required": False,
+    },
+    {
         "filename": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
         "repo": "Comfy-Org/MiniMax-H3",
         "hf_path": "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
@@ -123,6 +138,15 @@ MINIMAX_H3_MODELS = [
         "target_dir": "loras",
         "size_gb": 1.96,
         "description": "MiniMax-H3 FL2VA turbo LoRA 8-step (standard quality mode)",
+        "startup_required": False,
+    },
+    {
+        "filename": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+        "repo": "Comfy-Org/MiniMax-H3",
+        "hf_path": "loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+        "target_dir": "loras",
+        "size_gb": 1.96,
+        "description": "MiniMax-H3 REF2VA turbo LoRA 4-step (r2v draft quality mode)",
         "startup_required": False,
     },
     {

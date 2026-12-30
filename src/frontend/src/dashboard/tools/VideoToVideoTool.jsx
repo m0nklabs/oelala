@@ -165,6 +165,19 @@ const QUALITY_MODES = [
   { value: 'full', label: 'Full', tag: '20 steps', note: 'Maximum quality — most expensive' }
 ]
 
+// MiniMax-H3 checkpoints for cloud Reference-to-Video (backend
+// MINIMAX_H3_VARIANTS). Community finetunes are downloaded on demand by the
+// cloud worker; Eros Ref/Raw are the REF2VA NSFW finetunes. The official path
+// uses the Comfy-Org REF2VA weights.
+const H3_VARIANTS = [
+  { value: 'eros_int8_turbo', label: '🔥 Eros v1.0 Ref', tag: 'Turbo ref2va', note: 'H3 Eros Max v1.0 Ref2VA Orthfix Turbo int8 (~20 GB) — NSFW finetune trained for reference inputs' },
+  { value: 'eros_int8', label: '🔥 Eros v1.0 Raw', tag: 'Non-turbo', note: 'H3 Eros Max v1.0 Raw Ref2VA int8 (~20 GB) — NSFW non-turbo, full steps' },
+  { value: 'eros', label: '🔥 Eros v1.0', tag: 'Turbo hybrid', note: 'H3 Eros Max v1.0 Hybrid Turbo int8 HQ (~23 GB) — NSFW finetune with baked turbo' },
+  { value: 'dasiwa_turbo', label: '⛩️ DaSiWa Turbo', tag: 'Turbo int8', note: 'DaSiWa Hybrid Turbo v2 — turbo int8 finetune' },
+  { value: 'dasiwa', label: '⛩️ DaSiWa', tag: 'Full steps', note: 'DaSiWa Hybrid v2 — non-turbo, full steps' },
+  { value: 'official', label: '🎬 Official', tag: 'Comfy-Org', note: 'Original MiniMax-H3 REF2VA weights, 20 steps' },
+]
+
 // Megapixels presets within the R2V 0.2–2.0 range. Low MP + upscale via the
 // latent upscaler flow is the cheap-iteration pattern for swaps.
 const MP_PRESETS = [
@@ -268,6 +281,7 @@ export default function VideoToVideoTool({
   const [frames, setFrames] = useState(DEFAULT_H3_CONFIG.min_frames)
   const [h3Config, setH3Config] = useState(DEFAULT_H3_CONFIG)
   const [qualityMode, setQualityMode] = useState('draft')
+  const [h3Variant, setH3Variant] = useState('eros_int8_turbo')
   const [megapixels, setMegapixels] = useState('0.4')
   const [aspectRatio, setAspectRatio] = useState('16:9')
   const [seed, setSeed] = useState(-1)
@@ -855,6 +869,7 @@ export default function VideoToVideoTool({
         seed: seed === -1 ? Math.floor(Math.random() * 1000000) : seed,
         steps: qualityMode === 'full' ? 20 : 4,
         quality_mode: qualityMode,
+        model_variant: modelMode === 'cloud' ? h3Variant : 'official',
         compute_target: COMPUTE_TARGET_BY_MODE[modelMode] || 'cloud',
       }
 
@@ -948,6 +963,7 @@ export default function VideoToVideoTool({
         megapixels: parseFloat(megapixels),
         seed,
         quality_mode: qualityMode,
+        model_variant: modelMode === 'cloud' ? h3Variant : 'official',
         steps: qualityMode === 'full' ? 20 : 4,
       }
       if (loraConfigs.length > 0) {
@@ -1659,6 +1675,36 @@ export default function VideoToVideoTool({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="form-group">
+          <label className="grok-section-label">
+            Checkpoint
+            <InfoTooltip text="Checkpoint used for cloud Reference-to-Video. Community finetunes are downloaded on demand by the cloud worker; local mode always runs the official weights." />
+          </label>
+          {modelMode === 'cloud' ? (
+            <>
+              <select
+                className="form-select"
+                value={h3Variant}
+                onChange={(e) => setH3Variant(e.target.value)}
+                aria-label="MiniMax-H3 checkpoint"
+              >
+                {H3_VARIANTS.map((v) => (
+                  <option key={v.value} value={v.value}>
+                    {v.label} — {v.tag}
+                  </option>
+                ))}
+              </select>
+              <p style={{ fontSize: '0.78rem', opacity: 0.75, margin: '6px 0 0' }}>
+                {H3_VARIANTS.find((v) => v.value === h3Variant)?.note}
+              </p>
+            </>
+          ) : (
+            <p style={{ fontSize: '0.8rem', opacity: 0.75, margin: 0 }}>
+              Local mode always runs the official weights — choose RunPod for Eros/DaSiWa checkpoints.
+            </p>
+          )}
         </div>
 
         <div className="form-group">

@@ -1,15 +1,16 @@
 # ============================================================
 # Oelala MiniMax-H3 Worker for RunPod Serverless
 # ============================================================
-# ComfyUI container for MiniMax-H3 video+audio generation (t2v / i2v).
+# ComfyUI container for MiniMax-H3 video+audio generation (t2v / i2v / r2v).
 # Models are downloaded at runtime from HuggingFace Hub with
 # RunPod caching for fast cold starts.
 #
-# Required models (~42.5 GB total):
-#   - minimax_h3_fl2va_pruned_int8_convrot.safetensors   (20.97 GB, diffusion_models, t2v + i2v keyframes)
+# Startup models (~21.5 GB total):
 #   - qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors       (15.69 GB, text_encoders, no Blackwell needed)
 #   - minimax_h3_video_vae_fp16.safetensors              ( 5.21 GB, vae)
 #   - minimax_h3_audio_vae_fp32.safetensors              ( 0.61 GB, vae)
+# On-demand workflow models (see MINIMAX_H3_MODELS in handler.py) include the
+# FL2VA and REF2VA diffusion checkpoints, turbo LoRAs and community finetunes.
 #
 # Image size: ~8 GB (no models baked in)
 # Target GPU: A100/H100/B200/GB200 (80 GB+ VRAM); the int8/nvfp4 quantized

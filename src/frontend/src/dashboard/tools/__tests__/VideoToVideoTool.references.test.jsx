@@ -791,4 +791,43 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     expect(screen.queryByText('Picture 1')).toBeNull()
     expect(screen.getByText('0/12 files')).toBeTruthy()
   })
+
+  it('submits the selected cloud checkpoint', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
+
+    const checkpoint = screen.getByLabelText('MiniMax-H3 checkpoint')
+    expect(checkpoint.value).toBe('eros_int8_turbo')
+    expect(screen.getByText(/NSFW finetune trained for reference inputs/)).toBeTruthy()
+
+    fireEvent.change(checkpoint, { target: { value: 'eros_int8' } })
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Use <Picture 1>' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.adapter_hint).toBe('minimax-h3-cloud-r2v')
+    expect(payload.model_variant).toBe('eros_int8')
+  })
+
+  it('keeps local mode on the official weights without a checkpoint selector', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
+
+    expect(screen.queryByLabelText('MiniMax-H3 checkpoint')).toBeNull()
+    expect(
+      screen.getByText(/Local mode always runs the official weights/i)
+    ).toBeTruthy()
+
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Use <Picture 1>' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.adapter_hint).toBe('minimax-h3-local-r2v')
+    expect(payload.model_variant).toBe('official')
+  })
 })
