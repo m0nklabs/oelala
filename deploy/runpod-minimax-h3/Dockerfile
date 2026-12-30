@@ -63,7 +63,12 @@ RUN git clone --depth 1 https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.
 
 # ---- RunPod handler + HF download fallback ----
 WORKDIR /comfyui
-RUN pip install --no-cache-dir runpod requests httpx huggingface_hub
+# The base image ships an apt cryptography without a pip RECORD; newer runpod
+# requires cryptography>=50, so install the known-good pip cryptography first
+# without letting pip uninstall the Debian package. Pin the handler runtime
+# packages to the versions from the previous working worker image.
+RUN pip install --no-cache-dir --ignore-installed "cryptography==50.0.1" && \
+    pip install --no-cache-dir "runpod==1.12.0" "requests==2.34.2" "httpx==0.28.1" "huggingface_hub==1.33.0"
 
 # Create model directories (models downloaded at runtime)
 RUN mkdir -p models/diffusion_models models/text_encoders models/vae models/loras models/checkpoints
