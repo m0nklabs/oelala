@@ -130,12 +130,14 @@ export function useParametersPanelResize() {
       setIsResizing(false)
     }
     const handlePointerEnd = () => {
-      persistPanelWidth(latestWidth)
+      // A plain click only focuses the handle; without a real width change the
+      // clamped effective width must not overwrite the raw stored preference.
+      if (latestWidth !== startWidth) persistPanelWidth(latestWidth)
       cleanup()
     }
     const handleDragKeyDown = (keyEvent) => {
       if (keyEvent.key !== 'Escape') return
-      setPreference(startWidth)
+      setPreference(preference)
       cleanup()
     }
 
@@ -146,7 +148,7 @@ export function useParametersPanelResize() {
     document.body.classList.add('parameters-panel-resizing')
     setIsResizing(true)
     dragCleanupRef.current = cleanup
-  }, [panelWidth, viewportWidth])
+  }, [panelWidth, viewportWidth, preference])
 
   const handleResizeKeyDown = useCallback((event) => {
     const step = event.shiftKey

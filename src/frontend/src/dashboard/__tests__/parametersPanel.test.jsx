@@ -270,6 +270,45 @@ describe('Dashboard Parameters panel resize', () => {
     expect(panelWidthStyle(getPanel())).toBe('700px')
   })
 
+  it('does not lose a clamped stored preference on a plain click', async () => {
+    localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '700')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1024 })
+    await renderDashboard()
+    const separator = getSeparator()
+    expect(separator.getAttribute('aria-valuenow')).toBe('614')
+
+    fireEvent.pointerDown(separator, { button: 0, pointerId: 1, clientX: 500 })
+    fireEvent.pointerUp(window, { clientX: 500 })
+
+    expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBe('700')
+    expect(separator.getAttribute('aria-valuenow')).toBe('614')
+
+    setViewportWidth(1440)
+    expect(separator.getAttribute('aria-valuenow')).toBe('700')
+    expect(panelWidthStyle(getPanel())).toBe('700px')
+  })
+
+  it('restores the raw stored preference on Escape from a clamped drag start', async () => {
+    localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '700')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1024 })
+    await renderDashboard()
+    const separator = getSeparator()
+    expect(separator.getAttribute('aria-valuenow')).toBe('614')
+
+    fireEvent.pointerDown(separator, { button: 0, pointerId: 1, clientX: 500 })
+    fireEvent.pointerMove(window, { clientX: 440 })
+    expect(separator.getAttribute('aria-valuenow')).toBe('554')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(separator.getAttribute('aria-valuenow')).toBe('614')
+    expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBe('700')
+
+    setViewportWidth(1440)
+    expect(separator.getAttribute('aria-valuenow')).toBe('700')
+    expect(panelWidthStyle(getPanel())).toBe('700px')
+  })
+
   it('reclamps the live width when the viewport shrinks', async () => {
     localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '700')
     await renderDashboard()
