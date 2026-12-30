@@ -213,6 +213,12 @@ When touching an area, read its detail-skill:
   versions in `deploy/runpod-minimax-h3/Dockerfile`. Evidence: PR #383 worker image deploy,
   2026-12-30.
 
+- **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
+  not only when opening it. Guard the iteration too (for example via
+  `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a
+  `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
+  mid-iteration failing iterator. Evidence: issue #354.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced

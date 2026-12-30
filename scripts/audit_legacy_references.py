@@ -43,6 +43,7 @@ import stat
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -674,14 +675,23 @@ def _safe_expanduser(value: str | Path) -> tuple[Path | None, str | None]:
         return None, exc.__class__.__name__
 
 
-def _scandir_paths(path: Path):
-    """Open a directory eagerly and stream its entries as Paths without sorting."""
+def _scandir_paths(path: Path, on_error: Callable[[OSError], None] | None = None):
+    """Open a directory eagerly and stream its entries as Paths without sorting.
+
+    ``on_error`` receives an OSError raised while advancing the iterator (for example
+    EIO/ESTALE on a FUSE/NFS mount or a racing unmount) and ends the stream; without it
+    the error propagates to the caller.
+    """
     iterator = os.scandir(path)
 
     def _iterate():
         try:
             for item in iterator:
                 yield Path(item.path)
+        except OSError as exc:
+            if on_error is None:
+                raise
+            on_error(exc)
         finally:
             iterator.close()
 
@@ -1734,8 +1744,19 @@ def _scan_tree(
             }
         )
         return found
+    # The open is guarded above; the iterator itself can still fail mid-listing.
+    def _listing_error(exc: OSError) -> None:
+        found.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"directory listing was interrupted ({exc.__class__.__name__}); NOT audited",
+            }
+        )
+
     try:
-        entries = _scandir_paths(path)
+        entries = _scandir_paths(path, on_error=_listing_error)
     except FileNotFoundError:
         return found
     except OSError as exc:
@@ -1871,8 +1892,19 @@ def _scan_directory(path: Path, needle: str, *, budget: dict | None = None) -> l
                 }
             )
             return found
+    # The open is guarded above; the iterator itself can still fail mid-listing.
+    def _listing_error(exc: OSError) -> None:
+        found.append(
+            {
+                "file": str(path),
+                "line": 0,
+                "status": True,
+                "text": f"directory listing was interrupted ({exc.__class__.__name__}); NOT audited",
+            }
+        )
+
     try:
-        entries = _scandir_paths(path)
+        entries = _scandir_paths(path, on_error=_listing_error)
     except FileNotFoundError:
         return found
     except OSError as exc:
@@ -2741,8 +2773,21 @@ def _scan_pointer_tree(
             current, resolved_current = pending.pop()
         if _excluded(current) or _excluded(resolved_current):
             continue
+        def _pointer_listing_error(exc: OSError) -> None:
+            hits.append(
+                {
+                    "file": str(current),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"pointer directory listing was interrupted "
+                        f"({exc.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+
         try:
-            entries = _scandir_paths(current)
+            entries = _scandir_paths(current, on_error=_pointer_listing_error)
         except FileNotFoundError:
             continue
         except OSError as exc:
@@ -3822,8 +3867,21 @@ def _environment_directory_hits(
                 }
             )
             return
+        def _environment_listing_error(exc: OSError) -> None:
+            found.append(
+                {
+                    "file": str(current),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"environment directory listing was interrupted "
+                        f"({exc.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+
         try:
-            entries = _scandir_paths(current)
+            entries = _scandir_paths(current, on_error=_environment_listing_error)
         except OSError as exc:
             found.append(
                 {
@@ -5158,8 +5216,21 @@ def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
             continue
         if base_info is None or not stat.S_ISDIR(base_info.st_mode):
             continue
+        def _unit_listing_error(exc: OSError) -> None:
+            hits.append(
+                {
+                    "file": str(base),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"unit directory listing was interrupted "
+                        f"({exc.__class__.__name__}); NOT audited"
+                    ),
+                }
+            )
+
         try:
-            entries = _scandir_paths(base)
+            entries = _scandir_paths(base, on_error=_unit_listing_error)
         except OSError as exc:
             hits.append(
                 {
@@ -5213,10 +5284,23 @@ def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
             entry_is_dir = target_info is not None and stat.S_ISDIR(target_info.st_mode)
             entry_is_file = target_info is not None and stat.S_ISREG(target_info.st_mode)
             if entry_is_dir and entry.suffix in {".d", ".wants", ".requires"}:
+                def _dropin_listing_error(exc: OSError) -> None:
+                    hits.append(
+                        {
+                            "file": str(entry),
+                            "line": 0,
+                            "status": True,
+                            "text": (
+                                f"drop-in directory listing was interrupted "
+                                f"({exc.__class__.__name__}); NOT audited"
+                            ),
+                        }
+                    )
+
                 try:
                     # Path.glob swallows an unlistable directory, so the except below would never
                     # fire; iterdir propagates the error instead.
-                    raw_children = _scandir_paths(entry)
+                    raw_children = _scandir_paths(entry, on_error=_dropin_listing_error)
                 except OSError as exc:
                     dropins = []
                     hits.append(
