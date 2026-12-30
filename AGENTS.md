@@ -265,6 +265,17 @@ When touching an area, read its detail-skill:
   `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
   mid-iteration failing iterator. Evidence: issue #354.
 
+- **Unified media uploads invariant**: the mixed `uploads/` library must stay visible in
+  `GET /api/media/unified` typed (`image`/`video`/`audio`) listings, not only `type=all`:
+  merge `storage.list_user_media(user_id, "uploads")` into typed views and classify each
+  object via stored `media_type` → `content_type` → extension (skip non-media uploads); the
+  storage listing returns an empty `content_type`, so extension is the practical signal.
+  Uploads keep `url: /user/media/uploads/<filename>` so picker fetch paths work unchanged.
+  `MyMediaTool` selection-mode pickers must pin `filter` to their prop (a saved gallery
+  filter must not override), pass `audio` through to `listUnifiedMedia`, and upload new
+  picker files to the typed `images`/`videos`/`audio` prefix so they appear under the
+  active filter. Evidence: issue #401, PR #405, 2026-12-30.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
