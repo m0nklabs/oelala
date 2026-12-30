@@ -447,6 +447,44 @@ class ComfyUIClient:
             logger.error(f"🎬 Video upload error: {e}")
             return None
 
+    def upload_audio_from_bytes(
+        self, audio_bytes: bytes, filename: str = "input_audio.wav"
+    ) -> Optional[str]:
+        """Upload audio from bytes to ComfyUI's input folder."""
+        try:
+            ext = Path(filename).suffix.lower()
+            content_types = {
+                ".mp3": "audio/mpeg",
+                ".wav": "audio/wav",
+                ".flac": "audio/flac",
+                ".m4a": "audio/mp4",
+                ".aac": "audio/aac",
+                ".ogg": "audio/ogg",
+                ".opus": "audio/opus",
+                ".webm": "audio/webm",
+            }
+            content_type = content_types.get(ext, "audio/wav")
+
+            files = {"image": (filename, io.BytesIO(audio_bytes), content_type)}
+            data = {"subfolder": "", "overwrite": "true"}
+            resp = requests.post(
+                f"{self.base_url}/upload/image",
+                files=files,
+                data=data,
+                timeout=COMFYUI_UPLOAD_TIMEOUT_SECONDS,
+            )
+
+            if resp.status_code == 200:
+                result = resp.json()
+                logger.info(f"🎵 Audio uploaded from bytes: {result.get('name')}")
+                return result.get("name")
+            else:
+                logger.error(f"🎵 Audio upload failed: {resp.status_code}")
+                return None
+        except Exception as e:
+            logger.error(f"🎵 Audio upload error: {e}")
+            return None
+
     def get_resolution_dimensions(
         self, resolution: str, aspect_ratio: str
     ) -> Tuple[int, int]:
@@ -1233,10 +1271,14 @@ class ComfyUIClient:
     # image as the first keyframe via MiniMaxH3ImageToVideo.first_frame).
 
     @staticmethod
-    def _align_minimax_h3_frames(num_frames: int) -> int:
-        """Snap a frame count to MiniMax-H3's 17k+5 grid at 24 fps."""
-        n = max(5, int(num_frames))
-        while n % 17 != 5:
+    def _align_minimax_h3_frames(
+        num_frames: int, frame_step: int = 17, frame_offset: int = 5
+    ) -> int:
+        """Snap a frame count up to the configured MiniMax-H3 frame grid."""
+        step = max(1, int(frame_step))
+        offset = max(0, int(frame_offset)) % step
+        n = max(1, int(num_frames))
+        while (n - offset) % step != 0:
             n += 1
         return n
 
@@ -1861,7 +1903,7 @@ class ComfyUIClient:
     def build_cloud_minimax_h3_r2v_workflow(
         self,
         prompt: str,
-        video_name: str,
+        video_name: str = "",
         ref_image_names: Optional[List[str]] = None,
         width: int = 1344,
         height: int = 768,
@@ -1881,49 +1923,47 @@ class ComfyUIClient:
         output_kind: str = "vhs",
         quality_mode: str = "full",
         model_variant: str = "official",
+        video_names: Optional[List[str]] = None,
+        audio_names: Optional[List[str]] = None,
+        frame_step: int = 17,
+        frame_offset: int = 5,
     ) -> Optional[Dict[str, Any]]:
         """
         Build MiniMax-H3 Cloud R2V workflow — reference-to-video (+audio).
 
         Uses the REF2VA checkpoint (separate weights from FL2VA): up to 9
-        reference images plus up to one reference video condition the text
-        encoder; the prompt describes how to combine them (character swap,
-        motion transfer, style restyle). The source video enters via core
-        LoadVideo + GetVideoComponents (frames → ref_video_0, audio →
-        ref_video_audio_0). Sampler tail is shared with T2V/I2V.
+        reference images, 3 reference videos and 3 standalone audio clips
+        condition the text encoder; the prompt describes how to combine them
+        (character swap, motion transfer, style restyle). Each video enters via
+        core LoadVideo + GetVideoComponents (frames → ref_video_N, audio →
+        ref_video_audio_N); standalone audio uses core LoadAudio. Sampler tail
+        is shared with T2V/I2V.
+
+        ``video_name`` is the legacy single-video argument; ``video_names``
+        carries the full list and is preferred. The legacy name is prepended
+        only when it is not already present.
         """
-        length = self._align_minimax_h3_frames(num_frames)
+        length = self._align_minimax_h3_frames(num_frames, frame_step, frame_offset)
         if seed < 0:
             seed = random.randint(0, 2**31 - 1)
 
         width, height = self._minimax_h3_canvas(aspect_ratio, megapixels)
-        ref_images = ref_image_names or []
+        ref_images = [name for name in (ref_image_names or []) if name]
+        videos = [name for name in (video_names or []) if name]
+        if video_name and video_name not in videos:
+            videos.insert(0, video_name)
+        audios = [name for name in (audio_names or []) if name]
 
         logger.info(
             f"☁️ Building MiniMax-H3 Cloud R2V: {width}x{height}, "
             f"{length}f@{fps}fps, {steps} steps, seed={seed}, "
-            f"video={video_name}, {len(ref_images)} ref image(s)"
+            f"{len(videos)} ref video(s), {len(ref_images)} ref image(s), "
+            f"{len(audios)} ref audio(s)"
         )
 
-        # Node 40: LoadVideo — the source/reference video.
-        # Node 41: GetVideoComponents — frames (slot 0) + audio (slot 1).
-        # Node 42+: LoadImage — reference images.
-        workflow_extra: Dict[str, Any] = {
-            "40": {
-                "class_type": "LoadVideo",
-                "inputs": {"file": video_name},
-            },
-            "41": {
-                "class_type": "GetVideoComponents",
-                "inputs": {"video": ["40", 0]},
-            },
-        }
-        for i, img_name in enumerate(ref_images):
-            workflow_extra[str(42 + i)] = {
-                "class_type": "LoadImage",
-                "inputs": {"image": img_name},
-            }
-
+        # Node 40+: reference media loaders. Video pairs occupy two node ids
+        # (LoadVideo + GetVideoComponents), images and audio one each.
+        workflow_extra: Dict[str, Any] = {}
         r2v_inputs: Dict[str, Any] = {
             "clip": ["2", 0],
             "vae": ["3", 0],
@@ -1933,11 +1973,41 @@ class ComfyUIClient:
             "height": height,
             "length": length,
             "ref_image_size": "match",
-            "ref_videos.ref_video_0": ["41", 0],
-            "ref_video_audios.ref_video_audio_0": ["41", 1],
         }
-        for i in range(len(ref_images)):
-            r2v_inputs[f"ref_images.ref_image_{i}"] = [str(42 + i), 0]
+        next_node_id = 40
+        for i, name in enumerate(videos):
+            loader_id = str(next_node_id)
+            components_id = str(next_node_id + 1)
+            next_node_id += 2
+            workflow_extra[loader_id] = {
+                "class_type": "LoadVideo",
+                "inputs": {"file": name},
+            }
+            workflow_extra[components_id] = {
+                "class_type": "GetVideoComponents",
+                "inputs": {"video": [loader_id, 0]},
+            }
+            r2v_inputs[f"ref_videos.ref_video_{i}"] = [components_id, 0]
+            r2v_inputs[f"ref_video_audios.ref_video_audio_{i}"] = [
+                components_id,
+                1,
+            ]
+        for i, img_name in enumerate(ref_images):
+            node_id = str(next_node_id)
+            next_node_id += 1
+            workflow_extra[node_id] = {
+                "class_type": "LoadImage",
+                "inputs": {"image": img_name},
+            }
+            r2v_inputs[f"ref_images.ref_image_{i}"] = [node_id, 0]
+        for i, audio_name in enumerate(audios):
+            node_id = str(next_node_id)
+            next_node_id += 1
+            workflow_extra[node_id] = {
+                "class_type": "LoadAudio",
+                "inputs": {"audio": audio_name},
+            }
+            r2v_inputs[f"ref_audios.ref_audio_{i}"] = [node_id, 0]
 
         return self._build_minimax_h3_workflow(
             prompt=prompt,
@@ -1967,7 +2037,7 @@ class ComfyUIClient:
     def build_local_minimax_h3_r2v_workflow(
         self,
         prompt: str,
-        video_name: str,
+        video_name: str = "",
         ref_image_names: Optional[List[str]] = None,
         width: int = 1344,
         height: int = 768,
@@ -1985,6 +2055,10 @@ class ComfyUIClient:
         long_edge: int = 768,
         lora_configs: Optional[List[Dict[str, Any]]] = None,
         quality_mode: str = "full",
+        video_names: Optional[List[str]] = None,
+        audio_names: Optional[List[str]] = None,
+        frame_step: int = 17,
+        frame_offset: int = 5,
     ) -> Optional[Dict[str, Any]]:
         """
         Build MiniMax-H3 local (Windows PC ComfyUI) R2V workflow.
@@ -2010,6 +2084,10 @@ class ComfyUIClient:
             lora_configs=self._resolve_local_lora_configs(lora_configs),
             output_kind="savevideo",
             quality_mode=quality_mode,
+            video_names=video_names,
+            audio_names=audio_names,
+            frame_step=frame_step,
+            frame_offset=frame_offset,
         )
 
     def queue_prompt(self, workflow: Dict[str, Any]) -> Optional[str]:

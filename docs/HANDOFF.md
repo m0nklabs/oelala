@@ -60,12 +60,29 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
   per-shot camera) and hands it to the prompt model as a constraint block; the rolled
   scene comes back in the response. 🎲 toggle in the Prompt Generator UI.
 
-**Frontend**
-- H3 model + sampling selectors in Text-to-Video and Image-to-Video (cloud only).
+  **Frontend**
+  - H3 model + sampling selectors in Text-to-Video and Image-to-Video (cloud only).
 - "Use in tool" works again: `/user/media/{type}/{filename}/workflow` was unreachable
   (the generic `{filename:path}` route was registered first and swallowed `/workflow`);
   a route shim now registers ahead of it. Metadata extraction also reads the VHS
-  `prompt` tag, not just `comment`.
+    `prompt` tag, not just `comment`.
+
+  **MiniMax-H3 reference inputs and multi-scene sequence**
+  - Video/R2V now accepts shared references in all three types: up to 9 pictures, 3 videos and
+    3 audio clips (12 files total); audio requires a visual reference, and video soundtracks
+    count as `<Audio N>` before standalone audio. Local and cloud adapters send the full media
+    lists, and the RunPod worker sniffs/saves each file and rewrites the `r2v_*` workflow
+    placeholders. **The H3 worker image must be rebuilt** before enabling the new worker handler.
+  - `POST /v2/h3/sequence` queues 2–8 scenes (`H3_SEQUENCE_MAX_SCENES`, min 2) with shared
+    references and settings; each scene is 5–15s snapped to 24fps 17k+5 frames, dispatched
+    sequentially through the normal H3 adapters, billed per scene, and stitched server-side with
+    ffmpeg (concat demuxer, libx264/aac). `GET /v2/h3/sequence/{id}` returns scene progress and
+    the stitched result. Sequence state lives in `h3_sequence_jobs.json` without media; active
+    sequences fail on backend restart.
+  - Added `imageio-ffmpeg==0.8.2` to `requirements-web.txt` for hosts without system ffmpeg
+    (the production venv needs that install).
+  - The Video/R2V tool gained a Single clip / Multi-scene sequence toggle, scene editor,
+    per-scene duration/credit estimate, progress polling and stitched video playback.
 
 ## 3. Verified numbers (A40, 768×1344, 124 frames, same prompt/seed)
 

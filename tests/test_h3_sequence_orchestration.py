@@ -1,0 +1,998 @@
+"""Endpoint and orchestration tests for MiniMax-H3 multi-scene sequences."""
+
+import asyncio
+import base64
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import requests
+from fastapi.testclient import TestClient
+
+import app as app_module
+from auth import User
+from generation.adapter import GenerationAdapter
+from generation.h3_sequence import (
+    H3SequenceRequest,
+    H3SequenceSceneInput,
+    H3SequenceStore,
+    new_sequence_state,
+    validate_h3_sequence_request,
+)
+from generation.registry import AdapterRegistry
+from generation.router import GenerationRouter
+from generation.types import (
+    AdapterConstraints,
+    ComputeTarget,
+    GenerationResult,
+    LoraFormat,
+    MediaType,
+    Operation,
+)
+from media_service import MediaService
+
+
+def _image(index: int = 0) -> str:
+    return (
+        "data:image/png;base64," + base64.b64encode(f"image-{index}".encode()).decode()
+    )
+
+
+def _make_user(user_id: str = "user-1") -> User:
+    return User(id=user_id, email="u@_.test.invalid", role="user")
+
+
+@pytest.fixture()
+def endpoint_env(monkeypatch, tmp_path):
+    store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json")
+    check_calls = []
+
+    async def fake_runner(*args, **kwargs):
+        return None
+
+    async def fake_check(user, credits):
+        check_calls.append((user.id, credits))
+
+    monkeypatch.setattr(app_module, "_h3_sequence_store", store)
+    monkeypatch.setattr(app_module, "_v2_gen_router", SimpleNamespace())
+    monkeypatch.setattr(app_module, "_run_h3_sequence", fake_runner)
+    monkeypatch.setattr(app_module, "_h3_sequence_estimate_credits", lambda *a, **k: 10)
+    monkeypatch.setattr(app_module, "find_ffmpeg_binary", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(app_module, "check_credits", fake_check)
+    monkeypatch.setattr(app_module, "_h3_sequence_tasks", {})
+
+    user = _make_user()
+    app_module.app.dependency_overrides[app_module.get_current_user] = lambda: user
+    yield TestClient(app_module.app), store, check_calls
+    app_module.app.dependency_overrides.pop(app_module.get_current_user, None)
+
+
+def test_create_and_get_sequence(endpoint_env):
+    client, store, check_calls = endpoint_env
+    payload = {
+        "scenes": [
+            {"prompt": "Scene one", "duration_seconds": 5},
+            {"prompt": "Scene two", "duration_seconds": 9},
+        ],
+        "input_images": [_image()],
+    }
+    response = client.post("/v2/h3/sequence", json=payload)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sequence_id"].startswith("h3seq-")
+    assert body["status"] == "queued"
+    assert body["scene_count"] == 2
+    assert body["estimated_credits"] == 10
+    assert [scene["frames"] for scene in body["scenes"]] == [124, 226]
+    assert check_calls == [("user-1", 10)]
+
+    sequence_id = body["sequence_id"]
+    stored = store.get(sequence_id, "user-1")
+    assert stored["status"] == "queued"
+    assert stored["estimated_credits"] == 10
+
+    fetched = client.get(f"/v2/h3/sequence/{sequence_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["sequence_id"] == sequence_id
+
+    # A second active sequence for the same user is rejected.
+    again = client.post("/v2/h3/sequence", json=payload)
+    assert again.status_code == 409
+    assert sequence_id in again.json()["detail"]
+
+
+def test_create_sequence_maps_control_validation_errors_to_400(
+    endpoint_env, monkeypatch
+):
+    client, _store, _check_calls = endpoint_env
+
+    def invalid_controls(*args, **kwargs):
+        raise ValueError("adapter rejects these controls")
+
+    monkeypatch.setattr(app_module, "_h3_sequence_estimate_credits", invalid_controls)
+    response = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "One", "duration_seconds": 5},
+                {"prompt": "Two", "duration_seconds": 5},
+            ],
+            "input_images": [_image()],
+        },
+    )
+    assert response.status_code == 400
+    assert "adapter rejects these controls" in response.json()["detail"]
+
+
+def test_create_sequence_requires_ffmpeg(endpoint_env, monkeypatch):
+    client, store, check_calls = endpoint_env
+
+    def missing_ffmpeg():
+        raise RuntimeError("ffmpeg is not available")
+
+    monkeypatch.setattr(app_module, "find_ffmpeg_binary", missing_ffmpeg)
+    response = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "One", "duration_seconds": 5},
+                {"prompt": "Two", "duration_seconds": 5},
+            ],
+            "input_images": [_image()],
+        },
+    )
+    assert response.status_code == 503
+    assert "ffmpeg" in response.json()["detail"].lower()
+    assert check_calls == []
+    assert store.active_for_user("user-1") is None
+
+
+def test_sequence_requires_visual_reference_and_owner(endpoint_env):
+    client, _store, _check_calls = endpoint_env
+
+    audio_only = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "One", "duration_seconds": 5},
+                {"prompt": "Two", "duration_seconds": 5},
+            ],
+            "input_audios": [
+                "data:audio/wav;base64," + base64.b64encode(b"audio").decode()
+            ],
+        },
+    )
+    assert audio_only.status_code == 400
+    assert "image or video" in audio_only.json()["detail"].lower()
+
+    created = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "One", "duration_seconds": 5},
+                {"prompt": "Two", "duration_seconds": 5},
+            ],
+            "input_images": [_image()],
+        },
+    )
+    sequence_id = created.json()["sequence_id"]
+
+    other = _make_user("user-2")
+    app_module.app.dependency_overrides[app_module.get_current_user] = lambda: other
+    missing = client.get(f"/v2/h3/sequence/{sequence_id}")
+    assert missing.status_code == 404
+
+
+def test_get_sequence_refreshes_signed_url(endpoint_env, monkeypatch):
+    client, store, _check_calls = endpoint_env
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(store, req)
+
+    def mark_completed(job):
+        job["status"] = "completed"
+        job["result"] = {
+            "storage_path": "users/user-1/videos/h3seq-test-run.mp4",
+            "url": "/user/media/videos/h3seq-test-run.mp4",
+            "signed_url": "https://storage.example.invalid/expired.mp4?sig=old",
+            "filename": "h3seq-test-run.mp4",
+            "scene_count": 2,
+            "duration_seconds": 10.0,
+            "size_bytes": 2048,
+        }
+
+    store.update(sequence_id, mutator=mark_completed)
+    monkeypatch.setattr(
+        app_module,
+        "get_signed_media_url",
+        lambda storage_path, expires_in=3600: (
+            f"https://storage.example.invalid/fresh.mp4?expires={expires_in}"
+        ),
+    )
+
+    response = client.get(f"/v2/h3/sequence/{sequence_id}")
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["signed_url"].endswith("expires=86400")
+    assert result["url"] == "/user/media/videos/h3seq-test-run.mp4"
+    assert result["storage_path"] == "users/user-1/videos/h3seq-test-run.mp4"
+
+
+@pytest.fixture()
+def runner_env(monkeypatch, tmp_path):
+    store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json")
+    monkeypatch.setattr(app_module, "_h3_sequence_store", store)
+    monkeypatch.setattr(app_module, "_cloud_completed_cache", {})
+    monkeypatch.setattr(app_module, "_local_completed_cache", {})
+    monkeypatch.setattr(app_module, "active_jobs", {})
+    monkeypatch.setattr(app_module, "_h3_sequence_tasks", {})
+    return store
+
+
+def _sequence_request(scenes) -> H3SequenceRequest:
+    return H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt=prompt, duration_seconds=duration)
+            for prompt, duration in scenes
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+    )
+
+
+def _seed_state(store: H3SequenceStore, req: H3SequenceRequest) -> str:
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+    sequence_id = "h3seq-test-run"
+    store.create(
+        new_sequence_state(
+            sequence_id=sequence_id,
+            user_id="user-1",
+            req=req,
+            scenes=scenes,
+        )
+    )
+    return sequence_id
+
+
+def test_sequence_scene_request_uses_configured_fps(monkeypatch):
+    monkeypatch.setenv("H3_FPS", "16")
+    monkeypatch.setenv("H3_MIN_FRAMES", "50")
+    monkeypatch.setenv("H3_MAX_FRAMES", "100")
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+
+    scene_req = app_module._h3_sequence_scene_request(
+        req, scenes[0], images, videos, audios
+    )
+
+    assert scene_req.fps == 16
+    assert scene_req.frames == scenes[0]["frames"] == 90
+
+
+@pytest.mark.asyncio
+async def test_runner_generates_scenes_in_order_and_stitches(runner_env, monkeypatch):
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    req = _sequence_request([("Scene one", 5), ("Scene two", 10)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            index = len(calls) + 1
+            calls.append(scene_req)
+            prompt_id = f"pid-{index}"
+            if index == 2:
+                app_module._cloud_completed_cache[prompt_id] = {
+                    "status": "completed",
+                    "user_id": user.id,
+                    "url": "/user/media/videos/scene2.mp4",
+                }
+            else:
+                app_module._cloud_completed_cache[prompt_id] = {
+                    "status": "completed",
+                    "user_id": user.id,
+                    "storage_path": f"users/{user.id}/videos/scene{index}.mp4",
+                    "url": f"/user/media/videos/scene{index}.mp4",
+                }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    assert len(calls) == 2
+    assert [call.prompt for call in calls] == ["Scene one", "Scene two"]
+    assert [call.frames for call in calls] == [124, 243]
+    assert all(call.input_images == images for call in calls)
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert state["credits_used"] == 10
+    assert state["progress"]["completed_scenes"] == 2
+    assert state["progress"]["completed_duration_seconds"] == 15.0
+    assert [scene["status"] for scene in state["scenes"]] == ["completed", "completed"]
+    assert state["result"]["storage_path"] == "users/user-1/videos/h3seq-test-run.mp4"
+
+
+async def _fake_finalize(sequence_id, user):
+    return {
+        "storage_path": f"users/{user.id}/videos/{sequence_id}.mp4",
+        "url": f"/user/media/videos/{sequence_id}.mp4",
+        "signed_url": None,
+        "filename": f"{sequence_id}.mp4",
+        "scene_count": 2,
+        "duration_seconds": 15.0,
+        "size_bytes": 2048,
+    }
+
+
+@pytest.mark.asyncio
+async def test_runner_retries_finalize_before_completing(runner_env, monkeypatch):
+    monkeypatch.setenv("H3_SEQUENCE_FINALIZE_ATTEMPTS", "3")
+    monkeypatch.setenv("H3_SEQUENCE_FINALIZE_RETRY_SECONDS", "0")
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    finalize_calls = []
+    user = _make_user()
+
+    class CompletedRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-retry-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{len(calls)}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    async def flaky_finalize(_sequence_id, _user):
+        finalize_calls.append(1)
+        if len(finalize_calls) < 3:
+            raise RuntimeError("transient storage timeout")
+        return await _fake_finalize(sequence_id, user)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", CompletedRouter())
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", flaky_finalize)
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert len(finalize_calls) == 3
+    assert state["status"] == "completed"
+    assert (
+        state["result"]["storage_path"] == f"users/{user.id}/videos/{sequence_id}.mp4"
+    )
+
+
+@pytest.mark.asyncio
+async def test_runner_preloop_failure_cancels_pending_scenes(runner_env, monkeypatch):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    user = _make_user()
+    monkeypatch.setattr(app_module, "_v2_gen_router", None)
+
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "failed"
+    assert [scene["status"] for scene in state["scenes"]] == ["cancelled", "cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_runner_marks_failed_scene_and_cancels_the_rest(runner_env, monkeypatch):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5), ("Scene three", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FailingRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            index = len(calls) + 1
+            calls.append(scene_req)
+            if index == 2:
+                raise RuntimeError("scenic boom")
+            prompt_id = f"pid-{index}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{index}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FailingRouter())
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "failed"
+    assert "scenic boom" in state["error"]
+    assert [scene["status"] for scene in state["scenes"]] == [
+        "completed",
+        "failed",
+        "cancelled",
+    ]
+    assert state["scenes"][1]["error"] == "scenic boom"
+    assert state["credits_used"] == 5
+    assert state["result"] is None
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_runner_counts_dispatched_credits_when_scene_fails(
+    runner_env, monkeypatch
+):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FailingAfterDispatchRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-fail-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "failed",
+                "user_id": user.id,
+                "error": "failed after dispatch",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FailingAfterDispatchRouter())
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "failed"
+    assert "failed after dispatch" in state["error"]
+    assert state["credits_used"] == 5
+    assert len(calls) == 1
+
+
+def test_sequence_reader_resolves_lowercase_comfyui_output(monkeypatch, tmp_path):
+    output_dir = tmp_path / "comfyui-output"
+    output_dir.mkdir()
+    (output_dir / "scene.mp4").write_bytes(b"local-clip")
+    monkeypatch.setattr(app_module, "COMFYUI_OUTPUT_DIR", output_dir)
+
+    assert (
+        app_module._h3_sequence_read_scene_bytes(
+            {"output_video": "/comfyui/output/scene.mp4"}, "user-1"
+        )
+        == b"local-clip"
+    )
+    assert (
+        app_module._h3_sequence_read_scene_bytes(
+            {"output_video": "/ComfyUI/output/scene.mp4"}, "user-1"
+        )
+        == b"local-clip"
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_sequence_guard_is_atomic_under_concurrent_posts(
+    monkeypatch, tmp_path
+):
+    store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json")
+    arrived = 0
+    both_checked = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_check(user, credits):
+        nonlocal arrived
+        arrived += 1
+        if arrived >= 2:
+            both_checked.set()
+        await release.wait()
+
+    async def fake_runner(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(app_module, "_h3_sequence_store", store)
+    monkeypatch.setattr(app_module, "_v2_gen_router", SimpleNamespace())
+    monkeypatch.setattr(app_module, "_run_h3_sequence", fake_runner)
+    monkeypatch.setattr(app_module, "_h3_sequence_estimate_credits", lambda *a, **k: 10)
+    monkeypatch.setattr(app_module, "check_credits", slow_check)
+    monkeypatch.setattr(app_module, "_h3_sequence_tasks", {})
+    user = _make_user()
+    app_module.app.dependency_overrides[app_module.get_current_user] = lambda: user
+    payload = {
+        "scenes": [
+            {"prompt": "Scene one", "duration_seconds": 5},
+            {"prompt": "Scene two", "duration_seconds": 5},
+        ],
+        "input_images": [_image()],
+    }
+    transport = httpx.ASGITransport(app=app_module.app)
+    try:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            first = asyncio.create_task(client.post("/v2/h3/sequence", json=payload))
+            second = asyncio.create_task(client.post("/v2/h3/sequence", json=payload))
+            await asyncio.wait_for(both_checked.wait(), timeout=5)
+            release.set()
+            responses = await asyncio.gather(first, second)
+    finally:
+        app_module.app.dependency_overrides.pop(app_module.get_current_user, None)
+
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    assert len(store.list_for_user("user-1")) == 1
+
+
+def test_sequence_storage_target_resolves_compound_user_bucket():
+    from storage_client import StorageClient
+
+    target = app_module._h3_sequence_storage_target(
+        "users/user-1/videos/scene.mp4", "user-1"
+    )
+    assert target == ("users/user-1", "videos/scene.mp4")
+    storage = object.__new__(StorageClient)
+    assert storage._resolve(*target) == ("oelala-users", "user-1/videos/scene.mp4")
+    with pytest.raises(RuntimeError, match="another user"):
+        app_module._h3_sequence_storage_target(
+            "users/user-2/videos/scene.mp4", "user-1"
+        )
+
+
+def test_read_scene_bytes_uses_storage_and_falls_back_when_unavailable(
+    monkeypatch, tmp_path
+):
+    calls = []
+
+    class FailingStorage:
+        def get(self, bucket, key):
+            calls.append((bucket, key))
+            raise RuntimeError("storage down")
+
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: FailingStorage())
+    local = tmp_path / "scene.mp4"
+    local.write_bytes(b"local-video")
+    monkeypatch.setattr(
+        app_module,
+        "_find_existing_media_path",
+        lambda reference: (
+            str(local) if reference == "/comfyui/output/scene.mp4" else None
+        ),
+    )
+    data = app_module._h3_sequence_read_scene_bytes(
+        {
+            "storage_path": "users/user-1/videos/scene.mp4",
+            "output_video": "/comfyui/output/scene.mp4",
+        },
+        "user-1",
+    )
+    assert data == b"local-video"
+    assert calls == [("users/user-1", "videos/scene.mp4")]
+
+    class WorkingStorage:
+        def get(self, bucket, key):
+            assert (bucket, key) == ("users/user-1", "videos/scene.mp4")
+            return b"stored-video"
+
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: WorkingStorage())
+    assert (
+        app_module._h3_sequence_read_scene_bytes(
+            {"storage_path": "users/user-1/videos/scene.mp4"}, "user-1"
+        )
+        == b"stored-video"
+    )
+
+
+@pytest.mark.asyncio
+async def test_finalize_reads_scenes_stitches_and_uploads(monkeypatch, tmp_path):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+    sequence_id = "h3seq-finalize"
+    state = new_sequence_state(
+        sequence_id=sequence_id,
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+    for index in range(2):
+        state["scenes"][index]["status"] = "completed"
+        state["scenes"][index]["result"] = {
+            "storage_path": f"users/user-1/videos/scene{index}.mp4"
+        }
+    store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json")
+    store.create(state)
+    monkeypatch.setattr(app_module, "_h3_sequence_store", store)
+
+    storage_calls = []
+
+    class FakeStorage:
+        def get(self, bucket, key):
+            storage_calls.append((bucket, key))
+            return f"clip-{key}".encode()
+
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: FakeStorage())
+
+    def fake_stitch(input_paths, output_path):
+        assert [path.read_bytes() for path in input_paths] == [
+            b"clip-videos/scene0.mp4",
+            b"clip-videos/scene1.mp4",
+        ]
+        Path(output_path).write_bytes(b"stitched")
+        return Path(output_path)
+
+    monkeypatch.setattr(app_module, "stitch_videos", fake_stitch)
+    uploads = []
+
+    class FakeMediaService:
+        async def upload(self, **kwargs):
+            uploads.append(kwargs)
+            return SimpleNamespace(
+                storage_path="users/user-1/videos/h3seq-finalize.mp4"
+            )
+
+    monkeypatch.setattr(app_module, "get_media_service", lambda: FakeMediaService())
+    monkeypatch.setattr(
+        app_module,
+        "get_signed_media_url",
+        lambda *args, **kwargs: "https://storage.example.invalid/seq.mp4?sig=1",
+    )
+
+    result = await app_module._h3_sequence_finalize(sequence_id, _make_user())
+
+    assert storage_calls == [
+        ("users/user-1", "videos/scene0.mp4"),
+        ("users/user-1", "videos/scene1.mp4"),
+    ]
+    assert uploads[0]["user_id"] == "user-1"
+    assert uploads[0]["generation_type"] == "r2v_sequence"
+    assert uploads[0]["idempotency_key"] == sequence_id
+    assert result["storage_path"] == "users/user-1/videos/h3seq-finalize.mp4"
+    assert result["url"] == "/user/media/videos/h3seq-finalize.mp4"
+    assert result["signed_url"] == "https://storage.example.invalid/seq.mp4?sig=1"
+    assert result["scene_count"] == 2
+    assert result["duration_seconds"] == 10.0
+    assert result["size_bytes"] == 8
+
+
+@pytest.mark.asyncio
+async def test_finalize_uses_real_media_service_upload_signature(monkeypatch, tmp_path):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+    sequence_id = "h3seq-real-upload"
+    state = new_sequence_state(
+        sequence_id=sequence_id,
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+    for index in range(2):
+        state["scenes"][index]["status"] = "completed"
+        state["scenes"][index]["result"] = {
+            "storage_path": f"users/user-1/videos/scene{index}.mp4"
+        }
+    store = H3SequenceStore(tmp_path / "h3_sequence_jobs.json")
+    store.create(state)
+    monkeypatch.setattr(app_module, "_h3_sequence_store", store)
+
+    storage_puts = []
+
+    class FakeStorage:
+        def get(self, bucket, key):
+            return b"clip"
+
+        def put(self, bucket, key, data, content_type):
+            storage_puts.append((bucket, key, data, content_type))
+            return {"hash": "abc123"}
+
+    storage = FakeStorage()
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: storage)
+
+    def fake_stitch(input_paths, output_path):
+        Path(output_path).write_bytes(b"stitched")
+        return Path(output_path)
+
+    monkeypatch.setattr(app_module, "stitch_videos", fake_stitch)
+    monkeypatch.setenv("SUPABASE_URL", "")
+    monkeypatch.setenv("SUPABASE_SERVICE_KEY", "")
+    service = MediaService(
+        storage_url="http://minio.test.invalid",
+        supabase_url="",
+        supabase_key="",
+    )
+    service.supabase_url = ""
+    service.supabase_key = None
+    service._storage_client = storage
+    monkeypatch.setattr(app_module, "get_media_service", lambda: service)
+    monkeypatch.setattr(
+        app_module,
+        "get_signed_media_url",
+        lambda *args, **kwargs: "https://storage.example.invalid/seq.mp4?sig=1",
+    )
+
+    result = await app_module._h3_sequence_finalize(sequence_id, _make_user())
+
+    assert storage_puts == [
+        (
+            "users/user-1",
+            f"videos/{sequence_id}.mp4",
+            b"stitched",
+            "video/mp4",
+        )
+    ]
+    assert result["storage_path"] == f"users/user-1/videos/{sequence_id}.mp4"
+
+
+def test_local_history_error_detection_and_scene_status(monkeypatch):
+    assert (
+        app_module._local_job_history_error(
+            {
+                "status": {
+                    "status_str": "error",
+                    "messages": [
+                        ["execution_error", {"exception_message": "CUDA OOM"}]
+                    ],
+                }
+            }
+        )
+        == "CUDA OOM"
+    )
+    assert (
+        app_module._local_job_history_error(
+            {"status": {"status_str": "success", "messages": []}}
+        )
+        is None
+    )
+    monkeypatch.setattr(app_module, "_local_completed_cache", {})
+    monkeypatch.setattr(app_module, "_cloud_completed_cache", {})
+    monkeypatch.setattr(
+        app_module,
+        "active_jobs",
+        {
+            "pid-local-fail": {
+                "user_id": "user-1",
+                "compute_target": "local",
+                "status": "failed",
+                "error": "local boom",
+            }
+        },
+    )
+    status, result = app_module._h3_sequence_scene_status("pid-local-fail", "user-1")
+    assert status == "failed"
+    assert result["error"] == "local boom"
+
+
+@pytest.mark.asyncio
+async def test_resolve_local_job_result_marks_history_error_failed(monkeypatch):
+    prompt_id = "pid-local-history-error"
+    monkeypatch.setattr(app_module, "_local_completed_cache", {})
+    monkeypatch.setattr(
+        app_module,
+        "get_comfyui_client",
+        lambda: SimpleNamespace(base_url="http://comfy.invalid"),
+    )
+    monkeypatch.setattr(app_module, "record_generation_complete", lambda *a, **k: None)
+    history = {
+        prompt_id: {
+            "outputs": {},
+            "status": {
+                "status_str": "error",
+                "messages": [["execution_error", {"exception_message": "CUDA OOM"}]],
+            },
+        }
+    }
+    monkeypatch.setattr(
+        requests,
+        "get",
+        lambda *args, **kwargs: SimpleNamespace(status_code=200, json=lambda: history),
+    )
+    result = await app_module._resolve_local_job_result(
+        prompt_id,
+        {
+            "user_id": "user-1",
+            "compute_target": "local",
+            "status": "running",
+            "error": "stale error",
+        },
+    )
+    assert result["status"] == "failed"
+    assert "CUDA OOM" in result["error"]
+    assert result["error"] != "stale error"
+    assert app_module._local_completed_cache[prompt_id]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_runner_uses_real_router_dispatch_contract(runner_env, monkeypatch):
+    class FakeCloudR2VAdapter(GenerationAdapter):
+        name = "minimax-h3-cloud-r2v"
+        model_family = "minimax_h3"
+        supported_ops = {Operation.GENERATE}
+        input_types = {
+            MediaType.TEXT,
+            MediaType.IMAGE,
+            MediaType.VIDEO,
+            MediaType.AUDIO,
+        }
+        output_type = MediaType.VIDEO
+        compute = ComputeTarget.CLOUD
+        lora_format = LoraFormat.SINGLE_STAGE
+
+        def constraints(self):
+            return AdapterConstraints(
+                max_input_images=9,
+                max_input_videos=3,
+                max_input_audios=3,
+                max_total_inputs=12,
+                max_frames=362,
+            )
+
+        def build_workflow(self, req):
+            return {"test": True}
+
+        def cost(self, req):
+            return 5 if (req.frames or 0) <= 124 else 8
+
+        async def execute(self, req, progress_callback=None):
+            captured_user_ids.append(req.user_id)
+            prompt_id = f"pid-real-{req.frames}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": req.user_id,
+                "storage_path": f"users/{req.user_id}/videos/scene-{req.frames}.mp4",
+            }
+            return GenerationResult(
+                prompt_id=prompt_id,
+                status="queued_cloud",
+                compute_target=ComputeTarget.CLOUD,
+                credits_used=0,
+                adapter_name=self.name,
+            )
+
+    registry = AdapterRegistry()
+    registry.register(FakeCloudR2VAdapter())
+    captured_user_ids = []
+    tracked = []
+
+    async def track_cloud_credits(prompt_id, credits):
+        tracked.append((prompt_id, credits))
+
+    router = GenerationRouter(registry, track_cloud_credits_fn=track_cloud_credits)
+    monkeypatch.setattr(app_module, "_v2_gen_router", router)
+    check_calls = []
+    deduct_calls = []
+
+    async def fake_check(user, credits):
+        check_calls.append(credits)
+
+    async def fake_deduct(user, amount, job_id, description):
+        deduct_calls.append((amount, job_id, description))
+        return True
+
+    monkeypatch.setattr(app_module, "check_credits", fake_check)
+    monkeypatch.setattr(app_module, "deduct_credits", fake_deduct)
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    req = _sequence_request([("Scene one", 5), ("Scene two", 10)])
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+
+    assert (
+        app_module._h3_sequence_estimate_credits(req, scenes, images, videos, audios)
+        == 13
+    )
+    await app_module._run_h3_sequence(
+        sequence_id, _make_user(), req, images, videos, audios
+    )
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert state["credits_used"] == 13
+    assert captured_user_ids == ["user-1", "user-1"]
+    assert check_calls == [5, 8]
+    assert [entry[0] for entry in deduct_calls] == [5, 8]
+    assert [entry[1] for entry in tracked] == [5, 8]
+
+
+@pytest.mark.asyncio
+async def test_runner_tracks_local_adapter_jobs_through_real_dispatch(
+    runner_env, monkeypatch
+):
+    registered = []
+
+    class FakeClient:
+        def register_job(self, **kwargs):
+            registered.append(kwargs)
+
+    fake_client = FakeClient()
+
+    class FakeLocalR2VAdapter(GenerationAdapter):
+        name = "minimax-h3-local-r2v"
+        model_family = "minimax_h3"
+        supported_ops = {Operation.GENERATE}
+        input_types = {
+            MediaType.TEXT,
+            MediaType.IMAGE,
+            MediaType.VIDEO,
+            MediaType.AUDIO,
+        }
+        output_type = MediaType.VIDEO
+        compute = ComputeTarget.LOCAL
+        lora_format = LoraFormat.SINGLE_STAGE
+
+        def __init__(self):
+            self._get_comfyui = lambda: fake_client
+
+        def constraints(self):
+            return AdapterConstraints(
+                max_input_images=9,
+                max_input_videos=3,
+                max_input_audios=3,
+                max_total_inputs=12,
+                requires_visual_reference=True,
+                max_frames=362,
+                allowed_fps=[24],
+            )
+
+        def build_workflow(self, req):
+            return {"test": True}
+
+        def cost(self, req):
+            return 0
+
+        async def execute(self, req, progress_callback=None):
+            prompt_id = f"pid-local-{req.frames}"
+            app_module._local_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": req.user_id,
+                "storage_path": f"users/{req.user_id}/videos/{prompt_id}.mp4",
+            }
+            return GenerationResult(
+                prompt_id=prompt_id,
+                status="queued_local",
+                compute_target=ComputeTarget.LOCAL,
+                credits_used=0,
+                adapter_name=self.name,
+            )
+
+    registry = AdapterRegistry()
+    registry.register(FakeLocalR2VAdapter())
+    router = GenerationRouter(
+        registry, track_local_job_fn=app_module.track_v2_local_job
+    )
+    monkeypatch.setattr(app_module, "_v2_gen_router", router)
+    check_calls = []
+
+    async def fake_check(user, credits):
+        check_calls.append(credits)
+
+    async def fake_deduct(user, amount, job_id, description):
+        return True
+
+    monkeypatch.setattr(app_module, "check_credits", fake_check)
+    monkeypatch.setattr(app_module, "deduct_credits", fake_deduct)
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=10),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-local-r2v",
+    )
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+
+    await app_module._run_h3_sequence(
+        sequence_id, _make_user(), req, images, videos, audios
+    )
+
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert state["compute_target"] == "local"
+    assert state["credits_used"] == 0
+    assert check_calls == [0, 0]
+    assert [entry["prompt_id"] for entry in registered] == [
+        "pid-local-124",
+        "pid-local-243",
+    ]
+    assert [entry["user_id"] for entry in registered] == ["user-1", "user-1"]
+    for prompt_id in ("pid-local-124", "pid-local-243"):
+        assert app_module.active_jobs[prompt_id]["compute_target"] == "local"
+        assert app_module.active_jobs[prompt_id]["user_id"] == "user-1"

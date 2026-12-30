@@ -1,0 +1,410 @@
+/** H3 multi-scene sequence UI: scene editor, payload, polling and result. */
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+
+const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }))
+
+vi.mock('../../../api', () => ({
+  apiFetch: (...args) => apiFetchMock(...args),
+}))
+vi.mock('../../../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'user-1' }, requestLogin: vi.fn() }),
+}))
+vi.mock('../../../contexts/NSFWContext', () => ({
+  useNSFW: () => ({ nsfwEnabled: false }),
+}))
+vi.mock('../../../hooks/useGeneration', () => ({
+  default: () => ({ generate: vi.fn(), loading: false, error: null }),
+}))
+vi.mock('../../../components/InfoTooltip', () => ({ default: () => null }))
+vi.mock('../MyMediaTool', () => ({ default: () => null }))
+
+import VideoToVideoTool from '../VideoToVideoTool'
+
+  const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body })
+  const errorResponse = (status, detail) => ({
+    ok: false,
+    status,
+    json: async () => ({ detail }),
+  })
+
+const completedSequence = (scenes) => ({
+  sequence_id: 'h3seq-test',
+  status: 'completed',
+  scenes: scenes.map((scene, index) => ({
+    index,
+    prompt: scene.prompt,
+    duration_seconds: scene.duration_seconds,
+    frames: 124,
+    status: 'completed',
+  })),
+  progress: {
+    completed_scenes: scenes.length,
+    total_scenes: scenes.length,
+    completed_duration_seconds: scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0),
+    total_duration_seconds: scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0),
+    total_frames: scenes.length * 124,
+  },
+  credits_used: scenes.length * 5,
+  result: {
+    url: '/user/media/r2v_sequences/h3seq-test.mp4',
+    signed_url: 'https://storage.example.invalid/h3seq-test.mp4?sig=1',
+    filename: 'h3seq-test.mp4',
+    scene_count: scenes.length,
+    duration_seconds: scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0),
+    size_bytes: 1024 * 1024,
+  },
+  error: null,
+})
+
+const addImage = (container) => {
+  const input = container.querySelector('input[type="file"][accept="image/png,image/jpeg,image/webp"]')
+  fireEvent.change(input, {
+    target: { files: [new File(['img'], 'picture.png', { type: 'image/png' })] },
+  })
+}
+
+const switchToSequence = () => {
+  fireEvent.click(screen.getByRole('button', { name: /Multi-scene sequence/i }))
+}
+
+  describe('VideoToVideoTool H3 sequence mode', () => {
+        let postBodies
+          let sequenceResponse
+          let h3ConfigResponse
+          let sequenceStatusResponses
+          let sequencePostGate
+          let h3ConfigGate
+
+    beforeEach(() => {
+      window.sessionStorage.clear()
+      postBodies = []
+          sequenceResponse = null
+            h3ConfigResponse = null
+            sequenceStatusResponses = []
+            sequencePostGate = null
+            h3ConfigGate = null
+      apiFetchMock.mockReset()
+      apiFetchMock.mockImplementation(async (url, options) => {
+        if (url === '/loras') return jsonResponse({})
+          if (url === '/v2/h3/config') {
+            if (h3ConfigGate) return h3ConfigGate
+            return jsonResponse(h3ConfigResponse || {})
+          }
+        if (url === '/v2/h3/sequence' && options?.method === 'POST') {
+          postBodies.push(JSON.parse(options.body))
+          if (sequencePostGate) return sequencePostGate
+          return jsonResponse({
+          sequence_id: 'h3seq-test',
+          status: 'queued',
+          scenes: [],
+          progress: {
+            completed_scenes: 0,
+            total_scenes: 2,
+            completed_duration_seconds: 0,
+            total_duration_seconds: 10,
+          },
+          credits_used: 0,
+        })
+      }
+        if (url === '/v2/h3/sequence/h3seq-test') {
+          if (sequenceStatusResponses.length > 0) {
+            return sequenceStatusResponses.shift()
+          }
+          return jsonResponse(
+          sequenceResponse || {
+            sequence_id: 'h3seq-test',
+            status: 'running',
+            scenes: [],
+            progress: {
+              completed_scenes: 0,
+              total_scenes: 2,
+              completed_duration_seconds: 0,
+              total_duration_seconds: 10,
+            },
+            credits_used: 0,
+          }
+        )
+      }
+      return jsonResponse({})
+    })
+  })
+
+  it('submits shared references and scene prompts, then renders the stitched result', async () => {
+    sequenceResponse = completedSequence([
+      { prompt: 'Scene one prompt', duration_seconds: 5 },
+      { prompt: 'Scene two prompt', duration_seconds: 5 },
+    ])
+    const { container } = render(<VideoToVideoTool />)
+    addImage(container)
+    switchToSequence()
+
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+      target: { value: 'Scene one prompt' },
+    })
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+      target: { value: 'Scene two prompt' },
+    })
+
+    const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+    expect(generate.disabled).toBe(false)
+    fireEvent.click(generate)
+
+    await waitFor(() => expect(postBodies).toHaveLength(1))
+    const body = postBodies[0]
+    expect(body.scenes).toEqual([
+      { prompt: 'Scene one prompt', duration_seconds: 5 },
+      { prompt: 'Scene two prompt', duration_seconds: 5 },
+    ])
+    expect(body.input_images).toHaveLength(1)
+    expect(body.input_images[0]).toMatch(/^data:image\/png;base64,/)
+    expect(body.input_videos).toEqual([])
+    expect(body.input_audios).toEqual([])
+    expect(body.adapter_hint).toBe('minimax-h3-cloud-r2v')
+    expect(body.aspect_ratio).toBe('16:9')
+    expect(body.megapixels).toBe(0.4)
+    expect(body.quality_mode).toBe('draft')
+    expect(body.steps).toBe(4)
+
+    await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+    expect(container.querySelector('video').getAttribute('src')).toBe(
+      'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+    )
+    expect(screen.getByText(/2 scenes · 10\.0s/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Download stitched video/i }).getAttribute('href')).toBe(
+      'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+    )
+    expect(window.sessionStorage.getItem('oelala_h3_sequence_id')).toBe('h3seq-test')
+  })
+
+  it('restores a sequence from sessionStorage after a page refresh', async () => {
+    sequenceResponse = completedSequence([
+      { prompt: 'Scene one prompt', duration_seconds: 5 },
+      { prompt: 'Scene two prompt', duration_seconds: 5 },
+    ])
+    window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+    const { container } = render(<VideoToVideoTool />)
+
+    await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+    expect(screen.getByText('h3seq-test')).toBeTruthy()
+    expect(screen.getByText('2/8 scenes')).toBeTruthy()
+    expect(container.querySelector('video').getAttribute('src')).toBe(
+      'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+    )
+  })
+
+    it('starts with two scenes, adds up to eight and updates the credit estimate', () => {
+    render(<VideoToVideoTool />)
+    switchToSequence()
+    expect(screen.getByText('2/8 scenes')).toBeTruthy()
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 10 credits'))
+    ).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Scene 1 duration'), { target: { value: '10' } })
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 20 credits'))
+    ).toBeTruthy()
+    expect(screen.getAllByText('10s · 243f · ~15 credits').length).toBeGreaterThan(0)
+
+    const add = screen.getByRole('button', { name: /Add scene/i })
+    for (let i = 0; i < 6; i += 1) fireEvent.click(add)
+    expect(screen.getByText('8/8 scenes')).toBeTruthy()
+    expect(add.disabled).toBe(true)
+
+    const removes = screen.getAllByTitle('Remove this scene')
+    expect(removes).toHaveLength(8)
+    fireEvent.click(removes[7])
+      expect(screen.getByText('7/8 scenes')).toBeTruthy()
+    })
+
+    it('shows no credit estimate when using the local Windows PC adapter', () => {
+      render(<VideoToVideoTool />)
+      switchToSequence()
+      fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
+
+      expect(screen.queryByText(/Total ≈/)).toBeNull()
+      expect(screen.getByText(/Local run · no credits/)).toBeTruthy()
+      expect(screen.getAllByText(/5s · 124f · local/).length).toBeGreaterThan(0)
+      expect(
+        screen.getByRole('button', { name: /Generate Sequence.*local, no credits/ })
+      ).toBeTruthy()
+    })
+
+    it('uses runtime H3 config for limits, scene bounds and credits', async () => {
+      h3ConfigResponse = {
+        min_scenes: 2,
+        max_scenes: 3,
+        min_scene_seconds: 6,
+        max_scene_seconds: 8,
+        default_scene_seconds: 6,
+        max_reference_images: 2,
+        max_reference_videos: 1,
+        max_reference_audios: 1,
+        max_reference_total: 3,
+        credit_tiers: {
+          local: [{ max_frames: null, credits: 2 }],
+          cloud: [{ max_frames: null, credits: 9 }],
+        },
+      }
+      render(<VideoToVideoTool />)
+      switchToSequence()
+
+      await waitFor(() => expect(screen.getByText('2/3 scenes')).toBeTruthy())
+      expect(
+        screen.getByText(/Combine up to 2 pictures, 1 videos and 1 audio clips \(3 files total\)/)
+      ).toBeTruthy()
+      expect(screen.getByText('0/3 files')).toBeTruthy()
+      expect(screen.getByLabelText('Scene 1 duration').value).toBe('6')
+      expect(
+        screen.getByText(
+          (_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 18 credits')
+        )
+      ).toBeTruthy()
+      expect(screen.getAllByText('8s · 192f · ~9 credits').length).toBeGreaterThan(0)
+
+      fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
+      expect(
+        screen.getByText(
+          (_, el) => el?.tagName === 'SPAN' && el.textContent.includes('Total ≈ 4 credits')
+        )
+      ).toBeTruthy()
+      expect(screen.queryByText(/no credits/)).toBeNull()
+    })
+
+      it('requires a visual reference and prompts before starting a sequence', () => {
+    render(<VideoToVideoTool />)
+    switchToSequence()
+    const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+    expect(generate.disabled).toBe(true)
+
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+      target: { value: 'Scene one' },
+    })
+    fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+      target: { value: 'Scene two' },
+    })
+        expect(generate.disabled).toBe(true)
+      })
+
+      it('releases the form and clears the stored id when the sequence is gone', async () => {
+        sequenceStatusResponses = [errorResponse(404, 'Sequence not found')]
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() =>
+          expect(screen.getByText(/Sequence status failed: Sequence not found/)).toBeTruthy()
+        )
+        expect(screen.getByRole('button', { name: /Multi-scene sequence/i }).disabled).toBe(false)
+        expect(window.sessionStorage.getItem('oelala_h3_sequence_id')).toBeNull()
+        expect(screen.queryByText('h3seq-test')).toBeNull()
+      })
+
+      it('clears a transient poll error once the sequence status succeeds', async () => {
+        h3ConfigResponse = { sequence_status_poll_seconds: 0.2 }
+        sequenceStatusResponses = [
+          errorResponse(503, 'Store temporarily unavailable'),
+          jsonResponse(
+            completedSequence([
+              { prompt: 'Scene one', duration_seconds: 5 },
+              { prompt: 'Scene two', duration_seconds: 5 },
+            ])
+          ),
+        ]
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() =>
+          expect(screen.getByText(/Sequence status failed: Store temporarily unavailable/)).toBeTruthy()
+        )
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+        expect(screen.queryByText(/Sequence status failed/)).toBeNull()
+      })
+
+      it('disables mode switching while a sequence submit is in flight', async () => {
+        let resolvePost
+        sequencePostGate = new Promise((resolve) => {
+          resolvePost = resolve
+        })
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one', duration_seconds: 5 },
+          { prompt: 'Scene two', duration_seconds: 5 },
+        ])
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(screen.getByRole('button', { name: /Single clip/i }).disabled).toBe(true)
+        expect(
+          screen.getByRole('button', { name: /Multi-scene sequence/i }).disabled
+        ).toBe(true)
+
+        resolvePost(
+          jsonResponse({
+            sequence_id: 'h3seq-test',
+            status: 'queued',
+            scenes: [],
+            progress: {
+              completed_scenes: 0,
+              total_scenes: 2,
+              completed_duration_seconds: 0,
+              total_duration_seconds: 10,
+            },
+            credits_used: 0,
+          })
+        )
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+      })
+
+      it('disables sequence submit when runtime config lowers reference limits', async () => {
+        let resolveConfig
+        h3ConfigGate = new Promise((resolve) => {
+          resolveConfig = resolve
+        })
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        addImage(container)
+        switchToSequence()
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+        expect(generate.disabled).toBe(false)
+
+        resolveConfig(
+          jsonResponse({
+            max_reference_images: 1,
+            max_reference_total: 1,
+          })
+        )
+        await waitFor(() => expect(generate.disabled).toBe(true))
+        expect(screen.getByText('2/1 files')).toBeTruthy()
+      })
+    })

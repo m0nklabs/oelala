@@ -117,7 +117,7 @@ When touching an area, read its detail-skill:
   cleanup/dismissal while they are pending, and check `CreditManager.has_refund_transaction()` for
   the job's `reference_id` before retrying `manager.refund()` so an applied-but-unacknowledged
   refund is never issued twice. Evidence: issue #377.
-- **H3 cloud model registry invariant**: every H3 `model_variant` must exist in
+  - **H3 cloud model registry invariant**: every H3 `model_variant` must exist in
   `MINIMAX_H3_VARIANTS` (`src/backend/comfyui_client.py`), the worker `MINIMAX_H3_MODELS`
   registry (`deploy/runpod-minimax-h3/handler.py`), and the frontend `H3_VARIANTS` list in both
   T2V and I2V tools; the worker image must be rebuilt and deployed for new on-demand files.
@@ -125,8 +125,54 @@ When touching an area, read its detail-skill:
   CivitAI paid-access versions redirect to the model page (HTTP 307) instead of the file even
   with the worker token — verify access before adding a variant. The worker image installs
   unpinned `huggingface_hub`; `hf_hub_download` no longer accepts `local_dir_use_symlinks`
-  (verified with 2.8.0), so keep the current call signature when rebuilding the image.
-  Evidence: Eros Max v1.0 upgrade, 2026-12-29.
+    (verified with 2.8.0), so keep the current call signature when rebuilding the image.
+    Evidence: Eros Max v1.0 upgrade, 2026-12-29.
+  - **H3 reference and sequence invariant**: shared reference limits are 9 images, 3 videos,
+    3 audio clips and 12 files total, with audio requiring at least one visual reference; video
+    soundtracks count as `<Audio N>` before standalone audio, and the cloud worker replaces the
+    extension-bearing `r2v_*` placeholders by sniffing the media magic bytes. Multi-scene
+    sequences reuse the normal H3 R2V adapters and existing job/credit tracking: 2–8 scenes
+    (`H3_SEQUENCE_MAX_SCENES`, min 2), per-scene 5–15s snapped to the 24fps 17k+5 grid
+    (124–362f), per-scene billing, then one server-side ffmpeg concat stitch. Server-side
+    stitching needs `imageio-ffmpeg` (in `requirements-web.txt`) or `FFMPEG_BINARY`. Sequence
+    state is persisted without media, so active sequences are marked failed on backend restart;
+    don't add a second polling path around `_local_completed_cache` / `_cloud_completed_cache` /
+    `active_jobs`. Serialize the one-active-sequence guard through
+    `H3SequenceStore.create_if_no_active` (a check before an `await` is not atomic), and treat
+    ComfyUI history execution errors as failed local results so sequence scenes fail promptly.
+    Storage paths keep the compound `users/{id}` bucket (resolved by `StorageClient._resolve`),
+    verify ownership, and fall back to the local output when storage reads fail.
+    `GenerationRouter.validate_controls` enforces the adapter's input-media limits and
+    `requires_visual_reference` before execute/deduct; shared references are capped by
+    `H3_REFERENCE_MAX_TOTAL_BYTES` (256 MB encoded default) with a matching frontend raw-size
+    check. The worker sniffs ADTS AAC layer bits and Matroska/WebM DocType rather than trusting
+    the MP3/WebM defaults, and the frontend restores the current sequence id from
+    sessionStorage after a refresh. `_prune_locked` clamps the finished slice to zero so active
+    jobs above `max_jobs` cannot retain finished ones. The worker deletes saved input media in
+      its handler `finally` block (warm workers), sequence finalization is tested against the real
+      `MediaService.upload` signature, control-validation `ValueError` maps to HTTP 400, and the
+      frontend renders the effective configured credit tiers. Sequence creation preflights ffmpeg (503 before
+      billing), the worker sniffs audio-only MP4 as `.m4a` and normalizes plural kind keys, and a
+      runner test covers local-adapter job registration through `GenerationRouter`.
+      All H3 policy values from this feature live in `generation/h3_config.py` (env overrides,
+      validated, exposed at `GET /v2/h3/config`): reference limits, frame grid, scene bounds,
+      timeouts, finalize retry policy, store cap and the JSON credit tiers. Local R2V defaults
+      to 0 credits and cloud to 5/8/15. Finalize retries transient storage errors, pre-loop
+      failures cancel pending scenes, and the frontend sequence poll clears its error on
+      recovery and releases a 404 sequence. Sequence scenes use `get_h3_config().fps`; the router
+      enforces `max_total_input_bytes` before credits, GET re-signs stored sequence result URLs,
+        and ffmpeg preflight requires an executable. R2V `input_types` is an auto-match hint only;
+        explicit `adapter_hint` dispatch with audio is covered through the real router. List-capable
+        adapters count legacy singular references even when a type cap is 0; grid bounds are
+        aligned before clamping and passed to the R2V workflow builders; finalize writes/cleanup
+        run off the event loop; sequence submit rechecks runtime reference limits. Reference-count
+        checks apply only to adapters with `supports_reference_lists`; `_submit_to_runpod` keeps
+        `videos`/`audios` after `endpoint_id` for positional compatibility.
+      `post_audio_file` is not a generation reference in
+      `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
+      `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report
+      what was charged.
+    Evidence: H3 reference inputs + sequence feature, 2026-12-29.
 
 ## Maintenance
 

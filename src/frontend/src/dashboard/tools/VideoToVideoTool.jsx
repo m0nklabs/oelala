@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useObjectUrl, useTrackedObjectUrls } from '../../hooks/useObjectUrls'
+import { useTrackedObjectUrls } from '../../hooks/useObjectUrls'
 import {
-  Upload, X, Video as VideoIcon, Image as ImageIcon,
-  Loader2, Trash2, Check, Film, Wand2,
+  Upload, Video as VideoIcon, Image as ImageIcon,
+  Loader2, Trash2, Check, Film, Wand2, Music, Plus,
 } from 'lucide-react'
 import InfoTooltip from '../../components/InfoTooltip'
 import { DEBUG } from '../../config'
@@ -11,29 +11,63 @@ import useGeneration from '../../hooks/useGeneration'
 import { sendClientLog } from '../../logging'
 import { useAuth } from '../../contexts/AuthContext'
 import { useNSFW } from '../../contexts/NSFWContext'
+import { h3FrameGrid, h3FramesForDuration } from '../../utils/h3Frames'
+import {
+  DEFAULT_H3_CONFIG,
+  h3CreditCost,
+  h3ModeIsFree,
+  h3SceneDurationOptions,
+  mergeH3Config,
+} from '../../utils/h3Config'
 import MyMediaTool from './MyMediaTool'
 
-// ── MiniMax-H3 R2V (Reference-to-Video / video2video character swap) ─────────
+// ── MiniMax-H3 Reference-to-Video ───────────────────────────────────────────
 //
-// The user supplies a source video (the choreography/camera that is preserved
-// frame-for-frame) plus up to 4 reference images (the identities to swap in)
-// and a prompt describing the swap in H3 style (<Subject>/<Picture>/<Video>
-// references). Both adapters (local Windows-PC ComfyUI + RunPod cloud) use
-// operation="generate" with the video as raw base64 data URL — no upload path.
+// The user supplies reference images, videos and audio clips within the limits
+// returned by /v2/h3/config. Both adapters (local Windows-PC ComfyUI + RunPod
+// cloud) send all media as base64 data URLs.
+// A reference video's soundtrack counts as an audio reference before standalone
+// audio, matching the H3 Reference-to-Video node's label order.
 
-const SUPPORTED_VIDEO_FORMATS = ['video/mp4', 'video/webm', 'video/quicktime']
-const MAX_REFERENCE_IMAGES = 4
+const SEQUENCE_ACTIVE_STATUSES = ['queued', 'running', 'stitching']
+const SEQUENCE_SESSION_FIELD = 'oelala_h3_sequence_id'
 
-// R2V constraints (17k+5 frame grid, fixed 24 fps — same H3 contract as I2V)
-const MIN_FRAMES = 5
-const MAX_FRAMES = 362
-const FRAME_STEP = 17
-const DEFAULT_FRAMES = 124
-const FPS = 24
+const isSupportedImage = (file) =>
+  /^image\/(png|jpeg|webp)$/i.test(file.type || '') ||
+  /\.(png|jpe?g|webp)$/i.test(file.name || '')
+const isSupportedVideo = (file) =>
+  /^video\//i.test(file.type || '') ||
+  /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(file.name || '')
+const isSupportedAudio = (file) =>
+  /^audio\//i.test(file.type || '') ||
+  /\.(wav|mp3|flac|m4a|aac|ogg|opus)$/i.test(file.name || '')
+
+const referenceKindsFor = (config) => ({
+  images: {
+    max: config.max_reference_images,
+    label: 'reference images',
+    formatError: 'Reference images must be PNG, JPEG or WebP',
+    isSupported: isSupportedImage,
+  },
+  videos: {
+    max: config.max_reference_videos,
+    label: 'reference videos',
+    formatError: 'Reference videos must be MP4, WebM, MOV, M4V, MKV or AVI',
+    isSupported: isSupportedVideo,
+  },
+  audios: {
+    max: config.max_reference_audios,
+    label: 'reference audio clips',
+    formatError: 'Reference audio must be WAV, MP3, FLAC, M4A, AAC, OGG or Opus',
+    isSupported: isSupportedAudio,
+  },
+})
+
+const EMPTY_REFERENCES = { images: [], videos: [], audios: [] }
 
 const MODEL_MODES = [
-  { value: 'local', label: '🪟 Windows PC', desc: 'R2V op je eigen Windows-PC ComfyUI (lokaal, geen credits)' },
-  { value: 'cloud', label: '☁️ RunPod', desc: 'R2V via de cloud worker (80GB+ GPU, per gen credits)' },
+  { value: 'local', label: '🪟 Windows PC', desc: 'Reference-to-Video on your own Windows-PC ComfyUI' },
+  { value: 'cloud', label: '☁️ RunPod', desc: 'Reference-to-Video via the cloud worker (80GB+ GPU)' },
 ]
 
 const ADAPTER_BY_MODE = {
@@ -48,17 +82,17 @@ const COMPUTE_TARGET_BY_MODE = {
 
 // Sampling: draft = 4-step turbo, full = 20 steps
 const QUALITY_MODES = [
-  { value: 'draft', label: 'Draft', tag: '4 stappen', note: 'Snelst en goedkoopst — turbo distill' },
-  { value: 'full', label: 'Full', tag: '20 stappen', note: 'Maximale kwaliteit — duurst' }
+  { value: 'draft', label: 'Draft', tag: '4 steps', note: 'Fastest and cheapest — turbo distill' },
+  { value: 'full', label: 'Full', tag: '20 steps', note: 'Maximum quality — most expensive' }
 ]
 
 // Megapixels presets within the R2V 0.2–2.0 range. Low MP + upscale via the
 // latent upscaler flow is the cheap-iteration pattern for swaps.
 const MP_PRESETS = [
-  { value: '0.2', label: '0.2 MP', tag: 'Snel preview', note: 'Goedkoop itereren; combinabel met latent upscaling' },
-  { value: '0.4', label: '0.4 MP', tag: 'Snel', note: 'Template default' },
-  { value: '0.98', label: '0.98 MP', tag: 'Native 768p', note: 'Aanbevolen — full quality' },
-  { value: '2.0', label: '2.0 MP', tag: '2K', note: 'Maximaal, langzaamst' },
+  { value: '0.2', label: '0.2 MP', tag: 'Fast preview', note: 'Cheap iteration; combine with latent upscaling' },
+  { value: '0.4', label: '0.4 MP', tag: 'Fast', note: 'Template default' },
+  { value: '0.98', label: '0.98 MP', tag: 'Native 768p', note: 'Recommended — full quality' },
+  { value: '2.0', label: '2.0 MP', tag: '2K', note: 'Maximum, slowest' },
 ]
 
 const ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4']
@@ -80,6 +114,45 @@ const readFileAsDataUrl = (file) =>
     reader.readAsDataURL(file)
   })
 
+const sceneCost = (durationSeconds, config, tiers) => {
+  const frames = h3FramesForDuration(Number(durationSeconds), config)
+  return h3CreditCost(tiers, frames)
+}
+
+const parseApiError = async (res) => {
+  try {
+    const body = await res.json()
+    if (typeof body?.detail === 'string') return body.detail
+    if (body?.detail) return JSON.stringify(body.detail)
+  } catch {
+    // fall through to the HTTP status
+  }
+  return `HTTP ${res.status}`
+}
+
+const readStoredSequenceId = () => {
+  try {
+    return typeof window !== 'undefined'
+      ? window.sessionStorage.getItem(SEQUENCE_SESSION_FIELD)
+      : null
+  } catch {
+    return null
+  }
+}
+
+const writeStoredSequenceId = (sequenceId) => {
+  try {
+    if (typeof window === 'undefined') return
+    if (sequenceId) {
+      window.sessionStorage.setItem(SEQUENCE_SESSION_FIELD, sequenceId)
+    } else {
+      window.sessionStorage.removeItem(SEQUENCE_SESSION_FIELD)
+    }
+  } catch {
+    // Storage can be unavailable in private modes; persistence is optional.
+  }
+}
+
 export default function VideoToVideoTool({
   onOutput: _onOutput,
   onJobSubmitted,
@@ -89,18 +162,32 @@ export default function VideoToVideoTool({
   const { user, requestLogin } = useAuth()
   const { nsfwEnabled } = useNSFW()
 
-  // Source video (the choreography/camera structure to preserve)
-  const [videoFile, setVideoFile] = useState(null)
-  const [videoPreviewUrl, setVideoPreviewUrl] = useState('')
-
-  // Reference images (identities to swap in) — up to 4
-  const [refImages, setRefImages] = useState([]) // [{ file, previewUrl }]
+  // Media references, each entry: { file, previewUrl }. A single state object
+  // makes the combined 12-file limit atomic across images, videos and audio.
+  const [references, setReferences] = useState(EMPTY_REFERENCES)
+  const referencesRef = useRef(EMPTY_REFERENCES)
+  const refImages = references.images
+  const refVideos = references.videos
+  const refAudios = references.audios
   const refInputRef = useRef(null)
+  const videoInputRef = useRef(null)
+  const audioInputRef = useRef(null)
+
+  // Single-clip vs multi-scene sequence mode. Scenes share the references and
+  // settings above; each scene adds its own prompt and duration.
+  const [generationMode, setGenerationMode] = useState('single')
+  const [scenes, setScenes] = useState(() => [
+    { id: 1, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds },
+    { id: 2, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds },
+  ])
+  const nextSceneIdRef = useRef(3)
+  const [sequenceJob, setSequenceJob] = useState(null)
 
   // Generation settings
   const [prompt, setPrompt] = useState('')
   const [modelMode, setModelMode] = useState('cloud')
-  const [frames, setFrames] = useState(DEFAULT_FRAMES)
+  const [frames, setFrames] = useState(DEFAULT_H3_CONFIG.min_frames)
+  const [h3Config, setH3Config] = useState(DEFAULT_H3_CONFIG)
   const [qualityMode, setQualityMode] = useState('draft')
   const [megapixels, setMegapixels] = useState('0.4')
   const [aspectRatio, setAspectRatio] = useState('16:9')
@@ -116,6 +203,7 @@ export default function VideoToVideoTool({
 
   // Submit state
   const [error, setError] = useState('')
+  const [sequencePollError, setSequencePollError] = useState('')
   const [queued, setQueued] = useState(null)
   const { generate, loading } = useGeneration()
 
@@ -127,7 +215,42 @@ export default function VideoToVideoTool({
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
   const busy = loading || submitting
-  const canSubmit = !!videoFile && !busy
+  const totalReferences = refImages.length + refVideos.length + refAudios.length
+  const hasVisualReference = refImages.length + refVideos.length > 0
+  const referenceKinds = useMemo(() => referenceKindsFor(h3Config), [h3Config])
+  const sceneSeconds = useMemo(() => h3SceneDurationOptions(h3Config), [h3Config])
+  const modeTiers = useMemo(
+    () => h3Config.credit_tiers?.[modelMode] || [],
+    [h3Config, modelMode]
+  )
+  const modeIsFree = h3ModeIsFree(modeTiers)
+  const frameBounds = useMemo(() => h3FrameGrid(h3Config), [h3Config])
+  const referenceLimitExceeded =
+    refImages.length > h3Config.max_reference_images ||
+    refVideos.length > h3Config.max_reference_videos ||
+    refAudios.length > h3Config.max_reference_audios ||
+    totalReferences > h3Config.max_reference_total
+  const referenceLimitMessage =
+    `Too many reference files — use at most ${h3Config.max_reference_images} images, ` +
+    `${h3Config.max_reference_videos} videos, ${h3Config.max_reference_audios} audio clips and ` +
+    `${h3Config.max_reference_total} files in total`
+  const sequenceActive =
+    !!sequenceJob && SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)
+  const canSubmit =
+    hasVisualReference &&
+    !referenceLimitExceeded &&
+    !busy &&
+    !sequenceActive
+  const canSubmitSequence =
+    hasVisualReference && !referenceLimitExceeded && !busy && !sequenceActive
+  const estimatedSequenceCredits = useMemo(
+    () =>
+      scenes.reduce(
+        (total, scene) => total + sceneCost(scene.durationSeconds, h3Config, modeTiers),
+        0
+      ),
+    [scenes, h3Config, modeTiers]
+  )
 
   // Fetch available LoRAs on mount
   useEffect(() => {
@@ -145,6 +268,114 @@ export default function VideoToVideoTool({
     }
     fetchLoras()
   }, [])
+
+  // Runtime limits and credit pricing come from the backend. Defaults keep the
+  // first render usable; the response overrides every policy value.
+  useEffect(() => {
+    let cancelled = false
+    const fetchH3Config = async () => {
+      try {
+        const res = await apiFetch('/v2/h3/config')
+        if (!res.ok) return
+        const data = await res.json()
+        if (cancelled) return
+        const next = mergeH3Config(data)
+        setH3Config(next)
+        setScenes((prev) =>
+          prev.map((scene) =>
+            scene.durationSeconds === DEFAULT_H3_CONFIG.default_scene_seconds
+              ? { ...scene, durationSeconds: next.default_scene_seconds }
+              : scene
+          )
+        )
+        setFrames((prev) =>
+          prev === DEFAULT_H3_CONFIG.min_frames ? h3FrameGrid(next).min : prev
+        )
+      } catch {
+        // Fall back to the defaults when configuration cannot be fetched.
+      }
+    }
+    fetchH3Config()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Restore a sequence after a page refresh. The backend remains the source of
+  // truth; sessionStorage only keeps the id of the user's current sequence.
+  useEffect(() => {
+    const storedId = readStoredSequenceId()
+    if (!storedId) return undefined
+    let cancelled = false
+    const restore = async () => {
+      try {
+        const res = await apiFetch(`/v2/h3/sequence/${storedId}`)
+        if (res.ok) {
+          const data = await res.json()
+          if (!cancelled) {
+            setSequenceJob(data)
+            setGenerationMode('sequence')
+          }
+        } else if (res.status === 404) {
+          writeStoredSequenceId(null)
+        }
+      } catch {
+        // Leave the tool usable when restore fails; a new submit can retry.
+      }
+    }
+    restore()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Poll the backend sequence while it runs/stitches. The full sequence state is
+  // owned by the backend and restored from sessionStorage after a refresh.
+  useEffect(() => {
+    if (!sequenceJob?.sequence_id) return undefined
+    if (!SEQUENCE_ACTIVE_STATUSES.includes(sequenceJob.status)) return undefined
+    let cancelled = false
+      const poll = async () => {
+        try {
+          const res = await apiFetch(`/v2/h3/sequence/${sequenceJob.sequence_id}`)
+          if (!res.ok) {
+            const message = await parseApiError(res)
+            if (res.status === 404) {
+              // The backend lost this sequence (restart or pruning): stop
+              // polling and release the form instead of locking the tool.
+              if (!cancelled) {
+                writeStoredSequenceId(null)
+                setSequenceJob(null)
+                setSequencePollError(`Sequence status failed: ${message}`)
+              }
+              return
+            }
+            throw new Error(message)
+          }
+          const data = await res.json()
+          if (!cancelled) {
+            setSequencePollError('')
+            setSequenceJob(data)
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setSequencePollError(
+              `Sequence status failed: ${err?.message || 'unknown error'}`
+            )
+          }
+        }
+    }
+    poll()
+    const pollMs = Math.max(
+      100,
+      Number(h3Config.sequence_status_poll_seconds) * 1000 || 3000
+    )
+    const timer = setInterval(poll, pollMs)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [sequenceJob?.sequence_id, sequenceJob?.status, h3Config.sequence_status_poll_seconds])
 
   // R2V only sees MiniMax-H3 LoRAs (single-stage, same category rule as the
   // isH3 branch in ImageToVideoTool's filteredLoras)
@@ -167,36 +398,107 @@ export default function VideoToVideoTool({
     return { by_category: byCategory }
   }, [availableLoras, nsfwEnabled])
 
-  const refImageUrls = useMemo(() => refImages.map((ref) => ref.previewUrl), [refImages])
+  // Object URLs hold each file in memory until revoked. The lifecycle rules
+  // live in hooks/useObjectUrls.js, where they are covered by tests.
+  const previewUrls = useMemo(
+    () => [...refImages, ...refVideos, ...refAudios].map((ref) => ref.previewUrl),
+    [refImages, refVideos, refAudios]
+  )
+  useTrackedObjectUrls(previewUrls)
 
-  // ── Video input ────────────────────────────────────────────────────────
-  const handleVideoSelect = useCallback((file) => {
-    if (file && SUPPORTED_VIDEO_FORMATS.some((fmt) => file.type.includes(fmt.split('/')[1]))) {
-      setVideoFile(file)
-      setVideoPreviewUrl(URL.createObjectURL(file))
-      setQueued(null)
-      setError('')
-    } else if (file) {
-      setError('Please upload a valid video file (MP4, WebM)')
-    }
+  const commitReferences = useCallback((next) => {
+    referencesRef.current = next
+    setReferences(next)
   }, [])
 
-  const clearVideo = () => {
-    setVideoFile(null)
-    setVideoPreviewUrl('')
-  }
+  // ── Reference media add/remove ─────────────────────────────────────────
+  const addReferences = useCallback((kind, fileList) => {
+    const files = Array.from(fileList || [])
+    if (!files.length) return
+    const config = referenceKinds[kind]
+    const validFiles = files.filter(config.isSupported)
+    if (!validFiles.length) {
+      setError(config.formatError)
+      return
+    }
+    const prev = referencesRef.current
+    if (kind === 'audios' && prev.images.length + prev.videos.length === 0) {
+      setError('Reference audio requires at least one reference image or video')
+      return
+    }
+    const total = prev.images.length + prev.videos.length + prev.audios.length
+    const roomByType = config.max - prev[kind].length
+    const roomByTotal = h3Config.max_reference_total - total
+    const room = Math.max(0, Math.min(roomByType, roomByTotal))
+    if (room <= 0) {
+      setError(
+        roomByType <= 0
+          ? `Maximum ${config.max} ${config.label}`
+          : `Maximum ${h3Config.max_reference_total} reference files in total`
+      )
+      return
+    }
+    const incoming = validFiles.slice(0, room)
+    const existingBytes = [...prev.images, ...prev.videos, ...prev.audios].reduce(
+      (sum, ref) => sum + (ref.file?.size || 0),
+      0
+    )
+    const incomingBytes = incoming.reduce((sum, file) => sum + (file.size || 0), 0)
+    if (existingBytes + incomingBytes > h3Config.max_reference_raw_bytes) {
+      setError(
+        `Reference media is too large (limit ${h3Config.max_reference_raw_bytes / (1024 * 1024)} MB total)`
+      )
+      return
+    }
+    const accepted = incoming.map((file) => ({
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }))
+    commitReferences({ ...prev, [kind]: [...prev[kind], ...accepted] })
+    setQueued(null)
+    const skipped = files.length - accepted.length
+    if (skipped > 0) {
+      const reason =
+        validFiles.length > accepted.length
+          ? roomByTotal < validFiles.length
+            ? `maximum ${h3Config.max_reference_total} files total`
+            : `maximum ${config.max} ${config.label}`
+          : 'unsupported format'
+      setError(`${skipped} file${skipped === 1 ? '' : 's'} ignored (${reason})`)
+    } else {
+      setError('')
+    }
+  }, [
+    commitReferences,
+    referenceKinds,
+    h3Config.max_reference_total,
+    h3Config.max_reference_raw_bytes,
+  ])
 
-  // Object URLs hold the whole file in memory until they are revoked, and a source
-  // video is large. The lifecycle rules live in hooks/useObjectUrls.js, where they
-  // are covered by tests instead of by review rounds.
-  useObjectUrl(videoPreviewUrl)
-  useTrackedObjectUrls(refImageUrls)
+  const removeReference = useCallback((kind, idx) => {
+    const prev = referencesRef.current
+    const remaining = prev[kind].filter((_, i) => i !== idx)
+    let next = { ...prev, [kind]: remaining }
+    let message = ''
+    if (
+      kind !== 'audios' &&
+      next.images.length === 0 &&
+      next.videos.length === 0 &&
+      next.audios.length > 0
+    ) {
+      next = { ...next, audios: [] }
+      message = 'Reference audio removed: audio requires an image or video reference'
+    }
+    commitReferences(next)
+    setQueued(null)
+    setError(message)
+  }, [commitReferences])
 
   // ── Pick a source video from My Creations / the gallery ────────────────
   //
   // The R2V adapters take the video as a raw base64 data URL, so a picked
   // item has to become the same File the upload path produces: fetch it once
-  // and hand it to handleVideoSelect. Everything downstream stays unchanged.
+  // and hand it to addReferences. Everything downstream stays unchanged.
   // Fetching a creation takes time, so picking A and then B can finish in the
   // wrong order. Every pick claims a ticket; only the newest one may write to
   // state, and nothing writes after the tool unmounts.
@@ -230,7 +532,7 @@ export default function VideoToVideoTool({
       if (ticket !== pickTicketRef.current || !mountedRef.current) return
       const filename = item.filename || rawUrl.split('/').pop()?.split('?')[0] || 'source.mp4'
       // The stored object may come back as application/octet-stream; derive the
-      // type from the extension so the format check in handleVideoSelect passes.
+      // type from the extension so the video format check passes.
       const type = blob.type?.startsWith('video/')
         ? blob.type
         : /\.webm$/i.test(filename)
@@ -238,13 +540,13 @@ export default function VideoToVideoTool({
           : /\.mov$/i.test(filename)
             ? 'video/quicktime'
             : 'video/mp4'
-      handleVideoSelect(new File([blob], filename, { type }))
+      addReferences('videos', [new File([blob], filename, { type })])
     } catch (err) {
       if (ticket !== pickTicketRef.current || !mountedRef.current) return
       console.warn('⚠️ R2V: could not load the picked creation', err)
       setError(`Could not load that video from your creations: ${err.message}`)
     }
-  }, [handleVideoSelect])
+  }, [addReferences])
 
   // Dashboard hand-off: MyMedia / Gallery "Use in tool" sends { item, workflow }.
   useEffect(() => {
@@ -254,43 +556,65 @@ export default function VideoToVideoTool({
     if (onImportConsumed) onImportConsumed()
   }, [pendingImport, handleMediaSelect, onImportConsumed])
 
-  // ── Reference images ───────────────────────────────────────────────────
-  const handleRefImages = useCallback((fileList) => {
-    const files = Array.from(fileList || [])
-    if (!files.length) return
-    setRefImages((prev) => {
-      const room = MAX_REFERENCE_IMAGES - prev.length
-      if (room <= 0) {
-        setError(`Maximum ${MAX_REFERENCE_IMAGES} reference images`)
-        return prev
-      }
-      const accepted = files.slice(0, room).map((file) => ({
-        file,
-        previewUrl: URL.createObjectURL(file),
-      }))
-      if (files.length > room) {
-        setError(`Maximum ${MAX_REFERENCE_IMAGES} reference images — extra files ignored`)
-      } else {
-        setError('')
-      }
-      return [...prev, ...accepted]
-    })
-  }, [])
-
-  const removeRefImage = (idx) => {
-    setRefImages((prev) => prev.filter((_, i) => i !== idx))
+  // ── Submit ─────────────────────────────────────────────────────────────
+  const updateScene = (idx, changes) => {
+    setScenes((prev) =>
+      prev.map((scene, i) => (i === idx ? { ...scene, ...changes } : scene))
+    )
   }
 
-  // ── Submit ─────────────────────────────────────────────────────────────
+  const addScene = () => {
+    setScenes((prev) =>
+      prev.length >= h3Config.max_scenes
+        ? prev
+        : [
+            ...prev,
+            {
+              id: nextSceneIdRef.current++,
+              prompt: '',
+              durationSeconds: h3Config.default_scene_seconds,
+            },
+          ]
+    )
+  }
+
+  const removeScene = (idx) => {
+    setScenes((prev) =>
+      prev.length <= h3Config.min_scenes
+        ? prev
+        : prev.filter((_, i) => i !== idx)
+    )
+  }
+
+  const readReferencePayload = async () => {
+    const inputImages = []
+    for (const ref of refImages) {
+      inputImages.push(await readFileAsDataUrl(ref.file))
+    }
+    const inputVideos = []
+    for (const ref of refVideos) {
+      inputVideos.push(await readFileAsDataUrl(ref.file))
+    }
+    const inputAudios = []
+    for (const ref of refAudios) {
+      inputAudios.push(await readFileAsDataUrl(ref.file))
+    }
+    return { inputImages, inputVideos, inputAudios }
+  }
+
   const handleSubmit = async () => {
-    if (busy || submittingRef.current) return
+    if (busy || submittingRef.current || sequenceActive) return
     if (!user) {
-      requestLogin("Log in om video's te genereren")
+      requestLogin('Log in to generate videos')
       return
     }
 
-    if (!videoFile) {
-      setError('Source video is required')
+    if (!hasVisualReference) {
+      setError('Add at least one reference image or video')
+      return
+    }
+    if (referenceLimitExceeded) {
+      setError(referenceLimitMessage)
       return
     }
 
@@ -302,23 +626,18 @@ export default function VideoToVideoTool({
     setSubmitting(true)
 
     try {
-      const inputVideo = await readFileAsDataUrl(videoFile)
-      const inputImages = []
-      for (const ref of refImages) {
-        inputImages.push(await readFileAsDataUrl(ref.file))
-      }
+      const { inputImages, inputVideos, inputAudios } = await readReferencePayload()
 
       const reqPayload = {
         operation: 'generate',
         target_type: 'video',
         adapter_hint: ADAPTER_BY_MODE[modelMode] || ADAPTER_BY_MODE.cloud,
-        input_video: inputVideo,
+        input_videos: inputVideos,
         input_images: inputImages,
-        prompt:
-          prompt.trim() ||
-          'Subject 1 from the video is replaced by the person in Picture 1; camera, framing and timing unchanged',
-        frames: Number(frames) || DEFAULT_FRAMES,
-        fps: FPS,
+        input_audios: inputAudios,
+        prompt: prompt.trim() || h3Config.default_prompt,
+        frames: Number(frames) || frameBounds.min,
+        fps: h3Config.fps,
         aspect_ratio: aspectRatio,
         megapixels: parseFloat(megapixels),
         seed: seed === -1 ? Math.floor(Math.random() * 1000000) : seed,
@@ -331,10 +650,13 @@ export default function VideoToVideoTool({
         reqPayload.loras = loraConfigs
       }
 
-      if (DEBUG) console.debug('🐛 submit video-to-video (R2V):', {
-        ...reqPayload,
-        input_video: `${String(reqPayload.input_video).slice(0, 64)}...`,
-        input_images: reqPayload.input_images.map((i) => `${String(i).slice(0, 48)}...`),
+      if (DEBUG) console.debug('🐛 submit H3 reference-to-video:', {
+        adapter: reqPayload.adapter_hint,
+        modelMode,
+        images: inputImages.length,
+        videos: inputVideos.length,
+        audios: inputAudios.length,
+        prompt: reqPayload.prompt.slice(0, 120),
       })
 
       const result = await generate(reqPayload)
@@ -354,9 +676,110 @@ export default function VideoToVideoTool({
       setError(message)
       await sendClientLog({
         level: 'error',
-        message: 'Video-to-video (R2V) failed',
+        message: 'Reference-to-video (H3) failed',
         timestamp: new Date().toISOString(),
         meta: { message, modelMode },
+      })
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
+  }
+
+  const handleSequenceSubmit = async () => {
+    if (busy || submittingRef.current || sequenceActive) return
+    if (!user) {
+      requestLogin('Log in to generate videos')
+      return
+    }
+    if (!hasVisualReference) {
+      setError('Add at least one reference image or video')
+      return
+    }
+    if (referenceLimitExceeded) {
+      setError(referenceLimitMessage)
+      return
+    }
+    if (scenes.length < h3Config.min_scenes) {
+      setError(`A sequence needs at least ${h3Config.min_scenes} scenes`)
+      return
+    }
+    if (scenes.length > h3Config.max_scenes) {
+      setError(`A sequence can contain at most ${h3Config.max_scenes} scenes`)
+      return
+    }
+    const emptyScene = scenes.findIndex((scene) => !scene.prompt.trim())
+    if (emptyScene >= 0) {
+      setError(`Give scene ${emptyScene + 1} a prompt`)
+      return
+    }
+
+      submittingRef.current = true
+      setError('')
+      setSequencePollError('')
+      setSequenceJob(null)
+    writeStoredSequenceId(null)
+    setQueued(null)
+    setSubmitting(true)
+    try {
+      const { inputImages, inputVideos, inputAudios } = await readReferencePayload()
+      const reqPayload = {
+        scenes: scenes.map((scene) => ({
+          prompt: scene.prompt.trim(),
+          duration_seconds: Number(scene.durationSeconds),
+        })),
+        input_images: inputImages,
+        input_videos: inputVideos,
+        input_audios: inputAudios,
+        adapter_hint: ADAPTER_BY_MODE[modelMode] || ADAPTER_BY_MODE.cloud,
+        aspect_ratio: aspectRatio,
+        megapixels: parseFloat(megapixels),
+        seed,
+        quality_mode: qualityMode,
+        steps: qualityMode === 'full' ? 20 : 4,
+      }
+      if (loraConfigs.length > 0) {
+        reqPayload.loras = loraConfigs
+      }
+      if (DEBUG) console.debug('🐛 submit H3 sequence:', {
+        scenes: reqPayload.scenes.length,
+        images: inputImages.length,
+        videos: inputVideos.length,
+        audios: inputAudios.length,
+        estimatedCredits: estimatedSequenceCredits,
+      })
+      const res = await apiFetch('/v2/h3/sequence', {
+        method: 'POST',
+        body: JSON.stringify(reqPayload),
+      })
+      if (!res.ok) {
+        throw new Error(await parseApiError(res))
+      }
+      const data = await res.json()
+      writeStoredSequenceId(data.sequence_id)
+      setSequenceJob({ ...data, status: data.status || 'queued' })
+    } catch (e) {
+      const message = e?.message || 'Failed to start sequence'
+      const activeId = String(message).match(/h3seq-[A-Za-z0-9_-]+/)?.[0]
+      if (activeId) {
+        writeStoredSequenceId(activeId)
+        try {
+          const res = await apiFetch(`/v2/h3/sequence/${activeId}`)
+          if (res.ok) {
+            setSequenceJob(await res.json())
+            setGenerationMode('sequence')
+            return
+          }
+        } catch {
+          // Fall through to the original submit error.
+        }
+      }
+      setError(message)
+      await sendClientLog({
+        level: 'error',
+        message: 'H3 sequence submit failed',
+        timestamp: new Date().toISOString(),
+        meta: { message, modelMode, sceneCount: scenes.length },
       })
     } finally {
       submittingRef.current = false
@@ -380,99 +803,164 @@ export default function VideoToVideoTool({
       <div className="grok-card" style={{ padding: '12px 16px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
           <Film size={16} />
-          <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>MiniMax-H3 R2V — character swap / reference video</span>
-        </div>
-        <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted, #999)' }}>
-          Give a source video (camera, framing and choreography are preserved
-          frame-for-frame) plus reference images of the person(s) to swap in.
-          Describe the swap in H3 prompt style using <code>&lt;Video 1&gt;</code>,{' '}
-          <code>&lt;Picture 1&gt;</code> and <code>&lt;Subject 1&gt;</code> references.
+          <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>MiniMax-H3 Reference-to-Video</span>
+            <span style={{ marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {totalReferences}/{h3Config.max_reference_total} files
+            </span>
+          </div>
+          <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted, #999)' }}>
+            Combine up to {h3Config.max_reference_images} pictures, {h3Config.max_reference_videos} videos and{' '}
+            {h3Config.max_reference_audios} audio clips ({h3Config.max_reference_total} files total). Refer to them
+          in the prompt as <code>&lt;Picture N&gt;</code>, <code>&lt;Video N&gt;</code> and{' '}
+          <code>&lt;Audio N&gt;</code>. A video&apos;s soundtrack counts as an audio reference
+          before standalone audio; at least one picture or video is required. Use sequence mode
+          to generate multiple scenes with the same references and stitch them automatically.
         </p>
       </div>
 
-      {/* Source Video */}
+      {/* Mode */}
+      <div
+        className="grok-card"
+        style={{ padding: '10px 16px', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}
+      >
+        <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Generation mode</span>
+        <div className="grok-toggle-group">
+          {[
+            { value: 'single', label: 'Single clip' },
+            { value: 'sequence', label: 'Multi-scene sequence' },
+          ].map((mode) => (
+            <button
+              key={mode.value}
+              type="button"
+              className={`grok-toggle-btn ${generationMode === mode.value ? 'active' : ''}`}
+              disabled={sequenceActive || busy}
+              onClick={() => {
+                setGenerationMode(mode.value)
+                setError('')
+              }}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
+        <span style={{ marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+          {generationMode === 'single'
+            ? 'One H3 reference clip'
+            : `${scenes.length} scenes · shared references · automatic stitch`}
+        </span>
+      </div>
+
+      {/* Reference Videos */}
       <div className="grok-card">
         <div className="grok-card-header">
           <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <VideoIcon size={16} />
-            Source Video (choreography to preserve)
+            Reference Videos (motion, camera, soundtrack)
           </div>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {refVideos.length}/{h3Config.max_reference_videos}
+            </span>
         </div>
 
-        {!videoFile ? (
+        {refVideos.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '10px' }}>
+            {refVideos.map((ref, idx) => (
+              <div
+                key={ref.previewUrl}
+                style={{
+                  position: 'relative',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '8px',
+                  padding: '8px',
+                }}
+              >
+                <video
+                  src={ref.previewUrl}
+                  controls
+                  style={{
+                    width: '100%',
+                    maxHeight: '260px',
+                    borderRadius: '6px',
+                    background: '#000',
+                    display: 'block',
+                  }}
+                />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '6px' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>Video {idx + 1}</strong>
+                    {' · '}
+                    {ref.file.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeReference('videos', idx)}
+                    title="Remove reference video"
+                    className="btn ghost sm"
+                    style={{ color: '#ff6b6b', flexShrink: 0 }}
+                  >
+                    <Trash2 size={12} /> Remove
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+          {refVideos.length < h3Config.max_reference_videos && totalReferences < h3Config.max_reference_total ? (
           <div
             className="drop-zone"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault()
-              handleVideoSelect(e.dataTransfer?.files?.[0])
+              addReferences('videos', e.dataTransfer?.files)
             }}
-            onClick={() => document.getElementById('r2v-video-input')?.click()}
-            style={{ textAlign: 'center', padding: '36px 16px', cursor: 'pointer' }}
+            onClick={() => videoInputRef.current?.click()}
+            style={{ textAlign: 'center', padding: '24px 16px', cursor: 'pointer' }}
           >
-            <Upload size={28} style={{ margin: '0 auto 8px', opacity: 0.6 }} />
+            <Upload size={24} style={{ margin: '0 auto 8px', opacity: 0.6 }} />
             <p style={{ margin: 0, fontSize: '0.9rem' }}>
-              Drag &amp; drop a video here, or click to browse
+              Drag &amp; drop reference videos here, or click to browse
             </p>
             <p style={{ margin: '4px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              MP4 / WebM — this video provides camera, framing and timing
+              MP4, WebM, MOV, M4V, MKV or AVI — each video&apos;s soundtrack is used automatically
             </p>
             <input
-              id="r2v-video-input"
+              ref={videoInputRef}
               type="file"
-              accept="video/mp4,video/webm,video/quicktime"
+              accept="video/*"
+              multiple
               style={{ display: 'none' }}
-              onChange={(e) => handleVideoSelect(e.target.files?.[0])}
+              onChange={(e) => {
+                addReferences('videos', e.target.files)
+                e.target.value = ''
+              }}
             />
           </div>
         ) : (
-          <div style={{ position: 'relative' }}>
-            <video
-              src={videoPreviewUrl}
-              controls
-              style={{
-                width: '100%',
-                maxHeight: '400px',
-                borderRadius: '8px',
-                border: '1px solid var(--border-color)',
-                background: '#000',
-              }}
-            />
-            <button
-              onClick={clearVideo}
-              style={{
-                position: 'absolute',
-                top: '12px',
-                right: '12px',
-                background: 'rgba(0,0,0,0.7)',
-                border: 'none',
-                color: 'white',
-                borderRadius: '50%',
-                width: '32px',
-                height: '32px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                backdropFilter: 'blur(4px)',
-              }}
-            >
-              <X size={18} />
-            </button>
-            <p style={{ margin: '6px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {videoFile.name}
-            </p>
-          </div>
+          <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {totalReferences >= h3Config.max_reference_total
+                ? `Maximum ${h3Config.max_reference_total} reference files reached`
+                : `Maximum ${h3Config.max_reference_videos} reference videos reached`}
+          </p>
         )}
 
         <button
           type="button"
           onClick={() => setShowMediaPicker(true)}
           className="btn-secondary"
+            disabled={
+              refVideos.length >= h3Config.max_reference_videos ||
+              totalReferences >= h3Config.max_reference_total
+            }
           style={{ width: '100%', marginTop: '12px' }}
         >
-          📁 Select from My Creations
+          📁 Select a reference video from My Creations
         </button>
+        <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+          H3 labels the videos <code>&lt;Video 1&gt;</code>, <code>&lt;Video 2&gt;</code>, ...
+          A video soundtrack is labeled <code>&lt;Audio N&gt;</code> before standalone audio;
+          audio-only references are not accepted.
+        </p>
       </div>
 
       {/* Creations / gallery picker */}
@@ -512,7 +1000,7 @@ export default function VideoToVideoTool({
                 alignItems: 'center',
               }}
             >
-              <h3 style={{ margin: 0 }}>Select a source video</h3>
+              <h3 style={{ margin: 0 }}>Select a reference video</h3>
               <button
                 type="button"
                 onClick={() => setShowMediaPicker(false)}
@@ -540,11 +1028,11 @@ export default function VideoToVideoTool({
         <div className="grok-card-header">
           <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <ImageIcon size={16} />
-            Reference Images (identities to swap in)
+            Reference Images (identity, appearance, style)
           </div>
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            {refImages.length}/{MAX_REFERENCE_IMAGES}
-          </span>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {refImages.length}/{h3Config.max_reference_images}
+            </span>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -566,7 +1054,7 @@ export default function VideoToVideoTool({
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
               />
               <button
-                onClick={() => removeRefImage(idx)}
+                onClick={() => removeReference('images', idx)}
                 title="Remove reference image"
                 style={{
                   position: 'absolute',
@@ -604,7 +1092,7 @@ export default function VideoToVideoTool({
             </div>
           ))}
 
-          {refImages.length < MAX_REFERENCE_IMAGES && (
+            {refImages.length < h3Config.max_reference_images && totalReferences < h3Config.max_reference_total && (
             <button
               onClick={() => refInputRef.current?.click()}
               style={{
@@ -636,45 +1124,256 @@ export default function VideoToVideoTool({
           multiple
           style={{ display: 'none' }}
           onChange={(e) => {
-            handleRefImages(e.target.files)
+            addReferences('images', e.target.files)
+            e.target.value = ''
+          }}
+        />
+
+          <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+            Up to {h3Config.max_reference_images} images — <code>&lt;Picture 1&gt;</code>,{' '}
+            <code>&lt;Picture 2&gt;</code>, ... in the prompt, within the {h3Config.max_reference_total}-file
+          combined limit.
+        </p>
+      </div>
+
+      {/* Reference Audio */}
+      <div className="grok-card">
+        <div className="grok-card-header">
+          <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <Music size={16} />
+            Reference Audio (optional)
+          </div>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {refAudios.length}/{h3Config.max_reference_audios}
+            </span>
+        </div>
+
+        {refAudios.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '10px' }}>
+            {refAudios.map((ref, idx) => (
+              <div
+                key={ref.previewUrl}
+                style={{
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '8px',
+                  padding: '8px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>Audio {idx + 1}</strong>
+                    {' · '}
+                    {ref.file.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeReference('audios', idx)}
+                    title="Remove reference audio"
+                    className="btn ghost sm"
+                    style={{ color: '#ff6b6b', flexShrink: 0 }}
+                  >
+                    <Trash2 size={12} /> Remove
+                  </button>
+                </div>
+                <audio src={ref.previewUrl} controls style={{ width: '100%', marginTop: '6px' }} />
+              </div>
+            ))}
+          </div>
+        )}
+
+          {refAudios.length < h3Config.max_reference_audios && totalReferences < h3Config.max_reference_total ? (
+          <button
+            type="button"
+            onClick={() => audioInputRef.current?.click()}
+            disabled={!hasVisualReference}
+            className="btn-secondary"
+            title={
+              hasVisualReference
+                ? 'Add standalone reference audio'
+                : 'Add a reference image or video first'
+            }
+            style={{ width: '100%', opacity: hasVisualReference ? 1 : 0.5 }}
+          >
+            <Upload size={14} /> Add reference audio
+          </button>
+        ) : (
+          <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {totalReferences >= h3Config.max_reference_total
+                ? `Maximum ${h3Config.max_reference_total} reference files reached`
+                : `Maximum ${h3Config.max_reference_audios} reference audio clips reached`}
+          </p>
+        )}
+
+        <input
+          ref={audioInputRef}
+          type="file"
+          accept="audio/*"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            addReferences('audios', e.target.files)
             e.target.value = ''
           }}
         />
 
         <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-          Up to {MAX_REFERENCE_IMAGES} images — Picture 1, Picture 2, ... in the prompt.
+          Audio requires at least one reference image or video. Standalone clips use{' '}
+          <code>&lt;Audio N&gt;</code>, numbered after any video soundtracks.
         </p>
       </div>
 
-      {/* Prompt */}
-      <div className="grok-card">
-        <div className="form-group">
-          <label className="grok-section-label">
-            Swap Prompt
-            <InfoTooltip text="Describe the swap in H3 prompt style: reference <Video 1> (the source video), <Picture N> (your reference images) and <Subject N>. State exactly what changes (identity, clothing, environment) and what stays fixed (camera, framing, timing, choreography)." />
-          </label>
-          <textarea
-            className="form-textarea"
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            rows={6}
-            placeholder={'Subject 1 from the video is replaced by the person in Picture 1; camera, framing and timing unchanged.\n\nExample: <Subject 1> is the original performer in <Video 1>. <Subject 2> is the adult woman shown in <Picture 1>. The target video is an edited version of <Video 1> in which only the visual identity of <Subject 1> is replaced by <Subject 2>; the camera, framing, environment and timing remain unchanged frame for frame.'}
-            style={{
-              width: '100%',
-              boxSizing: 'border-box',
-              padding: '10px',
-              backgroundColor: '#0f0f0f',
-              border: '1px solid var(--border-color)',
-              borderRadius: '8px',
-              resize: 'vertical',
-              fontSize: '0.85rem',
-            }}
-          />
-          <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted, #666)' }}>
-            💡 H3 obeys structured prompts: describe per moment what the target subject does and keep the retention rules (camera/timing) explicit.
-          </p>
-        </div>
-      </div>
+        {/* Prompt (single) / Scenes (sequence) */}
+        {generationMode === 'single' ? (
+          <div className="grok-card">
+            <div className="form-group">
+              <label className="grok-section-label">
+                Reference Prompt
+                <InfoTooltip text="Describe the generation in H3 prompt style: reference <Picture N>, <Video N>, <Audio N> and <Subject N>. Bind every label you use to a source reference. Video soundtracks are counted as audio references before standalone audio." />
+              </label>
+              <textarea
+                className="form-textarea"
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                rows={6}
+                placeholder={'Use <Picture 1> for the person in <Video 1>; keep camera, framing and timing unchanged, with the soundtrack from <Audio 1>.\n\nExample: <Video 1> is the motion and camera reference. <Picture 1> supplies the identity for <Subject 1>. <Audio 1> supplies the voice timbre. Preserve the framing, timing and environment of <Video 1>.'}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: '10px',
+                  backgroundColor: '#0f0f0f',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '8px',
+                  resize: 'vertical',
+                  fontSize: '0.85rem',
+                }}
+              />
+              <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted, #666)' }}>
+                💡 H3 obeys structured prompts: bind every <code>&lt;Picture N&gt;</code>,{' '}
+                <code>&lt;Video N&gt;</code> and <code>&lt;Audio N&gt;</code> you use and keep the
+                retention rules (camera, timing, identity) explicit.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="grok-card">
+            <div className="grok-card-header">
+                <div className="grok-card-title">
+                  Sequence Scenes
+                  <InfoTooltip text="Each scene is generated as its own H3 reference clip with the shared references above, in order. The backend stitches the clips into one video with ffmpeg when all scenes finish. Credits follow the configured adapter pricing; stitching itself is free." />
+                </div>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                  {scenes.length}/{h3Config.max_scenes} scenes
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
+                {scenes.map((scene, idx) => {
+                  const framesForScene = h3FramesForDuration(scene.durationSeconds, h3Config)
+                return (
+                  <div
+                    key={scene.id}
+                    style={{
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '8px',
+                      padding: '12px',
+                      backgroundColor: 'var(--bg-secondary)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+                      <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Scene {idx + 1}</span>
+                      <select
+                        className="form-input"
+                        value={scene.durationSeconds}
+                        onChange={(e) => updateScene(idx, { durationSeconds: Number(e.target.value) })}
+                        disabled={sequenceActive}
+                        style={{ width: 'auto', padding: '4px 8px', fontSize: '0.8rem' }}
+                        aria-label={`Scene ${idx + 1} duration`}
+                      >
+                            {sceneSeconds.map((seconds) => (
+                              <option key={seconds} value={seconds}>
+                                {seconds}s · {h3FramesForDuration(seconds, h3Config)}f
+                                {modeIsFree
+                                  ? modelMode === 'local'
+                                    ? ' · local'
+                                    : ' · no credits'
+                                  : ` · ~${sceneCost(seconds, h3Config, modeTiers)} credits`}
+                              </option>
+                            ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                          onClick={() => removeScene(idx)}
+                          disabled={sequenceActive || scenes.length <= h3Config.min_scenes}
+                          title={
+                            scenes.length <= h3Config.min_scenes
+                              ? `A sequence needs at least ${h3Config.min_scenes} scenes`
+                              : 'Remove this scene'
+                        }
+                        style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
+                      >
+                        <Trash2 size={14} /> Remove
+                      </button>
+                    </div>
+                    <textarea
+                      className="form-textarea"
+                      value={scene.prompt}
+                      onChange={(e) => updateScene(idx, { prompt: e.target.value })}
+                      rows={3}
+                      disabled={sequenceActive}
+                      placeholder={`Describe scene ${idx + 1} using the shared <Picture N>, <Video N> and <Audio N> references.`}
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        padding: '10px',
+                        backgroundColor: '#0f0f0f',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '8px',
+                        resize: 'vertical',
+                        fontSize: '0.85rem',
+                      }}
+                    />
+                      <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                        {framesForScene} frames · {(framesForScene / h3Config.fps).toFixed(1)}s at {h3Config.fps} fps
+                      </p>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '12px', flexWrap: 'wrap' }}>
+              <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={addScene}
+                  disabled={sequenceActive || scenes.length >= h3Config.max_scenes}
+                  title={
+                    scenes.length >= h3Config.max_scenes
+                      ? `Maximum ${h3Config.max_scenes} scenes`
+                      : 'Add another scene'
+                }
+              >
+                <Plus size={14} /> Add scene
+                  </button>
+                  <span style={{ marginLeft: 'auto', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                    {modeIsFree ? (
+                      modelMode === 'local' ? 'Local run · no credits · ' : 'No credits · '
+                    ) : (
+                      <>
+                        Total ≈ <strong>{estimatedSequenceCredits}</strong> credits ·{' '}
+                      </>
+                    )}
+                    {scenes.reduce((total, scene) => total + Number(scene.durationSeconds), 0)}s
+                  </span>
+              </div>
+
+              <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Scenes run one at a time on the H3 reference adapter. Credits follow the configured
+                adapter pricing as each scene completes; the automatic ffmpeg stitch adds no extra
+                charge.
+            </p>
+          </div>
+        )}
 
       {/* Settings */}
       <div className="grok-card">
@@ -733,8 +1432,8 @@ export default function VideoToVideoTool({
 
         <div className="form-group">
           <label className="grok-section-label">
-            Kwaliteit (megapixels)
-            <InfoTooltip text="Doel-canvas via de officiële H3 ResolutionSelector-formule. Lage MP (0.2–0.4) is de goedkope iteratielus voor swaps; scherpere resultaten via latent upscaling in een tweede pass." />
+            Quality (megapixels)
+            <InfoTooltip text="Target canvas via the official H3 ResolutionSelector formula. Low MP (0.2–0.4) is the cheap iteration loop for reference runs; sharper results come from latent upscaling in a second pass." />
           </label>
           <div className="grok-toggle-group">
             {MP_PRESETS.map((q) => (
@@ -753,22 +1452,23 @@ export default function VideoToVideoTool({
           </div>
         </div>
 
+        {generationMode === 'single' && (
         <div className="form-group">
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <label className="grok-section-label">
-              Frames
-              <InfoTooltip text="MiniMax-H3 snapped het frame-aantal naar het 17k+5 grid bij vaste 24 fps (5, 22, 39, ..., 362). 124 frames ≈ 5,2 seconden; het getrainde bereik is ~124–362." />
-            </label>
-            <span className="nav-badge" style={{ fontSize: '0.8rem' }}>
-              {frames}f · ~{(frames / FPS).toFixed(1)}s · 24 fps vast
-            </span>
+              <label className="grok-section-label">
+                Frames
+                <InfoTooltip text={`MiniMax-H3 snaps the frame count to its configured ${h3Config.frame_step}k+${h3Config.frame_offset} grid at ${h3Config.fps} fps; the effective range is ${frameBounds.min}–${frameBounds.max} frames.`} />
+              </label>
+              <span className="nav-badge" style={{ fontSize: '0.8rem' }}>
+                {frames}f · ~{(frames / h3Config.fps).toFixed(1)}s · {h3Config.fps} fps fixed
+              </span>
           </div>
           <div style={{ position: 'relative', height: '24px', marginBottom: '8px' }}>
             <input
-              type="range"
-              min={MIN_FRAMES}
-              max={MAX_FRAMES}
-              step={FRAME_STEP}
+                type="range"
+                min={frameBounds.min}
+                max={frameBounds.max}
+                step={h3Config.frame_step}
               value={frames}
               onChange={(e) => setFrames(parseInt(e.target.value, 10))}
               style={{ width: '100%', opacity: 0, position: 'absolute', zIndex: 2, cursor: 'pointer' }}
@@ -789,8 +1489,8 @@ export default function VideoToVideoTool({
                   position: 'absolute',
                   top: 0,
                   left: 0,
-                  height: '100%',
-                  width: `${((frames - MIN_FRAMES) / (MAX_FRAMES - MIN_FRAMES)) * 100}%`,
+                    height: '100%',
+                    width: `${((frames - frameBounds.min) / Math.max(1, frameBounds.max - frameBounds.min)) * 100}%`,
                   backgroundColor: 'var(--accent-color, #a78bfa)',
                   borderRadius: '2px',
                 }}
@@ -798,24 +1498,32 @@ export default function VideoToVideoTool({
             </div>
           </div>
           <input
-            className="form-input"
-            type="number"
-            min={MIN_FRAMES}
-            max={MAX_FRAMES}
-            step={FRAME_STEP}
+              className="form-input"
+              type="number"
+              min={frameBounds.min}
+              max={frameBounds.max}
+              step={h3Config.frame_step}
             value={frames}
             onChange={(e) => {
-              const v = parseInt(e.target.value, 10)
-              if (!Number.isNaN(v)) {
-                // Snap to the 17k+5 grid and clamp to the valid range
-                let f = Math.min(MAX_FRAMES, Math.max(MIN_FRAMES, v))
-                while (f % FRAME_STEP !== MIN_FRAMES % FRAME_STEP) f -= 1
-                setFrames(f)
+                const v = parseInt(e.target.value, 10)
+                if (!Number.isNaN(v)) {
+                  // Snap to the configured grid and clamp to the valid range
+                  let f = Math.min(frameBounds.max, Math.max(frameBounds.min, v))
+                  while (
+                    (((f - h3Config.frame_offset) % h3Config.frame_step) +
+                      h3Config.frame_step) %
+                      h3Config.frame_step !==
+                    0
+                  ) {
+                    f -= 1
+                  }
+                  setFrames(f)
               }
             }}
             style={{ width: '120px' }}
           />
         </div>
+        )}
 
         <div className="form-group">
           <label className="grok-section-label">Seed</label>
@@ -959,7 +1667,7 @@ export default function VideoToVideoTool({
         </div>
       </div>
 
-      {error && (
+      {(error || sequencePollError) && (
         <div
           style={{
             padding: '12px',
@@ -972,10 +1680,178 @@ export default function VideoToVideoTool({
           }}
         >
           {error}
+          {error && sequencePollError && <br />}
+          {sequencePollError}
         </div>
       )}
 
-      {queued && (
+      {sequenceJob && (
+        <div
+          className="grok-card"
+          style={{ border: '1px solid var(--border-color)', marginBottom: '16px' }}
+        >
+          <div className="grok-card-header">
+            <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {sequenceActive ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : sequenceJob.status === 'completed' ? (
+                <Check size={16} />
+              ) : (
+                <Film size={16} />
+              )}
+              <span>
+                Sequence{' '}
+                <code style={{ fontSize: '0.75rem' }}>{sequenceJob.sequence_id}</code>
+              </span>
+            </div>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              {sequenceJob.status}
+              {sequenceJob.progress
+                ? ` · ${sequenceJob.progress.completed_scenes}/${sequenceJob.progress.total_scenes} scenes`
+                : ''}
+            </span>
+          </div>
+
+          {sequenceJob.progress && (
+            <div style={{ marginTop: '8px' }}>
+              <div
+                style={{
+                  height: '6px',
+                  backgroundColor: 'var(--bg-secondary)',
+                  borderRadius: '3px',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${
+                      sequenceJob.status === 'completed'
+                        ? 100
+                        : Math.round(
+                            (100 * sequenceJob.progress.completed_scenes) /
+                              Math.max(1, sequenceJob.progress.total_scenes)
+                          )
+                    }%`,
+                    backgroundColor: 'var(--accent-color, #a78bfa)',
+                    transition: 'width 0.3s ease',
+                  }}
+                />
+              </div>
+              <p style={{ margin: '6px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                {Number(sequenceJob.progress.completed_duration_seconds || 0).toFixed(1)}s of{' '}
+                {Number(sequenceJob.progress.total_duration_seconds || 0).toFixed(1)}s done ·{' '}
+                {sequenceJob.credits_used ?? 0} credits charged
+              </p>
+            </div>
+          )}
+
+          {Array.isArray(sequenceJob.scenes) && sequenceJob.scenes.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '10px' }}>
+              {sequenceJob.scenes.map((scene, idx) => (
+                <div
+                  key={scene.index ?? idx}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '0.78rem',
+                    padding: '4px 0',
+                  }}
+                >
+                  <span style={{ width: '20px', opacity: 0.7 }}>{idx + 1}.</span>
+                    <span style={{ fontWeight: 600, minWidth: '58px' }}>
+                      {scene.duration_seconds}s · {scene.frames ?? h3FramesForDuration(scene.duration_seconds, h3Config)}f
+                  </span>
+                  <span
+                    style={{
+                      color:
+                        scene.status === 'failed'
+                          ? '#ef4444'
+                          : scene.status === 'completed'
+                            ? '#22c55e'
+                            : 'var(--text-muted)',
+                    }}
+                  >
+                    {scene.status}
+                  </span>
+                  <span
+                    style={{
+                      flex: 1,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      color: 'var(--text-muted)',
+                    }}
+                    title={scene.prompt}
+                  >
+                    {scene.prompt}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {sequenceJob.error && (
+            <div
+              style={{
+                marginTop: '10px',
+                padding: '8px',
+                borderRadius: '6px',
+                backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                color: '#ef4444',
+                fontSize: '0.85rem',
+              }}
+            >
+              {sequenceJob.error}
+            </div>
+          )}
+
+          {sequenceJob.result && (
+            <div style={{ marginTop: '12px' }}>
+              <video
+                src={sequenceJob.result.signed_url || sequenceJob.result.url}
+                controls
+                playsInline
+                style={{ width: '100%', borderRadius: '8px', backgroundColor: '#000' }}
+              />
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  marginTop: '8px',
+                  fontSize: '0.8rem',
+                }}
+              >
+                <span style={{ color: 'var(--text-muted)' }}>
+                  {sequenceJob.result.scene_count} scenes ·{' '}
+                  {Number(sequenceJob.result.duration_seconds || 0).toFixed(1)}s ·{' '}
+                  {(Number(sequenceJob.result.size_bytes || 0) / (1024 * 1024)).toFixed(1)} MB
+                </span>
+                <a
+                  href={sequenceJob.result.signed_url || sequenceJob.result.url}
+                  download={sequenceJob.result.filename}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ marginLeft: 'auto', color: 'var(--accent-color, #a78bfa)' }}
+                >
+                  Download stitched video
+                </a>
+              </div>
+            </div>
+          )}
+
+          {sequenceJob.status === 'completed' && (
+            <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              All scenes completed and stitched. Change scenes or references and generate again to
+              start a new sequence.
+            </p>
+          )}
+        </div>
+      )}
+
+      {generationMode === 'single' && queued && (
         <div
           style={{
             padding: '12px',
@@ -998,35 +1874,70 @@ export default function VideoToVideoTool({
         </div>
       )}
 
-      <button
-        className="primary-btn"
-        disabled={!canSubmit}
-        onClick={handleSubmit}
-        style={{
-          height: '48px',
-          fontSize: '1rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: '8px',
-          backgroundColor: '#e5e5e5',
-          color: 'black',
-        }}
-      >
-        {busy ? (
-          <>
-            <Loader2 size={18} className="animate-spin" />
-            Queuing...
-          </>
-        ) : (
-          <>
-            <Wand2 size={18} />
-            Generate Video Swap
-          </>
-        )}
-      </button>
+      {generationMode === 'single' ? (
+        <button
+          className="primary-btn"
+          disabled={!canSubmit}
+          onClick={handleSubmit}
+          style={{
+            height: '48px',
+            fontSize: '1rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '8px',
+            backgroundColor: '#e5e5e5',
+            color: 'black',
+          }}
+        >
+          {busy ? (
+            <>
+              <Loader2 size={18} className="animate-spin" />
+              Queuing...
+            </>
+          ) : (
+            <>
+              <Wand2 size={18} />
+              Generate Reference Video
+            </>
+          )}
+        </button>
+      ) : (
+        <button
+          className="primary-btn"
+          disabled={!canSubmitSequence || !scenes.every((scene) => scene.prompt.trim())}
+          onClick={handleSequenceSubmit}
+          style={{
+            height: '48px',
+            fontSize: '1rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '8px',
+            backgroundColor: '#e5e5e5',
+            color: 'black',
+          }}
+        >
+          {submitting ? (
+            <>
+              <Loader2 size={18} className="animate-spin" />
+              Starting sequence...
+            </>
+          ) : (
+                <>
+                  <Wand2 size={18} />
+                  Generate Sequence ({scenes.length} scenes ·{' '}
+                  {modeIsFree
+                    ? modelMode === 'local'
+                      ? 'local, no credits'
+                      : 'no credits'
+                    : `~${estimatedSequenceCredits} credits`})
+                </>
+          )}
+        </button>
+      )}
 
-      {busy && (
+      {busy && generationMode === 'single' && (
         <div className="progress-container">
           <div className="progress-indeterminate"></div>
         </div>

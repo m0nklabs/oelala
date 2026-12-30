@@ -643,17 +643,99 @@ def wait_for_cuda() -> bool:
 # ---- Workflow Processing ----
 
 
-def save_input_images(images: Dict[str, str]) -> Dict[str, str]:
+def _sniff_media_extension(data: bytes, fallback: str, kind: str) -> str:
+    """Detect the container/codec extension so ComfyUI loaders accept the file."""
+    kind_key = {"images": "image", "videos": "video", "audios": "audio"}.get(kind, kind)
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if data[:4] == b"RIFF" and len(data) >= 12:
+        form = data[8:12]
+        if form == b"WEBP":
+            return ".webp"
+        if form == b"WAVE":
+            return ".wav"
+        if form == b"AVI ":
+            return ".avi"
+    if data.startswith(b"fLaC"):
+        return ".flac"
+    if data.startswith(b"OggS"):
+        return ".ogg"
+    if data.startswith(b"ID3"):
+        return ".mp3"
+    if len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0:
+        # MPEG audio frame sync: ADTS AAC has reserved (00) layer bits, while
+        # MP3/MP2/MP1 set a non-zero layer.
+        layer = (data[1] >> 1) & 0x03
+        if layer == 0:
+            return ".aac"
+        return ".mp3"
+    if data.startswith(b"\x1a\x45\xdf\xa3"):
+        # Matroska and WebM share the EBML header; the DocType string
+        # distinguishes them.
+        probe = data[:256].lower()
+        if b"matroska" in probe:
+            return ".mkv"
+        if b"webm" in probe:
+            return ".webm"
+        suffix = Path(fallback).suffix.lower()
+        if suffix == ".mkv":
+            return ".mkv"
+        return ".webm"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand in (b"M4A ", b"M4B ", b"M4P "):
+            return ".m4a"
+        if brand == b"qt  ":
+            return ".mov"
+        if kind_key == "audio":
+            # Audio-only MP4 files often carry a generic ISO-BMFF brand;
+            # ComfyUI's LoadAudio filters input files by extension.
+            return ".m4a"
+        return ".mp4"
+    suffix = Path(fallback).suffix.lower()
+    if suffix in {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".mp4",
+        ".m4v",
+        ".mov",
+        ".webm",
+        ".mkv",
+        ".avi",
+        ".mp3",
+        ".wav",
+        ".flac",
+        ".m4a",
+        ".aac",
+        ".ogg",
+        ".opus",
+    }:
+        return suffix
+    return {"image": ".png", "video": ".mp4", "audio": ".wav"}.get(kind_key, ".bin")
+
+
+def save_input_media(media: Dict[str, str], kind: str = "media") -> Dict[str, str]:
     """
-    Save base64-encoded input images to ComfyUI's input directory.
+    Save base64-encoded input media (images, videos, or audio) to ComfyUI's input directory.
     Returns mapping of original name → saved filename.
     """
     saved = {}
     input_dir = Path(COMFYUI_PATH) / "input"
     input_dir.mkdir(parents=True, exist_ok=True)
 
-    for name, b64data in images.items():
+    for name, b64data in (media or {}).items():
         try:
+            if not isinstance(b64data, str):
+                raise ValueError("media payload must be a base64 string")
             # Strip data URI prefix if present
             if "," in b64data:
                 b64data = b64data.split(",", 1)[1]
@@ -663,24 +745,73 @@ def save_input_images(images: Dict[str, str]) -> Dict[str, str]:
             if missing:
                 b64data = b64data + ("=" * missing)
 
-            img_bytes = base64.b64decode(b64data)
-            ext = ".png"
-            if img_bytes[:3] == b"\xff\xd8\xff":
-                ext = ".jpg"
-            elif img_bytes[:4] == b"\x89PNG":
-                ext = ".png"
-            elif img_bytes[:4] == b"RIFF":
-                ext = ".webp"
+            media_bytes = base64.b64decode(b64data)
+            ext = _sniff_media_extension(media_bytes, name, kind)
 
             safe_name = f"input_{uuid.uuid4().hex[:8]}{ext}"
             save_path = input_dir / safe_name
-            save_path.write_bytes(img_bytes)
+            save_path.write_bytes(media_bytes)
             saved[name] = safe_name
-            logger.info(f"💾 Saved input image: {safe_name} ({len(img_bytes)} bytes)")
+            logger.info(
+                f"💾 Saved input {kind}: {safe_name} ({len(media_bytes)} bytes)"
+            )
         except Exception as e:
-            logger.error(f"❌ Failed to save image '{name}': {e}")
+            logger.error(f"❌ Failed to save {kind} '{name}': {e}")
 
     return saved
+
+
+def cleanup_input_media(saved_media: Dict[str, str]) -> None:
+    """Remove inputs written for one job so warm workers do not fill the disk."""
+    if not saved_media:
+        return
+    input_dir = Path(COMFYUI_PATH) / "input"
+    for saved_name in saved_media.values():
+        try:
+            (input_dir / saved_name).unlink(missing_ok=True)
+        except Exception as e:
+            logger.warning(f"⚠️ Failed to remove input {saved_name}: {e}")
+
+
+def replace_input_media_placeholders(
+    workflow: Dict[str, Any],
+    media_inputs: Dict[str, Dict[str, str]],
+) -> Tuple[Dict[str, Any], Dict[str, int], Dict[str, str]]:
+    """Save all input media and rewrite their placeholder names in the workflow.
+
+    Returns the rewritten workflow, per-kind saved counts and the original →
+    saved filename mapping so the caller can clean the files up after the job.
+
+    Raises:
+        ValueError: a media group is not a name→base64 mapping.
+        RuntimeError: one or more files in a media group could not be saved.
+    """
+    saved_media: Dict[str, str] = {}
+    counts: Dict[str, int] = {}
+    try:
+        for kind, media in media_inputs.items():
+            if not media:
+                continue
+            if not isinstance(media, dict):
+                raise ValueError(f"Input '{kind}' must map names to base64 strings")
+            saved = save_input_media(media, kind)
+            saved_media.update(saved)
+            if len(saved) != len(media):
+                raise RuntimeError(
+                    f"Failed to save input {kind}: "
+                    f"{len(media) - len(saved)} of {len(media)} file(s)"
+                )
+            counts[kind] = len(saved)
+    except Exception:
+        cleanup_input_media(saved_media)
+        raise
+    if not saved_media:
+        return workflow, counts, saved_media
+
+    workflow_str = json.dumps(workflow)
+    for orig_name, saved_name in saved_media.items():
+        workflow_str = workflow_str.replace(orig_name, saved_name)
+    return json.loads(workflow_str), counts, saved_media
 
 
 def download_loras(lora_downloads: List[Dict[str, Any]]) -> bool:
@@ -932,6 +1063,8 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
     {
         "workflow": { ... ComfyUI API workflow ... },
         "images": { "name": "base64data", ... },  # optional (i2v first frame)
+        "videos": { "name": "base64data", ... },  # optional (H3 R2V reference videos)
+        "audios": { "name": "base64data", ... },  # optional (H3 R2V reference audio)
         "lora_downloads": [ {"filename": "...", "url": "https://..."} ],  # optional
     }
     """
@@ -946,6 +1079,7 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
 
     logger.info(f"🎬 Job started: {job_id}")
     job_start = time.time()
+    saved_media: Dict[str, str] = {}
 
     try:
         # 1. Extract inputs
@@ -953,7 +1087,11 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
         if not workflow:
             return _fail("No workflow provided")
 
-        images = job_input.get("images", {})
+        media_inputs = {
+            "images": job_input.get("images") or {},
+            "videos": job_input.get("videos") or {},
+            "audios": job_input.get("audios") or {},
+        }
         lora_downloads = job_input.get("lora_downloads", [])
 
         # 2. Check CUDA
@@ -972,15 +1110,15 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
         if not start_comfyui():
             return _fail("Failed to start ComfyUI")
 
-        # 5. Save input images
-        if images:
-            saved_images = save_input_images(images)
-            # Replace image references in workflow
-            workflow_str = json.dumps(workflow)
-            for orig_name, saved_name in saved_images.items():
-                workflow_str = workflow_str.replace(orig_name, saved_name)
-            workflow = json.loads(workflow_str)
-            log_lines.append(f"Saved {len(saved_images)} input image(s)")
+        # 5. Save input media (images, videos, audio) and replace workflow placeholders
+        try:
+            workflow, media_counts, saved_media = replace_input_media_placeholders(
+                workflow, media_inputs
+            )
+        except (ValueError, RuntimeError) as e:
+            return _fail(str(e))
+        for kind, count in media_counts.items():
+            log_lines.append(f"Saved {count} input {kind}")
 
         # 6. Download LoRAs
         if lora_downloads:
@@ -1036,6 +1174,8 @@ def handler(event: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         logger.exception(f"❌ Job {job_id} failed: {e}")
         return _fail(str(e))
+    finally:
+        cleanup_input_media(saved_media)
 
 
 # ---- Entrypoint ----

@@ -30,6 +30,8 @@ regexes = [
     '''\$\{[A-Z_]+\}''',
     # Ignore oelala placeholder/test keys
     '''oelala_(invalid|test|your)_key\w*''',
+    # SessionStorage field name, not a credential
+    '''oelala_h3_sequence_id''',
 ]
 
 # Ignore these specific strings (case-insensitive)

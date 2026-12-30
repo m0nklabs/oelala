@@ -2,9 +2,10 @@
 MiniMax-H3 Cloud R2V adapter — reference-to-video (+audio) via RunPod.
 
 Delegates workflow building to ComfyUIClient.build_cloud_minimax_h3_r2v_workflow().
-One source video (frames + soundtrack) and up to four reference images are
-sent as base64 to the worker; the REF2VA checkpoint and the ref2v turbo LoRA
-are fetched on demand from the Comfy-Org repack. Requires 80GB+ GPU.
+Up to 3 reference videos (each with its soundtrack), 9 reference images and
+3 standalone audio clips are sent as base64 to the worker; the REF2VA
+checkpoint and the ref2v turbo LoRA are fetched on demand from the Comfy-Org
+repack. Requires 80GB+ GPU.
 """
 
 from __future__ import annotations
@@ -15,6 +16,11 @@ import uuid
 from typing import Any
 
 from ...adapter import GenerationAdapter, ProgressCallback
+from ...h3_config import get_h3_config
+from ...reference_inputs import (
+    data_url_extension,
+    normalize_minimax_h3_references,
+)
 from ...types import (
     AdapterConstraints,
     ComputeTarget,
@@ -27,8 +33,28 @@ from ...types import (
 
 logger = logging.getLogger(__name__)
 
-SOURCE_VIDEO_KEY = "r2v_src.mp4"
 REF_IMAGE_KEY_PREFIX = "r2v_ref_"
+REF_VIDEO_KEY_PREFIX = "r2v_video_"
+REF_AUDIO_KEY_PREFIX = "r2v_audio_"
+
+
+def _reference_filenames(
+    images: list[str], videos: list[str], audios: list[str]
+) -> tuple[list[str], list[str], list[str]]:
+    """Build unique workflow placeholders that keep the right file extension."""
+    image_names = [
+        f"{REF_IMAGE_KEY_PREFIX}{i}{data_url_extension(value, '.png')}"
+        for i, value in enumerate(images)
+    ]
+    video_names = [
+        f"{REF_VIDEO_KEY_PREFIX}{i}{data_url_extension(value, '.mp4')}"
+        for i, value in enumerate(videos)
+    ]
+    audio_names = [
+        f"{REF_AUDIO_KEY_PREFIX}{i}{data_url_extension(value, '.wav')}"
+        for i, value in enumerate(audios)
+    ]
+    return image_names, video_names, audio_names
 
 
 class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
@@ -37,8 +63,8 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
     Reference-to-Video on RunPod (80GB+ GPU).
 
     The source video conditions motion/camera/timing via its frames AND
-    soundtrack; reference images carry the identities to insert. Audio is
-    generated conditioned on the reference soundtrack.
+    soundtrack; reference images and audio provide additional conditioning.
+    Audio is generated conditioned on the reference soundtracks/audio.
     """
 
     name = "minimax-h3-cloud-r2v"
@@ -58,12 +84,13 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
         self._get_comfyui = comfyui_client_fn
 
     def constraints(self) -> AdapterConstraints:
+        cfg = get_h3_config()
         return AdapterConstraints(
             max_width=1920,  # 2K via the official MP selector (2.0 MP @16:9 → 1920×1088)
             max_height=1920,
             min_width=256,
             min_height=256,
-            max_frames=362,  # trained range is ~124-362 at 24 fps
+            max_frames=cfg.max_grid_frames,
             resolution_step=32,
             resolution_presets=[],  # H3 sizes are set via megapixels, not named presets
             aspect_ratios=[
@@ -84,14 +111,21 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             max_loras=5,
             supports_lightning=False,
             supports_negative_prompt=False,  # MiniMax-H3 has no negative prompt
-            max_input_images=4,
-            allowed_fps=[24],
+            max_input_images=cfg.max_reference_images,
+            max_input_videos=cfg.max_reference_videos,
+            max_input_audios=cfg.max_reference_audios,
+            max_total_inputs=cfg.max_reference_total,
+            max_total_input_bytes=cfg.max_reference_total_bytes,
+            supports_reference_lists=True,
+            requires_visual_reference=True,
+            allowed_fps=[cfg.fps],
         )
 
     def build_workflow(self, req: GenerationRequest) -> dict:
         if self._get_comfyui is None:
             raise RuntimeError("ComfyUI client not available")
         comfyui = self._get_comfyui()
+        cfg = get_h3_config()
 
         lora_dicts = (
             [lr.model_dump(exclude_none=True) for lr in req.loras]
@@ -99,18 +133,18 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             else None
         )
 
-        ref_count = min(len(req.input_images or []), 4)
+        images, videos, audios = normalize_minimax_h3_references(req)
+        ref_image_names, video_names, audio_names = _reference_filenames(
+            images, videos, audios
+        )
 
         return comfyui.build_cloud_minimax_h3_r2v_workflow(
             prompt=req.prompt,
-            video_name=SOURCE_VIDEO_KEY,
-            ref_image_names=[
-                f"{REF_IMAGE_KEY_PREFIX}{i}.png" for i in range(ref_count)
-            ],
+            ref_image_names=ref_image_names,
             width=req.width or 1344,
             height=req.height or 768,
-            num_frames=req.frames or 124,
-            fps=req.fps or 24,
+            num_frames=cfg.snap_frames(req.frames or cfg.min_frames),
+            fps=req.fps or cfg.fps,
             seed=req.seed,
             steps=req.steps or 20,
             aspect_ratio=req.aspect_ratio or "16:9",
@@ -118,17 +152,16 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             lora_configs=lora_dicts,
             quality_mode=req.quality_mode or "full",
             model_variant=req.model_variant or "official",
+            video_names=video_names,
+            audio_names=audio_names,
+            frame_step=cfg.frame_step,
+            frame_offset=cfg.frame_offset,
         )
 
     def cost(self, req: GenerationRequest) -> int:
         """MiniMax-H3 R2V cost — same credit formula as H3 I2V."""
-        frames = req.frames or 124
-        if frames <= 124:
-            return 5
-        elif frames <= 210:
-            return 8
-        else:
-            return 15
+        cfg = get_h3_config()
+        return cfg.credits_for_frames("cloud", req.frames or cfg.min_frames)
 
     async def execute(
         self,
@@ -137,6 +170,7 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
     ) -> GenerationResult:
         prompt_id = str(uuid.uuid4())
         endpoint_id = os.getenv("RUNPOD_MINIMAX_H3_ENDPOINT_ID")
+        cfg = get_h3_config()
 
         if not endpoint_id:
             raise RuntimeError(
@@ -154,8 +188,10 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
                     "_submit_to_runpod not available — pass it via constructor"
                 )
 
-        if not req.input_video:
-            raise ValueError("MiniMax-H3 R2V requires an input video")
+        images, videos, audios = normalize_minimax_h3_references(req)
+        ref_image_names, video_names, audio_names = _reference_filenames(
+            images, videos, audios
+        )
 
         workflow = self.build_workflow(req)
         if not workflow:
@@ -163,11 +199,9 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
 
         # The worker saves these under the exact keys they are sent with and
         # string-replaces the placeholder names in the workflow JSON.
-        videos = {SOURCE_VIDEO_KEY: req.input_video}
-        input_images_b64 = {
-            f"{REF_IMAGE_KEY_PREFIX}{i}.png": img
-            for i, img in enumerate((req.input_images or [])[:4])
-        }
+        input_images_b64 = dict(zip(ref_image_names, images, strict=True))
+        input_videos_b64 = dict(zip(video_names, videos, strict=True))
+        input_audios_b64 = dict(zip(audio_names, audios, strict=True))
 
         lora_dicts = (
             [lr.model_dump(exclude_none=True) for lr in req.loras] if req.loras else []
@@ -186,10 +220,10 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             "prompt": req.prompt[:100],
             "job_type": "minimax_h3_r2v",
             "model": "minimax_h3",
-            "num_frames": req.frames or 124,
+            "num_frames": cfg.snap_frames(req.frames or cfg.min_frames),
             "steps": req.steps or 20,
             "cfg": req.cfg or 1.0,
-            "fps": req.fps or 24,
+            "fps": req.fps or cfg.fps,
             "seed": req.seed,
             "compute_target": "cloud",
         }
@@ -200,7 +234,8 @@ class MiniMaxH3CloudR2VAdapter(GenerationAdapter):
             prompt_id=prompt_id,
             job_info=job_info,
             images=input_images_b64 or None,
-            videos=videos,
+            videos=input_videos_b64 or None,
+            audios=input_audios_b64 or None,
             lora_downloads=cloud_lora_downloads if cloud_lora_downloads else None,
             prompt_full=req.prompt,
             endpoint_id=endpoint_id,

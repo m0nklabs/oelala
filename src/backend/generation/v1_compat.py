@@ -239,6 +239,9 @@ async def form_to_generation_request(
     for name, upload in files.items():
         if upload is None:
             continue
+        if name == "post_audio_file":
+            # V1 add_audio post-processing input, not a generation reference.
+            continue
         if isinstance(upload, list):
             for f in upload:
                 b64 = await _read_upload_file(f)

@@ -368,6 +368,81 @@ class GenerationRouter:
         c = adapter.constraints()
         updates: dict[str, Any] = {}
 
+        # Enforce reference media limits declared by the adapter. Legacy
+        # singular input_video/input_audio fields are counted only when the
+        # adapter advertises list capacity; adapters that still use the
+        # singular fields exclusively keep their historical behaviour.
+        image_values = [value for value in req.input_images if value]
+        video_values = [value for value in req.input_videos if value]
+        audio_values = [value for value in req.input_audios if value]
+        count_legacy_videos = c.max_input_videos > 0 or c.supports_reference_lists
+        count_legacy_audios = c.max_input_audios > 0 or c.supports_reference_lists
+        video_count = len(video_values)
+        if (
+            count_legacy_videos
+            and req.input_video
+            and req.input_video not in video_values
+        ):
+            video_count += 1
+        audio_count = len(audio_values)
+        if (
+            count_legacy_audios
+            and req.input_audio
+            and req.input_audio not in audio_values
+        ):
+            audio_count += 1
+        image_count = len(image_values)
+
+        total_inputs = image_count + video_count + audio_count
+        if c.supports_reference_lists:
+            if image_count > c.max_input_images:
+                raise ValueError(
+                    f"{adapter.name} accepts at most {c.max_input_images} "
+                    f"reference image(s) (got {image_count})"
+                )
+            if video_count > c.max_input_videos:
+                raise ValueError(
+                    f"{adapter.name} accepts at most {c.max_input_videos} "
+                    f"reference video(s) (got {video_count})"
+                )
+            if audio_count > c.max_input_audios:
+                raise ValueError(
+                    f"{adapter.name} accepts at most {c.max_input_audios} "
+                    f"reference audio clip(s) (got {audio_count})"
+                )
+            if c.max_total_inputs is not None and total_inputs > c.max_total_inputs:
+                raise ValueError(
+                    f"{adapter.name} accepts at most {c.max_total_inputs} "
+                    f"reference files in total (got {total_inputs})"
+                )
+        if c.max_total_input_bytes is not None:
+            reference_values = (
+                list(image_values) + list(video_values) + list(audio_values)
+            )
+            if (
+                count_legacy_videos
+                and req.input_video
+                and req.input_video not in video_values
+            ):
+                reference_values.append(req.input_video)
+            if (
+                count_legacy_audios
+                and req.input_audio
+                and req.input_audio not in audio_values
+            ):
+                reference_values.append(req.input_audio)
+            total_bytes = sum(len(value) for value in reference_values)
+            if total_bytes > c.max_total_input_bytes:
+                raise ValueError(
+                    f"{adapter.name} reference media is too large: "
+                    f"{total_bytes / (1024 * 1024):.1f} MB of encoded data exceeds "
+                    f"the {c.max_total_input_bytes / (1024 * 1024):.0f} MB limit"
+                )
+        if c.requires_visual_reference and not (image_count or video_count):
+            raise ValueError(
+                f"{adapter.name} requires at least one reference image or video"
+            )
+
         # Apply default steps/cfg if not specified
         if req.steps is None:
             updates["steps"] = c.default_steps

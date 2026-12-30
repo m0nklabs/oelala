@@ -1111,6 +1111,22 @@ class TestRouterValidateControls:
         assert result.frames == 999
         assert result.fps == 15
 
+    def test_input_counts_only_enforced_for_list_capable_adapters(
+        self, router, fake_adapter
+    ):
+        """Adapters without reference-list support keep the legacy no-count path."""
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            input_images=["one", "two"],
+            input_videos=["three", "four"],
+            input_audios=["five", "six"],
+        )
+        result = router.validate_controls(req, fake_adapter)
+        assert result.input_images == ["one", "two"]
+        assert result.input_videos == ["three", "four"]
+        assert result.input_audios == ["five", "six"]
+
 
 class TestRouterUploadLocalImages:
     """Tests for router.upload_local_images()."""
@@ -1382,6 +1398,22 @@ class TestFormToGenerationRequest:
         )
         assert req.input_video is not None
         assert len(req.input_video) > 5
+
+    @pytest.mark.asyncio
+    async def test_post_audio_file_is_not_a_reference_image(self):
+        image_file = AsyncMock(spec=UploadFile)
+        image_file.read.return_value = b"\x89PNG\r\n\x1a\n" + b"\x00" * 20
+        audio_file = AsyncMock(spec=UploadFile)
+        audio_file.read.return_value = b"ID3" + b"\x00" * 20
+        req = await form_to_generation_request(
+            form={"prompt": "test"},
+            files={"file": image_file, "post_audio_file": audio_file},
+            operation=Operation.GENERATE,
+            target_type=MediaType.VIDEO,
+            adapter_hint="ltx23-cloud-i2v",
+        )
+        assert len(req.input_images) == 1
+        assert audio_file.read.await_count == 0
 
 
 class TestGenerationResultToV1Response:

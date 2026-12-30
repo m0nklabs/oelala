@@ -74,6 +74,137 @@ def test_startup_models_are_only_the_shared_core(handler_module):
     assert "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors" not in startup
 
 
+def test_worker_saves_reference_images_videos_and_audio(
+    handler_module, tmp_path, monkeypatch
+):
+    import base64
+
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
+    media = {
+        "image.png": base64.b64encode(b"\x89PNG\r\n\x1a\npayload").decode(),
+        "image.jpg": "data:image/jpeg;base64,"
+        + base64.b64encode(b"\xff\xd8\xff\xe0payload").decode(),
+        "video.webm": "data:video/webm;base64,"
+        + base64.b64encode(b"\x1a\x45\xdf\xa3payload").decode(),
+        "video.mp4": base64.b64encode(b"\x00\x00\x00\x18ftypisom").decode(),
+        "audio.wav": base64.b64encode(b"RIFF\x24\x00\x00\x00WAVE").decode(),
+        "audio.mp3": "data:audio/mpeg;base64,"
+        + base64.b64encode(b"ID3payload").decode(),
+        "audio.aac": "data:audio/aac;base64,"
+        + base64.b64encode(b"\xff\xf1\x50\x80payload").decode(),
+        "video.mkv": "data:video/x-matroska;base64,"
+        + base64.b64encode(b"\x1a\x45\xdf\xa3matroskapayload").decode(),
+    }
+    saved = handler_module.save_input_media(media, "references")
+    assert set(saved) == set(media)
+    for name, saved_name in saved.items():
+        assert (tmp_path / "input" / saved_name).is_file(), name
+    assert saved["image.png"].endswith(".png")
+    assert saved["image.jpg"].endswith(".jpg")
+    assert saved["video.webm"].endswith(".webm")
+    assert saved["video.mp4"].endswith(".mp4")
+    assert saved["audio.wav"].endswith(".wav")
+    assert saved["audio.mp3"].endswith(".mp3")
+    assert saved["audio.aac"].endswith(".aac")
+    assert saved["video.mkv"].endswith(".mkv")
+
+
+def test_worker_replaces_all_media_placeholders(handler_module, tmp_path, monkeypatch):
+    import base64
+
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
+    workflow = {
+        "40": {"class_type": "LoadVideo", "inputs": {"file": "v0.mp4"}},
+        "41": {"class_type": "LoadImage", "inputs": {"image": "i0.png"}},
+        "42": {"class_type": "LoadAudio", "inputs": {"audio": "a0.wav"}},
+        "43": {
+            "class_type": "MiniMaxH3ReferenceToVideo",
+            "inputs": {
+                "prompt": "Use <Picture 1>, <Video 1> and <Audio 1>",
+                "ref_images.ref_image_0": ["41", 0],
+            },
+        },
+    }
+    media_inputs = {
+        "images": {"i0.png": base64.b64encode(b"\x89PNG\r\n\x1a\nx").decode()},
+        "videos": {"v0.mp4": base64.b64encode(b"\x00\x00\x00\x18ftypisomx").decode()},
+        "audios": {"a0.wav": base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEx").decode()},
+    }
+    rewritten, counts, saved_media = handler_module.replace_input_media_placeholders(
+        workflow, media_inputs
+    )
+    assert counts == {"images": 1, "videos": 1, "audios": 1}
+    assert len(saved_media) == 3
+    for saved_name in saved_media.values():
+        assert (tmp_path / "input" / saved_name).is_file()
+    assert rewritten["40"]["inputs"]["file"] != "v0.mp4"
+    assert rewritten["41"]["inputs"]["image"] != "i0.png"
+    assert rewritten["42"]["inputs"]["audio"] != "a0.wav"
+    assert rewritten["43"]["inputs"]["prompt"] == (
+        "Use <Picture 1>, <Video 1> and <Audio 1>"
+    )
+    # The original workflow object is not mutated.
+    assert workflow["40"]["inputs"]["file"] == "v0.mp4"
+    handler_module.cleanup_input_media(saved_media)
+    for saved_name in saved_media.values():
+        assert not (tmp_path / "input" / saved_name).exists()
+
+
+def test_worker_rejects_media_group_that_is_not_a_mapping(
+    handler_module, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
+    with pytest.raises(ValueError, match="must map names to base64 strings"):
+        handler_module.replace_input_media_placeholders(
+            {"1": {"class_type": "LoadImage", "inputs": {}}},
+            {"images": ["not-a-mapping"]},
+        )
+
+
+def test_worker_fails_when_media_cannot_be_saved(handler_module, monkeypatch):
+    monkeypatch.setattr(handler_module, "save_input_media", lambda media, kind: {})
+    with pytest.raises(RuntimeError, match="1 of 1 file"):
+        handler_module.replace_input_media_placeholders(
+            {"1": {"class_type": "LoadImage", "inputs": {}}},
+            {"images": {"broken.png": "not-base64"}},
+        )
+
+
+def test_worker_cleans_partially_saved_media_on_failure(
+    handler_module, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+
+    def fake_save(media, kind):
+        (input_dir / "partial.png").write_bytes(b"partial")
+        return {"first.png": "partial.png"}
+
+    monkeypatch.setattr(handler_module, "save_input_media", fake_save)
+    with pytest.raises(RuntimeError, match="1 of 2 file"):
+        handler_module.replace_input_media_placeholders(
+            {"1": {"class_type": "LoadImage", "inputs": {}}},
+            {"images": {"first.png": "a", "second.png": "b"}},
+        )
+    assert not (input_dir / "partial.png").exists()
+
+
+def test_worker_sniffs_audio_mp4_and_plural_kind_fallbacks(handler_module):
+    ftyp_audio = b"\x00\x00\x00\x18ftypisom"
+    assert (
+        handler_module._sniff_media_extension(ftyp_audio, "audio.m4a", "audios")
+        == ".m4a"
+    )
+    assert (
+        handler_module._sniff_media_extension(ftyp_audio, "video.mp4", "videos")
+        == ".mp4"
+    )
+    assert handler_module._sniff_media_extension(b"unknown", "blob", "images") == ".png"
+    assert handler_module._sniff_media_extension(b"unknown", "blob", "videos") == ".mp4"
+    assert handler_module._sniff_media_extension(b"unknown", "blob", "audios") == ".wav"
+
+
 def test_ensure_workflow_models_downloads_only_referenced_entries(
     handler_module, monkeypatch
 ):

@@ -13,19 +13,44 @@ export const H3_MIN_FRAMES = 124
 export const H3_MIN_DURATION = 5
 export const H3_MAX_FRAMES = 362
 export const H3_MAX_DURATION = 15
+export const H3_FRAME_STEP = 17
+export const H3_FRAME_OFFSET = 5
 
-export const snapH3Frames = (n) => {
-  if (!Number.isFinite(n)) return H3_MIN_FRAMES
-  let f = Math.max(5, Math.ceil(n))
-  while (f % 17 !== 5) f += 1
+const configNumber = (value, fallback) => {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+const gridMod = (value, step) => ((value % step) + step) % step
+
+export const h3FrameGrid = (config = {}) => {
+  const fps = configNumber(config.fps, H3_FPS)
+  const step = Math.max(1, configNumber(config.frame_step, H3_FRAME_STEP))
+  const offset = Math.max(0, configNumber(config.frame_offset, H3_FRAME_OFFSET))
+  const minFrames = configNumber(config.min_frames, H3_MIN_FRAMES)
+  const maxFrames = configNumber(config.max_frames, H3_MAX_FRAMES)
+  const gridMin = minFrames + gridMod(offset - minFrames, step)
+  const gridMax = maxFrames - gridMod(maxFrames - offset, step)
+  return {
+    fps,
+    step,
+    offset,
+    min: configNumber(config.min_grid_frames, gridMin),
+    max: configNumber(config.max_grid_frames, gridMax),
+  }
+}
+
+export const snapH3Frames = (n, config = {}) => {
+  const { step, offset, min } = h3FrameGrid(config)
+  if (!Number.isFinite(n)) return min
+  let f = Math.max(1, Math.ceil(n))
+  while (gridMod(f - offset, step) !== 0) f += 1
   return f
 }
 
-// Clamp to the model's trained range of 124–362 frames (≈5.2–15.1s at 24 fps).
-export const h3FramesForDuration = (duration) => {
-  if (!Number.isFinite(duration)) return H3_MIN_FRAMES
-  return Math.min(
-    H3_MAX_FRAMES,
-    Math.max(H3_MIN_FRAMES, snapH3Frames(duration * H3_FPS))
-  )
+// Clamp to the grid-aligned configured range (default 124–362 frames).
+export const h3FramesForDuration = (duration, config = {}) => {
+  const grid = h3FrameGrid(config)
+  if (!Number.isFinite(duration)) return grid.min
+  return Math.min(grid.max, Math.max(grid.min, snapH3Frames(duration * grid.fps, config)))
 }

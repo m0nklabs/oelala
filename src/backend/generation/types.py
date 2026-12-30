@@ -74,6 +74,12 @@ class AdapterConstraints(BaseModel):
     supports_lightning: bool = False
     supports_negative_prompt: bool = True
     max_input_images: int = 1
+    max_input_videos: int = 0
+    max_input_audios: int = 0
+    max_total_inputs: Optional[int] = None
+    max_total_input_bytes: Optional[int] = None
+    supports_reference_lists: bool = False
+    requires_visual_reference: bool = False
     allowed_fps: list[int] = Field(default_factory=list)
     max_duration_seconds: Optional[float] = None
 
@@ -123,7 +129,9 @@ class GenerationRequest(BaseModel):
     # Input media
     input_images: list[str] = Field(default_factory=list)  # base64 encoded
     input_video: Optional[str] = None  # base64 encoded
+    input_videos: list[str] = Field(default_factory=list)  # base64 encoded
     input_audio: Optional[str] = None  # base64 or URL
+    input_audios: list[str] = Field(default_factory=list)  # base64 encoded
     # Adapter hint
     adapter_hint: Optional[str] = None  # Force specific adapter
     # Operation-specific
