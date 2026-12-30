@@ -677,9 +677,9 @@ export default function VideoToVideoTool({
           ...latest.live.videos,
           ...latest.live.audios,
         ].reduce((sum, ref) => sum + (ref.file?.size || 0), 0)
-        const filename =
-          item.filename || rawUrl.split('/').pop()?.split('?')[0] || fallbackName
-        const type = creationMimeType(blob, filename, kind)
+        const sourceFilename =
+          item.filename || rawUrl.split('/').pop()?.split('?')[0] || ''
+        const type = creationMimeType(blob, sourceFilename, kind)
         if (!type) {
           unsupported += 1
           continue
@@ -692,6 +692,7 @@ export default function VideoToVideoTool({
           continue
         }
         acceptedFileBytes += blob.size || 0
+        const filename = sourceFilename || fallbackName
         files.push(new File([blob], filename, { type }))
       } catch (err) {
         failed += 1

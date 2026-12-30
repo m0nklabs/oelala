@@ -129,4 +129,54 @@ describe('MyMediaTool multi-select picker', () => {
       'two.png',
     ])
   })
+
+  it('clears the multi-select selection', async () => {
+    const onSelectItems = vi.fn()
+    const { container } = render(
+      <MyMediaTool
+        filter="image"
+        selectionMode
+        multiSelect
+        onSelectItems={onSelectItems}
+      />
+    )
+
+    await screen.findByText('one.png')
+    fireEvent.click(container.querySelectorAll('.thumb-card')[0])
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+
+    expect(screen.queryByText('1 selected')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add selected' })).toBeNull()
+  })
+
+  it('selects only the visible filtered items with Select All', async () => {
+    const onSelectItems = vi.fn()
+    const { container } = render(
+      <MyMediaTool
+        filter="image"
+        selectionMode
+        multiSelect
+        onSelectItems={onSelectItems}
+      />
+    )
+
+    await screen.findByText('one.png')
+    fireEvent.change(screen.getByPlaceholderText('Search filename or prompt...'), {
+      target: { value: 'two' },
+    })
+    await waitFor(() => expect(screen.queryByText('one.png')).toBeNull())
+    expect(container.querySelectorAll('.thumb-card')).toHaveLength(1)
+
+    fireEvent.click(container.querySelectorAll('.thumb-card')[0])
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }))
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+
+    expect(onSelectItems).toHaveBeenCalledTimes(1)
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.filename)).toEqual([
+      'two.png',
+    ])
+  })
 })

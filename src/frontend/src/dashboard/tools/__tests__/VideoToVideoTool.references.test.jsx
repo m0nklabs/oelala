@@ -154,6 +154,19 @@ vi.mock('../MyMediaTool', () => ({
         >
           mock-add-oversized-sized-first
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                url: '/media/abc123',
+                type: 'image',
+              },
+            ])
+          }
+        >
+          mock-add-no-filename
+        </button>
       </>
     )
   },
@@ -734,5 +747,20 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     expect(screen.getAllByText('Picture 9').length).toBeGreaterThan(0)
     expect(screen.queryByText(/maximum 9 reference images/)).toBeNull()
     expect(mediaCalls).toBe(2)
+  })
+
+  it('rejects an extensionless creation without a filename when storage returns octet-stream', async () => {
+    render(<VideoToVideoTool />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-no-filename' }))
+
+    await waitFor(() =>
+      expect(screen.getByText(/1 creation ignored \(unsupported format\)/)).toBeTruthy()
+    )
+    expect(screen.queryByText('Picture 1')).toBeNull()
+    expect(screen.getByText('0/12 files')).toBeTruthy()
   })
 })

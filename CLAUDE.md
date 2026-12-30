@@ -170,7 +170,8 @@ When touching an area, read its detail-skill:
         `videos`/`audios` after `endpoint_id` for positional compatibility.
         My Creations reference picks use `MyMediaTool`'s opt-in `multiSelect` +
         `onSelectItems` mode for images, videos and audio; `creationMimeType` must derive the
-        MIME type per kind before `addReferences`, and picks are clamped to the remaining room
+        MIME type per kind from the real source filename (not the display fallback) before
+        `addReferences`, and picks are clamped to the remaining room
         before downloading; invalid picks do not consume room, the fetch loop re-checks the pick
         ticket each iteration, and unrecognized formats return null and are skipped rather than
         relabelled. Oversized picks are skipped per file before counting room, and the

@@ -660,7 +660,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
   }
 
   const selectAll = () => {
-    setSelectedItems(new Set(mediaList.map((_, idx) => idx)))
+    setSelectedItems(new Set(sortedMediaList.map((_, idx) => idx)))
   }
 
   const clearSelection = () => {
