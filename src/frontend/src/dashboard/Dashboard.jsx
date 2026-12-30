@@ -28,6 +28,7 @@ const LoRATrainingTool = lazy(() => import('./tools/LoRATrainingTool'))
 const LoRABrowserTool = lazy(() => import('./tools/LoRABrowserTool'))
 const ImageToTextTool = lazy(() => import('./tools/ImageToTextTool'))
 const PromptGeneratorTool = lazy(() => import('./tools/PromptGeneratorTool'))
+const PromptWriterTool = lazy(() => import('./tools/PromptWriterTool'))
 const ImageToImageTool = lazy(() => import('./tools/ImageToImageTool'))
 const AudioGenerationTool = lazy(() => import('./tools/AudioGenerationTool'))
 const VoiceCloningTool = lazy(() => import('./tools/VoiceCloningTool'))
@@ -223,6 +224,8 @@ export default function Dashboard() {
         return 'Image to Text'
       case TOOL_IDS.PROMPT_GENERATOR:
         return 'Prompt Generator'
+      case TOOL_IDS.PROMPT_WRITER:
+        return 'H3 Prompt Writer'
       case TOOL_IDS.AUDIO_GENERATION:
         return 'Audio Generation'
       case TOOL_IDS.VOICE_CLONING:
@@ -325,6 +328,8 @@ export default function Dashboard() {
         return wrapWithSuspense(<ImageToTextTool onSendToTool={handleSendToTool} pendingImport={pendingImport} onImportConsumed={() => setPendingImport(null)} />)
       case TOOL_IDS.PROMPT_GENERATOR:
         return wrapWithSuspense(<PromptGeneratorTool />)
+      case TOOL_IDS.PROMPT_WRITER:
+        return wrapWithSuspense(<PromptWriterTool onSendToTool={handleSendToTool} />)
 
       case TOOL_IDS.IMAGE_TO_IMAGE:
         return wrapWithSuspense(<ImageToImageTool onOutput={setOutput} onJobSubmitted={onJobSubmitted} pendingImport={pendingImport} onImportConsumed={() => setPendingImport(null)} />)
