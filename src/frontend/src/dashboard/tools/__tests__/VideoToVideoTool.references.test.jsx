@@ -167,6 +167,19 @@ vi.mock('../MyMediaTool', () => ({
         >
           mock-add-no-filename
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                url: '/media/constructor',
+                type: 'image',
+              },
+            ])
+          }
+        >
+          mock-add-prototype
+        </button>
       </>
     )
   },
@@ -756,6 +769,21 @@ describe('VideoToVideoTool H3 reference inputs', () => {
       screen.getByRole('button', { name: /Select reference images from My Creations/i })
     )
     fireEvent.click(screen.getByRole('button', { name: 'mock-add-no-filename' }))
+
+    await waitFor(() =>
+      expect(screen.getByText(/1 creation ignored \(unsupported format\)/)).toBeTruthy()
+    )
+    expect(screen.queryByText('Picture 1')).toBeNull()
+    expect(screen.getByText('0/12 files')).toBeTruthy()
+  })
+
+  it('does not resolve prototype names as creation extensions', async () => {
+    render(<VideoToVideoTool />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-prototype' }))
 
     await waitFor(() =>
       expect(screen.getByText(/1 creation ignored \(unsupported format\)/)).toBeTruthy()

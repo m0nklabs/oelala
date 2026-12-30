@@ -109,7 +109,8 @@ const creationMimeType = (blob, filename, kind) => {
     return allowed.has(normalized) ? normalized : null
   }
   const ext = (filename.split('.').pop() || '').toLowerCase()
-  return CREATION_EXTENSION_MIME[kind][ext] || null
+  const mapping = CREATION_EXTENSION_MIME[kind]
+  return Object.prototype.hasOwnProperty.call(mapping, ext) ? mapping[ext] : null
 }
 
 const referenceKindsFor = (config) => ({

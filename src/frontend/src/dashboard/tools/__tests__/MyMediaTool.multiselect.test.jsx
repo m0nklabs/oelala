@@ -179,4 +179,35 @@ describe('MyMediaTool multi-select picker', () => {
       'two.png',
     ])
   })
+
+  it('keeps selections keyed by filename across search changes', async () => {
+    const onSelectItems = vi.fn()
+    const { container } = render(
+      <MyMediaTool
+        filter="image"
+        selectionMode
+        multiSelect
+        onSelectItems={onSelectItems}
+      />
+    )
+
+    await screen.findByText('one.png')
+    fireEvent.click(container.querySelectorAll('.thumb-card')[0])
+    expect(screen.getByText('1 selected')).toBeTruthy()
+
+    fireEvent.change(screen.getByPlaceholderText('Search filename or prompt...'), {
+      target: { value: 'two' },
+    })
+    await waitFor(() => expect(screen.queryByText('one.png')).toBeNull())
+    expect(container.querySelectorAll('.thumb-card')).toHaveLength(1)
+    fireEvent.click(container.querySelectorAll('.thumb-card')[0])
+    expect(screen.getByText('2 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+
+    expect(onSelectItems).toHaveBeenCalledTimes(1)
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.filename)).toEqual([
+      'one.png',
+      'two.png',
+    ])
+  })
 })

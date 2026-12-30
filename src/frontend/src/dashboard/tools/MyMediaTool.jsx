@@ -228,6 +228,8 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
   const [stats, setStats] = useState({ videos: 0, images: 0, audio: 0 })
   const [selectedIndex, setSelectedIndex] = useState(null)
   const [selectedItems, setSelectedItems] = useState(new Set())
+  const [selectedKeys, setSelectedKeys] = useState(new Set())
+  const multiPick = selectionMode && multiSelect && typeof onSelectItems === 'function'
   const [lastClickedIndex, setLastClickedIndex] = useState(null)
   const [deleting, setDeleting] = useState(false)
   const [showMetadata, setShowMetadata] = useState(false)
@@ -478,6 +480,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
         setStats({ videos: 0, images: 0, audio: 0 })
         setSourceStats({})
         setSelectedItems(new Set())
+        setSelectedKeys(new Set())
         return
       }
 
@@ -524,6 +527,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
       setStats(response.stats || { videos: 0, images: 0, audio: 0 })
       setSourceStats(response.source_stats || {})
       setSelectedItems(new Set()) // Clear selection on refresh
+      setSelectedKeys(new Set())
     } catch (err) {
       console.error('🎬 MyMedia: Fetch error:', err)
       setError(err.message)
@@ -604,10 +608,12 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
       return
     }
 
-    // In multi-select mode, clicking a card toggles its selection; the
-    // picker's "Add selected" button commits the chosen items.
-    if (selectionMode && multiSelect && onSelectItems) {
-      toggleSelection(idx, e)
+    // In multi-select mode, clicking a card toggles a stable filename key so
+    // changing the search/filter/sort cannot remap the selection to another
+    // creation at the same list position.
+    if (multiPick) {
+      const item = sortedMediaList[idx]
+      if (item) toggleKeySelection(item, e)
       return
     }
 
@@ -659,8 +665,23 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
     setLastClickedIndex(idx)
   }
 
+  const toggleKeySelection = (item, e) => {
+    e?.stopPropagation()
+    if (!item?.filename) return
+    setSelectedKeys(prev => {
+      const next = new Set(prev)
+      if (next.has(item.filename)) next.delete(item.filename)
+      else next.add(item.filename)
+      return next
+    })
+  }
+
   const selectAll = () => {
     setSelectedItems(new Set(sortedMediaList.map((_, idx) => idx)))
+  }
+
+  const selectAllKeys = () => {
+    setSelectedKeys(new Set(sortedMediaList.map(item => item.filename)))
   }
 
   const clearSelection = () => {
@@ -1533,9 +1554,10 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
             className="sort-select"
             value={filter}
             onChange={(e) => {
-              setFilter(e.target.value)
-              localStorage.setItem('oelala_media_type_filter', e.target.value)
-              setSelectedItems(new Set())
+                setFilter(e.target.value)
+                localStorage.setItem('oelala_media_type_filter', e.target.value)
+                setSelectedItems(new Set())
+                setSelectedKeys(new Set())
             }}
             style={{ fontWeight: 500 }}
           >
@@ -1551,10 +1573,11 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
             <select
               className="sort-select"
               value={currentFolder}
-              onChange={(e) => {
-                setCurrentFolder(e.target.value)
-                setSelectedItems(new Set())
-              }}
+                onChange={(e) => {
+                  setCurrentFolder(e.target.value)
+                  setSelectedItems(new Set())
+                  setSelectedKeys(new Set())
+                }}
               style={{ fontWeight: 500, minWidth: '120px' }}
             >
               <option value="/">📂 All</option>
@@ -1692,22 +1715,22 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
           <div style={{ width: '1px', height: '16px', background: 'var(--border-color)', margin: '0 2px' }} />
 
           {/* Selection info and actions */}
-          {selectedItems.size > 0 && selectionMode && multiSelect && onSelectItems ? (
+          {multiPick && selectedKeys.size > 0 ? (
             <>
               <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-                {selectedItems.size} selected
+                {selectedKeys.size} selected
               </span>
-              <button className="header-btn" onClick={clearSelection}>
+              <button className="header-btn" onClick={() => setSelectedKeys(new Set())}>
                 Clear
               </button>
-              <button className="header-btn" onClick={selectAll}>
+              <button className="header-btn" onClick={selectAllKeys}>
                 Select All
               </button>
               <button
                 className="header-btn"
                 onClick={() => {
-                  const items = Array.from(selectedItems)
-                    .map(idx => sortedMediaList[idx])
+                  const items = Array.from(selectedKeys)
+                    .map(filename => mediaList.find(item => item.filename === filename))
                     .filter(Boolean)
                   if (items.length > 0) onSelectItems(items)
                 }}
@@ -2223,15 +2246,24 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
           {sortedMediaList.slice(0, visibleCount).map((item, idx) => (
             <div key={item.filename} className="media-card-wrapper">
             <div
-              className={`thumb-card ${selectedItems.has(idx) ? 'selected' : ''}`}
+              className={`thumb-card ${
+                (multiPick ? selectedKeys.has(item.filename) : selectedItems.has(idx))
+                  ? 'selected'
+                  : ''
+              }`}
               onClick={(e) => handleItemClick(idx, e)}
             >
               {/* Selection checkbox */}
               <div
                 className="select-checkbox"
-                onClick={(e) => toggleSelection(idx, e)}
+                onClick={(e) => {
+                  if (multiPick) toggleKeySelection(item, e)
+                  else toggleSelection(idx, e)
+                }}
               >
-                {selectedItems.has(idx) && <Check size={14} color="#fff" />}
+                {(multiPick ? selectedKeys.has(item.filename) : selectedItems.has(idx)) && (
+                  <Check size={14} color="#fff" />
+                )}
               </div>
 
               {/* Favorite button */}

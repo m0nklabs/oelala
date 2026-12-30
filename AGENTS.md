@@ -171,10 +171,11 @@ When touching an area, read its detail-skill:
         My Creations reference picks use `MyMediaTool`'s opt-in `multiSelect` +
         `onSelectItems` mode for images, videos and audio; `creationMimeType` must derive the
         MIME type per kind from the real source filename (not the display fallback) before
-        `addReferences`, and picks are clamped to the remaining room
+        `addReferences`, use own-property extension lookups, and clamp picks to the remaining room
         before downloading; invalid picks do not consume room, the fetch loop re-checks the pick
         ticket each iteration, and unrecognized formats return null and are skipped rather than
-        relabelled. Oversized picks are skipped per file before counting room, and the
+        relabelled. Multi-select picker keys are filenames, not list positions, so search/filter
+        changes cannot remap a selection. Oversized picks are skipped per file before counting room, and the
         known `item.size` is checked against the remaining raw-byte budget before fetching;
         the loop recomputes room and bytes from `referencesRef.current` each iteration because
         the reference list stays editable while a pick is downloading.
