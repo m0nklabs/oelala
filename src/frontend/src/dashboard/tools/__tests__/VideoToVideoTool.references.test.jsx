@@ -696,4 +696,43 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     )
     expect(mediaFetches).toHaveLength(1)
   })
+
+  it('recomputes room when references change during a pick', async () => {
+    let resolveFirst
+    const firstFetch = new Promise((resolve) => {
+      resolveFirst = resolve
+    })
+    let mediaCalls = 0
+    apiFetch.mockImplementation(async (url) => {
+      if (typeof url === 'string' && url.startsWith('/media/')) {
+        mediaCalls += 1
+        if (mediaCalls === 1) return firstFetch
+        return {
+          ok: true,
+          blob: async () => new Blob(['media'], { type: 'application/octet-stream' }),
+        }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(8))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-selected' }))
+    await waitFor(() => expect(mediaCalls).toBe(1))
+
+    fireEvent.click(screen.getAllByTitle('Remove reference image')[0])
+    expect(screen.getByText('7/12 files')).toBeTruthy()
+    resolveFirst({
+      ok: true,
+      blob: async () => new Blob(['media'], { type: 'image/png' }),
+    })
+
+    await waitFor(() => expect(screen.getByText('9/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Picture 9').length).toBeGreaterThan(0)
+    expect(screen.queryByText(/maximum 9 reference images/)).toBeNull()
+    expect(mediaCalls).toBe(2)
+  })
 })

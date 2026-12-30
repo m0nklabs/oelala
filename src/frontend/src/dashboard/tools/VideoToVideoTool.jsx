@@ -593,14 +593,23 @@ export default function VideoToVideoTool({
       setError('Reference audio requires at least one reference image or video')
       return
     }
-    const total = current.images.length + current.videos.length + current.audios.length
     const typeLimit = referenceKinds[kind]
-    const roomByType = typeLimit.max - current[kind].length
-    const roomByTotal = h3Config.max_reference_total - total
-    const room = Math.max(0, Math.min(roomByType, roomByTotal))
-    if (room <= 0) {
+    const referenceState = () => {
+      const live = referencesRef.current
+      const total = live.images.length + live.videos.length + live.audios.length
+      const roomByType = typeLimit.max - live[kind].length
+      const roomByTotal = h3Config.max_reference_total - total
+      return {
+        live,
+        roomByType,
+        roomByTotal,
+        room: Math.max(0, Math.min(roomByType, roomByTotal)),
+      }
+    }
+    const initial = referenceState()
+    if (initial.room <= 0) {
       setError(
-        roomByType <= 0
+        initial.roomByType <= 0
           ? `Maximum ${typeLimit.max} ${typeLimit.label}`
           : `Maximum ${h3Config.max_reference_total} reference files in total`
       )
@@ -614,17 +623,26 @@ export default function VideoToVideoTool({
     let failed = 0
     let unsupported = 0
     let oversized = 0
-    let acceptedBytes = [...current.images, ...current.videos, ...current.audios].reduce(
-      (sum, ref) => sum + (ref.file?.size || 0),
-      0
-    )
+    let acceptedFileBytes = 0
     let skipped = 0
+    let skipReason = ''
     for (let index = 0; index < picked.length; index++) {
-      if (files.length >= room) {
+      if (ticket !== pickTicketRef.current || !mountedRef.current) return
+      const state = referenceState()
+      if (files.length >= state.room) {
         skipped = picked.length - index
+        skipReason =
+          state.roomByTotal < state.roomByType
+            ? `maximum ${h3Config.max_reference_total} files total`
+            : `maximum ${typeLimit.max} ${typeLimit.label}`
         break
       }
-      if (ticket !== pickTicketRef.current || !mountedRef.current) return
+      const existingBytes = [
+        ...state.live.images,
+        ...state.live.videos,
+        ...state.live.audios,
+      ].reduce((sum, ref) => sum + (ref.file?.size || 0), 0)
+      const acceptedBytes = existingBytes + acceptedFileBytes
       const item = picked[index]
       if (
         typeof item.size === 'number' &&
@@ -645,6 +663,20 @@ export default function VideoToVideoTool({
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const blob = await res.blob()
         if (ticket !== pickTicketRef.current || !mountedRef.current) return
+        const latest = referenceState()
+        if (files.length >= latest.room) {
+          skipped = picked.length - index
+          skipReason =
+            latest.roomByTotal < latest.roomByType
+              ? `maximum ${h3Config.max_reference_total} files total`
+              : `maximum ${typeLimit.max} ${typeLimit.label}`
+          break
+        }
+        const latestExistingBytes = [
+          ...latest.live.images,
+          ...latest.live.videos,
+          ...latest.live.audios,
+        ].reduce((sum, ref) => sum + (ref.file?.size || 0), 0)
         const filename =
           item.filename || rawUrl.split('/').pop()?.split('?')[0] || fallbackName
         const type = creationMimeType(blob, filename, kind)
@@ -652,11 +684,14 @@ export default function VideoToVideoTool({
           unsupported += 1
           continue
         }
-        if (acceptedBytes + (blob.size || 0) > h3Config.max_reference_raw_bytes) {
+        if (
+          latestExistingBytes + acceptedFileBytes + (blob.size || 0) >
+          h3Config.max_reference_raw_bytes
+        ) {
           oversized += 1
           continue
         }
-        acceptedBytes += blob.size || 0
+        acceptedFileBytes += blob.size || 0
         files.push(new File([blob], filename, { type }))
       } catch (err) {
         failed += 1
@@ -667,12 +702,8 @@ export default function VideoToVideoTool({
     if (files.length > 0) addReferences(kind, files)
     const warnings = []
     if (skipped > 0) {
-      const reason =
-        roomByTotal < roomByType
-          ? `maximum ${h3Config.max_reference_total} files total`
-          : `maximum ${typeLimit.max} ${typeLimit.label}`
       warnings.push(
-        `${skipped} file${skipped === 1 ? '' : 's'} ignored (${reason})`
+        `${skipped} file${skipped === 1 ? '' : 's'} ignored (${skipReason})`
       )
     }
     if (failed > 0) {
