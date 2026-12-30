@@ -120,6 +120,40 @@ vi.mock('../MyMediaTool', () => ({
         >
           mock-add-alias-cross
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                filename: 'medium.png',
+                url: '/media/medium.png',
+                type: 'image',
+              },
+            ])
+          }
+        >
+          mock-add-medium
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                filename: 'huge-sized.png',
+                url: '/media/huge-sized.png',
+                type: 'image',
+                size: 191 * 1024 * 1024,
+              },
+              {
+                filename: 'creation-a.png',
+                url: '/media/creation-a.png',
+                type: 'image',
+              },
+            ])
+          }
+        >
+          mock-add-oversized-sized-first
+        </button>
       </>
     )
   },
@@ -160,6 +194,16 @@ describe('VideoToVideoTool H3 reference inputs', () => {
         if (url === '/media/huge.png') {
           const blob = new Blob(['media'], { type: 'image/png' })
           Object.defineProperty(blob, 'size', { value: 191 * 1024 * 1024 })
+          return { ok: true, blob: async () => blob }
+        }
+        if (url === '/media/medium.png' || url === '/media/huge-sized.png') {
+          const blob = new Blob(['media'], { type: 'image/png' })
+          Object.defineProperty(blob, 'size', {
+            value:
+              url === '/media/medium.png'
+                ? 20 * 1024 * 1024
+                : 191 * 1024 * 1024,
+          })
           return { ok: true, blob: async () => blob }
         }
         // creation-a has a real Content-Type (primary MIME path); creation-b
@@ -578,5 +622,78 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     expect(payload.input_audios).toHaveLength(1)
     expect(payload.input_audios[0]).toMatch(/^data:audio\/wav;base64,/)
     expect(payload.input_videos).toHaveLength(0)
+  })
+
+  it('imports a video creation through the dashboard hand-off', async () => {
+    const onImportConsumed = vi.fn()
+    render(
+      <VideoToVideoTool
+        pendingImport={{
+          item: { filename: 'handoff.mp4', url: '/media/handoff.mp4', type: 'video' },
+        }}
+        onImportConsumed={onImportConsumed}
+      />
+    )
+
+    await waitFor(() => expect(screen.getByText('1/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Video 1').length).toBeGreaterThan(0)
+
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Use <Video 1>' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.input_videos).toHaveLength(1)
+    expect(payload.input_videos[0]).toMatch(/^data:video\/mp4;base64,/)
+    expect(payload.input_images).toHaveLength(0)
+  })
+
+  it('counts existing reference bytes when rejecting a picked creation', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    const largeImage = (name) => {
+      const file = makeFile(name, 'image/png')
+      Object.defineProperty(file, 'size', { value: 90 * 1024 * 1024 })
+      return file
+    }
+    addFiles(container, 'image/png,image/jpeg,image/webp', [
+      largeImage('large-1.png'),
+      largeImage('large-2.png'),
+    ])
+    expect(screen.getByText('2/12 files')).toBeTruthy()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-medium' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/1 creation ignored \(reference media is too large\)/)
+      ).toBeTruthy()
+    )
+    expect(screen.getByText('2/12 files')).toBeTruthy()
+    expect(screen.queryByText('Picture 3')).toBeNull()
+  })
+
+  it('skips an oversized creation from metadata before fetching it', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(8))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: 'mock-add-oversized-sized-first' })
+    )
+
+    await waitFor(() => expect(screen.getByText('9/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Picture 9').length).toBeGreaterThan(0)
+    expect(
+      screen.getByText(/1 creation ignored \(reference media is too large\)/)
+    ).toBeTruthy()
+    const mediaFetches = apiFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/media/')
+    )
+    expect(mediaFetches).toHaveLength(1)
   })
 })

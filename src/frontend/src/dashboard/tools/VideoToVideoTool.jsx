@@ -626,6 +626,14 @@ export default function VideoToVideoTool({
       }
       if (ticket !== pickTicketRef.current || !mountedRef.current) return
       const item = picked[index]
+      if (
+        typeof item.size === 'number' &&
+        item.size > 0 &&
+        acceptedBytes + item.size > h3Config.max_reference_raw_bytes
+      ) {
+        oversized += 1
+        continue
+      }
       const rawUrl = item.signed_url || item.url || ''
       if (!rawUrl) {
         failed += 1

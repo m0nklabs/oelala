@@ -103,4 +103,30 @@ describe('MyMediaTool multi-select picker', () => {
     expect(onSelectItem.mock.calls[0][0].filename).toBe('one.png')
     expect(screen.queryByRole('button', { name: 'Add selected' })).toBeNull()
   })
+
+  it('passes only the remaining item when one of two is deselected', async () => {
+    const onSelectItems = vi.fn()
+    const { container } = render(
+      <MyMediaTool
+        filter="image"
+        selectionMode
+        multiSelect
+        onSelectItems={onSelectItems}
+      />
+    )
+
+    await screen.findByText('one.png')
+    const cards = container.querySelectorAll('.thumb-card')
+    fireEvent.click(cards[0])
+    fireEvent.click(cards[1])
+    expect(screen.getByText('2 selected')).toBeTruthy()
+    fireEvent.click(cards[0])
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+
+    expect(onSelectItems).toHaveBeenCalledTimes(1)
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.filename)).toEqual([
+      'two.png',
+    ])
+  })
 })
