@@ -270,6 +270,127 @@ const writeStoredSequenceId = (sequenceId) => {
   }
 }
 
+// Reusable LoRA slot editor shared by the global default stack and each scene
+// override. `labelPrefix` names the stack in accessible labels, e.g. "Scene 1"
+// yields "Scene 1 LoRA 2 name".
+const LoraStackEditor = ({
+  configs,
+  onChange,
+  filteredLoras,
+  disabled = false,
+  labelPrefix = 'Global',
+}) => (
+  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+    {configs.map((config, idx) => (
+      <div
+        key={idx}
+        style={{
+          padding: '10px',
+          backgroundColor: 'var(--bg-secondary)',
+          borderRadius: '6px',
+          border: '1px solid var(--border-color)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+          <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>LoRA #{idx + 1}</span>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onChange(configs.filter((_, i) => i !== idx))}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#ef4444',
+              cursor: disabled ? 'not-allowed' : 'pointer',
+              fontSize: '0.75rem',
+              opacity: disabled ? 0.6 : 1,
+            }}
+          >
+            ✕ Remove
+          </button>
+        </div>
+
+        <div style={{ marginBottom: '8px' }}>
+          <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>LoRA</label>
+          <select
+            aria-label={`${labelPrefix} LoRA ${idx + 1} name`}
+            value={config.name || ''}
+            disabled={disabled}
+            onChange={(e) => {
+              const nc = [...configs]
+              nc[idx] = { ...config, name: e.target.value }
+              onChange(nc)
+            }}
+            style={{
+              width: '100%',
+              padding: '6px 10px',
+              backgroundColor: 'var(--bg-secondary)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '4px',
+              color: 'var(--text-primary)',
+              fontSize: '0.8rem',
+              cursor: disabled ? 'not-allowed' : 'pointer',
+              opacity: disabled ? 0.6 : 1,
+            }}
+          >
+            <option value="">None</option>
+            {filteredLoras.by_category &&
+              Object.keys(filteredLoras.by_category).sort().map((category) => (
+                <optgroup key={category} label={category === 'root' ? 'Root' : category}>
+                  {filteredLoras.by_category[category].map((lora) => (
+                    <option key={lora.path} value={lora.path}>
+                      {lora.name} ({lora.size_mb}MB)
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+          </select>
+        </div>
+
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Strength</label>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{(config.strength ?? 1.0).toFixed(2)}</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="2"
+            step="0.05"
+            value={config.strength ?? 1.0}
+            disabled={disabled}
+            aria-label={`${labelPrefix} LoRA ${idx + 1} strength`}
+            onChange={(e) => {
+              const nc = [...configs]
+              nc[idx] = { ...config, strength: parseFloat(e.target.value) }
+              onChange(nc)
+            }}
+            style={{ width: '100%', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.6 : 1 }}
+          />
+        </div>
+      </div>
+    ))}
+
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => onChange([...configs, { name: '', strength: 1.0 }])}
+      style={{
+        padding: '8px',
+        backgroundColor: 'transparent',
+        border: '1px dashed var(--border-color)',
+        borderRadius: '6px',
+        color: 'var(--text-secondary)',
+        cursor: disabled ? 'not-allowed' : 'pointer',
+        fontSize: '0.85rem',
+        opacity: disabled ? 0.6 : 1,
+      }}
+    >
+      + Add LoRA
+    </button>
+  </div>
+)
+
 export default function VideoToVideoTool({
   onOutput: _onOutput,
   onJobSubmitted,
@@ -294,12 +415,15 @@ export default function VideoToVideoTool({
   // settings above; each scene adds its own prompt and duration.
   const [generationMode, setGenerationMode] = useState('single')
   const [scenes, setScenes] = useState(() => [
-    { id: 1, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds },
-    { id: 2, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds },
+    { id: 1, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds, loras: null },
+    { id: 2, prompt: '', durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds, loras: null },
   ])
   const nextSceneIdRef = useRef(3)
   const [sequenceJob, setSequenceJob] = useState(null)
   const [continueFromPreviousFrame, setContinueFromPreviousFrame] = useState(false)
+  // Which scene cards currently show their expanded per-scene LoRA editor,
+  // keyed by scene id so removing a scene does not shift another's state.
+  const [expandedSceneLoras, setExpandedSceneLoras] = useState({})
 
   // Generation settings
   const [prompt, setPrompt] = useState('')
@@ -835,6 +959,7 @@ export default function VideoToVideoTool({
               id: nextSceneIdRef.current++,
               prompt: '',
               durationSeconds: h3Config.default_scene_seconds,
+              loras: null,
             },
           ]
     )
@@ -993,6 +1118,8 @@ export default function VideoToVideoTool({
         scenes: scenes.map((scene) => ({
           prompt: scene.prompt.trim(),
           duration_seconds: Number(scene.durationSeconds),
+          // null = inherit the global stack; [] = explicitly no LoRAs.
+          loras: scene.loras,
         })),
         input_images: inputImages,
         input_videos: inputVideos,
@@ -1709,6 +1836,106 @@ export default function VideoToVideoTool({
                       <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                         {framesForScene} frames · {(framesForScene / h3Config.fps).toFixed(1)}s at {h3Config.fps} fps
                       </p>
+                      <div
+                        style={{
+                          marginTop: '10px',
+                          paddingTop: '10px',
+                          borderTop: '1px solid var(--border-color)',
+                          opacity: sequenceActive ? 0.7 : 1,
+                        }}
+                      >
+                        {scene.loras === null ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                              LoRA Stack — using default ({loraConfigs.length > 0 ? `${loraConfigs.length} active` : 'none'})
+                            </span>
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              aria-label={`Override LoRAs for scene ${idx + 1}`}
+                              disabled={sequenceActive}
+                              onClick={() => {
+                                updateScene(idx, {
+                                  loras: loraConfigs.map((config) => ({ ...config })),
+                                })
+                                setExpandedSceneLoras((prev) => ({ ...prev, [scene.id]: true }))
+                              }}
+                              style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
+                            >
+                              Override for this scene
+                            </button>
+                          </div>
+                        ) : (
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                aria-label={`Toggle LoRAs for scene ${idx + 1}`}
+                                aria-expanded={!!expandedSceneLoras[scene.id]}
+                                disabled={sequenceActive}
+                                onClick={() =>
+                                  setExpandedSceneLoras((prev) => ({
+                                    ...prev,
+                                    [scene.id]: !prev[scene.id],
+                                  }))
+                                }
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  padding: 0,
+                                  color: 'var(--text-primary)',
+                                  cursor: sequenceActive ? 'not-allowed' : 'pointer',
+                                  fontSize: '0.82rem',
+                                  fontWeight: 500,
+                                  opacity: sequenceActive ? 0.7 : 1,
+                                }}
+                              >
+                                <span>🎨 LoRA Stack — {scene.loras.length} active</span>
+                                <span style={{ opacity: 0.5, fontSize: '0.75rem' }}>
+                                  {expandedSceneLoras[scene.id] ? '▼' : '▶'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                aria-label={`Use default LoRAs for scene ${idx + 1}`}
+                                disabled={sequenceActive}
+                                onClick={() => {
+                                  updateScene(idx, { loras: null })
+                                  setExpandedSceneLoras((prev) => ({ ...prev, [scene.id]: false }))
+                                }}
+                                style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
+                              >
+                                Use default
+                              </button>
+                            </div>
+                            {expandedSceneLoras[scene.id] && (
+                              <div style={{ marginTop: '8px' }}>
+                                <LoraStackEditor
+                                  configs={scene.loras}
+                                  onChange={(next) => updateScene(idx, { loras: next })}
+                                  filteredLoras={filteredLoras}
+                                  disabled={sequenceActive}
+                                  labelPrefix={`Scene ${idx + 1}`}
+                                />
+                                <div
+                                  style={{
+                                    marginTop: '6px',
+                                    fontSize: '0.72rem',
+                                    color: 'var(--text-muted)',
+                                    fontStyle: 'italic',
+                                  }}
+                                >
+                                  💡 MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot.
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                   </div>
                 )
               })}
@@ -1979,92 +2206,23 @@ export default function VideoToVideoTool({
           </div>
 
           {showLoraPanel && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {loraConfigs.map((config, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    padding: '10px',
-                    backgroundColor: 'var(--bg-secondary)',
-                    borderRadius: '6px',
-                    border: '1px solid var(--border-color)',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                    <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>LoRA #{idx + 1}</span>
-                    <button
-                      onClick={() => setLoraConfigs(loraConfigs.filter((_, i) => i !== idx))}
-                      style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '0.75rem' }}
-                    >
-                      ✕ Remove
-                    </button>
-                  </div>
+            <div>
+              <LoraStackEditor
+                configs={loraConfigs}
+                onChange={setLoraConfigs}
+                filteredLoras={filteredLoras}
+                disabled={sequenceActive}
+                labelPrefix="Global"
+              />
 
-                  <div style={{ marginBottom: '8px' }}>
-                    <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>LoRA</label>
-                    <select
-                      value={config.name || ''}
-                      onChange={(e) => {
-                        const nc = [...loraConfigs]
-                        nc[idx] = { ...config, name: e.target.value }
-                        setLoraConfigs(nc)
-                      }}
-                      style={{ width: '100%', padding: '6px 10px', backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '4px', color: 'var(--text-primary)', fontSize: '0.8rem' }}
-                    >
-                      <option value="">None</option>
-                      {filteredLoras.by_category &&
-                        Object.keys(filteredLoras.by_category).sort().map((category) => (
-                          <optgroup key={category} label={category === 'root' ? 'Root' : category}>
-                            {filteredLoras.by_category[category].map((lora) => (
-                              <option key={lora.path} value={lora.path}>
-                                {lora.name} ({lora.size_mb}MB)
-                              </option>
-                            ))}
-                          </optgroup>
-                        ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Strength</label>
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{(config.strength ?? 1.0).toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0"
-                      max="2"
-                      step="0.05"
-                      value={config.strength ?? 1.0}
-                      onChange={(e) => {
-                        const nc = [...loraConfigs]
-                        nc[idx] = { ...config, strength: parseFloat(e.target.value) }
-                        setLoraConfigs(nc)
-                      }}
-                      style={{ width: '100%' }}
-                    />
-                  </div>
-                </div>
-              ))}
-
-              <button
-                onClick={() => setLoraConfigs([...loraConfigs, { name: '', strength: 1.0 }])}
-                style={{
-                  padding: '8px',
-                  backgroundColor: 'transparent',
-                  border: '1px dashed var(--border-color)',
-                  borderRadius: '6px',
-                  color: 'var(--text-secondary)',
-                  cursor: 'pointer',
-                  fontSize: '0.85rem',
-                }}
-              >
-                + Add LoRA
-              </button>
-
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+              <div style={{ marginTop: '8px', fontSize: '0.75rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
                 💡 MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot.
               </div>
+              {generationMode === 'sequence' && (
+                <div style={{ marginTop: '4px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                  Scenes without an override use this default stack.
+                </div>
+              )}
             </div>
           )}
         </div>

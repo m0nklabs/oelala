@@ -29,6 +29,7 @@ from generation.types import (
     ComputeTarget,
     GenerationResult,
     LoraFormat,
+    LoraStackItem,
     MediaType,
     Operation,
 )
@@ -290,6 +291,43 @@ def test_sequence_scene_request_forwards_model_variant():
     assert scene_req.model_variant == "eros"
 
 
+def test_sequence_scene_request_applies_scene_lora_override_and_inheritance():
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one",
+                duration_seconds=5,
+                loras=[LoraStackItem(name="lora-a", strength=0.7)],
+            ),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene three", duration_seconds=5, loras=[]),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        loras=[LoraStackItem(name="lora-b", strength=0.5)],
+    )
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+    resolved = [
+        app_module._h3_sequence_scene_request(req, scene, images, videos, audios).loras
+        for scene in scenes
+    ]
+
+    assert [[lora.name for lora in stack] for stack in resolved] == [
+        ["lora-a"],
+        ["lora-b"],
+        [],
+    ]
+    assert resolved[0][0].strength == 0.7
+    assert resolved[1][0].strength == 0.5
+
+    # A legacy scene dict without the new key inherits the sequence default.
+    legacy_scene = {key: value for key, value in scenes[1].items() if key != "loras"}
+    legacy_req = app_module._h3_sequence_scene_request(
+        req, legacy_scene, images, videos, audios
+    )
+    assert [lora.name for lora in legacy_req.loras] == ["lora-b"]
+
+
 def test_sequence_endpoint_accepts_model_variant(endpoint_env):
     client, _store, _check_calls = endpoint_env
     response = client.post(
@@ -304,6 +342,37 @@ def test_sequence_endpoint_accepts_model_variant(endpoint_env):
         },
     )
     assert response.status_code == 200, response.text
+
+
+def test_sequence_endpoint_accepts_per_scene_loras(endpoint_env):
+    client, store, _check_calls = endpoint_env
+    payload = {
+        "scenes": [
+            {
+                "prompt": "Scene one",
+                "duration_seconds": 5,
+                "loras": [{"name": "lora-a", "strength": 0.7}],
+            },
+            {"prompt": "Scene two", "duration_seconds": 5, "loras": None},
+            {"prompt": "Scene three", "duration_seconds": 5, "loras": []},
+        ],
+        "input_images": [_image()],
+        "loras": [{"name": "lora-b", "strength": 0.5}],
+    }
+
+    response = client.post("/v2/h3/sequence", json=payload)
+    assert response.status_code == 200, response.text
+    sequence_id = response.json()["sequence_id"]
+    fetched = client.get(f"/v2/h3/sequence/{sequence_id}")
+    assert fetched.status_code == 200
+
+    for state in (store.get(sequence_id, "user-1"), fetched.json()):
+        assert state["loras"] == [{"name": "lora-b", "strength": 0.5}]
+        assert [scene["loras"] for scene in state["scenes"]] == [
+            [{"name": "lora-a", "strength": 0.7}],
+            None,
+            [],
+        ]
 
 
 def test_sequence_endpoints_expose_continue_flag_and_eta(endpoint_env):
@@ -398,6 +467,59 @@ async def test_runner_generates_scenes_in_order_and_stitches(runner_env, monkeyp
     assert state["progress"]["completed_duration_seconds"] == 15.0
     assert [scene["status"] for scene in state["scenes"]] == ["completed", "completed"]
     assert state["result"]["storage_path"] == "users/user-1/videos/h3seq-test-run.mp4"
+
+
+@pytest.mark.asyncio
+async def test_runner_dispatches_resolved_per_scene_loras(runner_env, monkeypatch):
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one",
+                duration_seconds=5,
+                loras=[LoraStackItem(name="lora-a", strength=0.7)],
+            ),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene three", duration_seconds=5, loras=[]),
+        ],
+        input_images=[_image()],
+        adapter_hint="minimax-h3-cloud-r2v",
+        loras=[LoraStackItem(name="lora-b", strength=0.5)],
+    )
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = f"pid-lora-{len(calls)}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{len(calls)}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    assert [[lora.name for lora in call.loras] for call in calls] == [
+        ["lora-a"],
+        ["lora-b"],
+        [],
+    ]
+    assert calls[0].loras[0].strength == 0.7
+    assert calls[1].loras[0].strength == 0.5
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert state["loras"] == [{"name": "lora-b", "strength": 0.5}]
+    assert [scene["loras"] for scene in state["scenes"]] == [
+        [{"name": "lora-a", "strength": 0.7}],
+        None,
+        [],
+    ]
 
 
 async def _fake_finalize(sequence_id, user):
@@ -1177,9 +1299,7 @@ async def test_runner_without_continue_flag_never_extracts_guide(
     assert [call.guide_image for call in calls] == [None, None]
     state = runner_env.get(sequence_id)
     assert state["status"] == "completed"
-    assert all(
-        scene["guide_from_previous_scene"] is False for scene in state["scenes"]
-    )
+    assert all(scene["guide_from_previous_scene"] is False for scene in state["scenes"])
 
 
 @pytest.mark.asyncio
@@ -1220,9 +1340,7 @@ async def test_runner_extraction_failure_fails_sequence_and_current_scene(
 
     monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
     monkeypatch.setattr(app_module, "_h3_sequence_read_scene_bytes", fake_read)
-    monkeypatch.setattr(
-        app_module, "extract_last_frame_data_url", failing_extract
-    )
+    monkeypatch.setattr(app_module, "extract_last_frame_data_url", failing_extract)
 
     await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
 

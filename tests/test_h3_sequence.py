@@ -26,6 +26,7 @@ from generation.h3_sequence import (  # noqa: E402
     stitch_videos,
     validate_h3_sequence_request,
 )
+from generation.types import LoraStackItem  # noqa: E402
 
 
 def _image(index: int) -> str:
@@ -74,6 +75,69 @@ def test_validate_sequence_request_accepts_shared_references():
 def test_request_continue_flag_defaults_false_and_echoes_true():
     assert _request().continue_from_previous_frame is False
     assert _request(continue_from_previous_frame=True).continue_from_previous_frame
+
+
+def test_scene_input_loras_default_none_and_accept_stack_items():
+    inherited = H3SequenceSceneInput(prompt="Scene one", duration_seconds=5)
+    assert inherited.loras is None
+
+    overridden = H3SequenceSceneInput(
+        prompt="Scene one",
+        duration_seconds=5,
+        loras=[{"name": "lora-a", "strength": 0.75}],
+    )
+    assert overridden.loras == [LoraStackItem(name="lora-a", strength=0.75)]
+
+    disabled = H3SequenceSceneInput(prompt="Scene one", duration_seconds=5, loras=[])
+    assert disabled.loras == []
+
+
+def test_validate_sequence_request_persists_scene_lora_overrides():
+    req = _request(
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one",
+                duration_seconds=5,
+                loras=[LoraStackItem(name="lora-a", strength=0.7)],
+            ),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5),
+            H3SequenceSceneInput(prompt="Scene three", duration_seconds=5, loras=[]),
+        ]
+    )
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+
+    assert scenes[0]["loras"] == [{"name": "lora-a", "strength": 0.7}]
+    assert scenes[1]["loras"] is None
+    assert scenes[2]["loras"] == []
+
+
+def test_sequence_state_persists_default_and_scene_loras():
+    req = _request(
+        loras=[LoraStackItem(name="lora-default", strength=0.4, high="h", low="l")],
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one",
+                duration_seconds=5,
+                loras=[LoraStackItem(name="lora-a", strength=0.7)],
+            ),
+            H3SequenceSceneInput(prompt="Scene two", duration_seconds=5, loras=[]),
+        ],
+    )
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+    state = new_sequence_state(
+        sequence_id="h3seq-loras",
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+
+    assert state["loras"] == [
+        {"name": "lora-default", "strength": 0.4, "high": "h", "low": "l"}
+    ]
+    assert [scene["loras"] for scene in state["scenes"]] == [
+        [{"name": "lora-a", "strength": 0.7}],
+        [],
+    ]
 
 
 def test_sequence_state_persists_continue_flag_and_scene_timing_slots():
@@ -150,6 +214,7 @@ def test_sequence_state_does_not_persist_reference_media(tmp_path):
     raw = state_file.read_text()
     assert "input_images" not in raw
     assert "data:image" not in raw
+    assert state["loras"] == []
     assert store.get("h3seq-test000001", "user-1")["status"] == "queued"
     assert store.get("h3seq-test000001", "other-user") is None
     assert store.active_for_user("user-1")["sequence_id"] == "h3seq-test000001"
@@ -416,9 +481,7 @@ def test_extract_last_frame_data_url_real_ffmpeg(tmp_path):
         capture_output=True,
         text=True,
     )
-    data_url = extract_last_frame_data_url(
-        clip.read_bytes(), ffmpeg_bin=ffmpeg_bin
-    )
+    data_url = extract_last_frame_data_url(clip.read_bytes(), ffmpeg_bin=ffmpeg_bin)
     assert data_url.startswith("data:image/png;base64,")
     decoded = base64.b64decode(data_url.split(",", 1)[1])
     assert decoded.startswith(b"\x89PNG\r\n\x1a\n")
@@ -463,9 +526,9 @@ def test_sequence_eta_single_sample_estimates_pending_scenes():
     assert eta["completed_scene_samples"] == 1
     assert eta["scenes_remaining"] == 1
     assert eta["estimated_remaining_seconds"] == 10.0
-    assert eta["estimated_completion_at"] == (
-        _ETA_NOW + timedelta(seconds=10)
-    ).isoformat()
+    assert (
+        eta["estimated_completion_at"] == (_ETA_NOW + timedelta(seconds=10)).isoformat()
+    )
 
 
 def test_sequence_eta_weights_multiple_completed_samples():
@@ -481,9 +544,9 @@ def test_sequence_eta_weights_multiple_completed_samples():
     # (10 + 30) / (100 + 100) = 0.2 s/frame * 200 frames = 40s
     assert eta["completed_scene_samples"] == 2
     assert eta["estimated_remaining_seconds"] == 40.0
-    assert eta["estimated_completion_at"] == (
-        _ETA_NOW + timedelta(seconds=40)
-    ).isoformat()
+    assert (
+        eta["estimated_completion_at"] == (_ETA_NOW + timedelta(seconds=40)).isoformat()
+    )
 
 
 def test_sequence_eta_subtracts_running_elapsed_and_clamps():
@@ -504,12 +567,8 @@ def test_sequence_eta_subtracts_running_elapsed_and_clamps():
 
 
 def test_sequence_eta_parses_z_and_naive_started_at_as_utc():
-    z_started = (_ETA_NOW - timedelta(seconds=5)).isoformat().replace(
-        "+00:00", "Z"
-    )
-    naive_started = (_ETA_NOW - timedelta(seconds=5)).replace(
-        tzinfo=None
-    ).isoformat()
+    z_started = (_ETA_NOW - timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+    naive_started = (_ETA_NOW - timedelta(seconds=5)).replace(tzinfo=None).isoformat()
     state = {
         "status": "running",
         "scenes": [
@@ -522,9 +581,10 @@ def test_sequence_eta_parses_z_and_naive_started_at_as_utc():
     assert eta["estimated_remaining_seconds"] == 30.0
 
 
-@pytest.mark.parametrize("status,phase", [("stitching", "stitching"),
-                                          ("completed", "completed"),
-                                          ("failed", "failed")])
+@pytest.mark.parametrize(
+    "status,phase",
+    [("stitching", "stitching"), ("completed", "completed"), ("failed", "failed")],
+)
 def test_sequence_eta_non_generating_phases_are_unavailable(status, phase):
     state = {
         "status": status,

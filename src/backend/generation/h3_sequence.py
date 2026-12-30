@@ -40,6 +40,7 @@ class H3SequenceSceneInput(BaseModel):
     duration_seconds: float = Field(
         default_factory=lambda: get_h3_config().default_scene_seconds
     )
+    loras: Optional[list[LoraStackItem]] = None
 
     @field_validator("duration_seconds")
     @classmethod
@@ -142,6 +143,9 @@ def validate_h3_sequence_request(
             "prompt": scene.prompt.strip(),
             "duration_seconds": float(scene.duration_seconds),
             "frames": snap_h3_frames(scene.duration_seconds),
+            "loras": [lora.model_dump(exclude_none=True) for lora in scene.loras]
+            if scene.loras is not None
+            else None,
             "status": "pending",
             "prompt_id": None,
             "error": None,
@@ -176,6 +180,7 @@ def new_sequence_state(
         else "local",
         "scene_count": len(scenes),
         "scenes": scenes,
+        "loras": [lora.model_dump(exclude_none=True) for lora in req.loras],
         "current_scene": 0,
         "continue_from_previous_frame": req.continue_from_previous_frame,
         "progress": {

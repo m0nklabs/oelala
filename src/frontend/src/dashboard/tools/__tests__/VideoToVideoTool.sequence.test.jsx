@@ -77,6 +77,25 @@ const fillScenePrompts = (first = 'Scene one', second = 'Scene two') => {
   })
 }
 
+const h3LorasResponse = () => ({
+  by_category: {
+    'minimax-h3': [
+      { name: 'LoRA A', path: 'loras/a.safetensors', size_mb: 100, nsfw: false },
+      { name: 'LoRA B', path: 'loras/b.safetensors', size_mb: 200, nsfw: false },
+    ],
+  },
+})
+
+const addGlobalLora = async (loraPath) => {
+  fireEvent.click(screen.getByText('🎨 LoRA Stack'))
+  fireEvent.click(screen.getByText('+ Add LoRA'))
+  const select = screen.getByLabelText('Global LoRA 1 name')
+  await waitFor(() =>
+    expect(select.querySelector(`option[value="${loraPath}"]`)).toBeTruthy()
+  )
+  fireEvent.change(select, { target: { value: loraPath } })
+}
+
   describe('VideoToVideoTool H3 sequence mode', () => {
         let postBodies
           let sequenceResponse
@@ -84,6 +103,7 @@ const fillScenePrompts = (first = 'Scene one', second = 'Scene two') => {
           let sequenceStatusResponses
           let sequencePostGate
           let h3ConfigGate
+          let lorasResponse
 
     beforeEach(() => {
       window.sessionStorage.clear()
@@ -93,9 +113,10 @@ const fillScenePrompts = (first = 'Scene one', second = 'Scene two') => {
             sequenceStatusResponses = []
             sequencePostGate = null
             h3ConfigGate = null
+            lorasResponse = {}
       apiFetchMock.mockReset()
       apiFetchMock.mockImplementation(async (url, options) => {
-        if (url === '/loras') return jsonResponse({})
+        if (url === '/loras') return jsonResponse(lorasResponse)
           if (url === '/v2/h3/config') {
             if (h3ConfigGate) return h3ConfigGate
             return jsonResponse(h3ConfigResponse || {})
@@ -162,8 +183,8 @@ const fillScenePrompts = (first = 'Scene one', second = 'Scene two') => {
     await waitFor(() => expect(postBodies).toHaveLength(1))
     const body = postBodies[0]
     expect(body.scenes).toEqual([
-      { prompt: 'Scene one prompt', duration_seconds: 5 },
-      { prompt: 'Scene two prompt', duration_seconds: 5 },
+      { prompt: 'Scene one prompt', duration_seconds: 5, loras: null },
+      { prompt: 'Scene two prompt', duration_seconds: 5, loras: null },
     ])
     expect(body.input_images).toHaveLength(1)
     expect(body.input_images[0]).toMatch(/^data:image\/png;base64,/)
@@ -581,5 +602,128 @@ const fillScenePrompts = (first = 'Scene one', second = 'Scene two') => {
         await waitFor(() =>
           expect(screen.getByText('Time estimate appears after the first scene finishes.')).toBeTruthy()
         )
+      })
+
+      it('sends the global LoRA default and per-scene overrides in the sequence payload', async () => {
+        lorasResponse = h3LorasResponse()
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await addGlobalLora('loras/a.safetensors')
+        switchToSequence()
+
+        fireEvent.click(screen.getByLabelText('Override LoRAs for scene 1'))
+        const sceneSelect = screen.getByLabelText('Scene 1 LoRA 1 name')
+        expect(sceneSelect.value).toBe('loras/a.safetensors')
+        fireEvent.change(sceneSelect, { target: { value: 'loras/b.safetensors' } })
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].loras).toEqual([
+          expect.objectContaining({ name: 'loras/a.safetensors' }),
+        ])
+        expect(postBodies[0].scenes[0].loras).toEqual([
+          expect.objectContaining({ name: 'loras/b.safetensors' }),
+        ])
+        expect(postBodies[0].scenes[1].loras).toBeNull()
+      })
+
+      it('resets a scene override back to the default with Use default', async () => {
+        lorasResponse = h3LorasResponse()
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await addGlobalLora('loras/a.safetensors')
+        switchToSequence()
+
+        fireEvent.click(screen.getByLabelText('Override LoRAs for scene 1'))
+        expect(screen.getByLabelText('Scene 1 LoRA 1 name')).toBeTruthy()
+        fireEvent.click(screen.getByLabelText('Use default LoRAs for scene 1'))
+        expect(screen.queryByLabelText('Scene 1 LoRA 1 name')).toBeNull()
+        expect(
+          screen.getAllByText(/LoRA Stack — using default \(1 active\)/).length
+        ).toBeGreaterThan(0)
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].scenes[0].loras).toBeNull()
+        expect(postBodies[0].loras).toEqual([
+          expect.objectContaining({ name: 'loras/a.safetensors' }),
+        ])
+      })
+
+      it('copies the global stack on override and keeps the copy independent', async () => {
+        lorasResponse = h3LorasResponse()
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await addGlobalLora('loras/a.safetensors')
+        fireEvent.change(screen.getByLabelText('Global LoRA 1 strength'), {
+          target: { value: '0.5' },
+        })
+        switchToSequence()
+
+        fireEvent.click(screen.getByLabelText('Override LoRAs for scene 1'))
+        const sceneStrength = screen.getByLabelText('Scene 1 LoRA 1 strength')
+        expect(screen.getByLabelText('Scene 1 LoRA 1 name').value).toBe('loras/a.safetensors')
+        expect(sceneStrength.value).toBe('0.5')
+        fireEvent.change(sceneStrength, { target: { value: '0.25' } })
+        expect(screen.getByLabelText('Global LoRA 1 strength').value).toBe('0.5')
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].scenes[0].loras).toEqual([
+          expect.objectContaining({ name: 'loras/a.safetensors', strength: 0.25 }),
+        ])
+        expect(postBodies[0].loras).toEqual([
+          expect.objectContaining({ name: 'loras/a.safetensors', strength: 0.5 }),
+        ])
+      })
+
+      it('sends an empty per-scene LoRA list when overriding an empty global stack', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+
+        fireEvent.click(screen.getByLabelText('Override LoRAs for scene 1'))
+        expect(screen.getByText(/LoRA Stack — 0 active/)).toBeTruthy()
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].scenes[0].loras).toEqual([])
+        expect(postBodies[0].loras).toBeUndefined()
+      })
+
+      it('disables global and per-scene LoRA controls while a sequence is active', async () => {
+        lorasResponse = h3LorasResponse()
+        sequenceResponse = {
+          sequence_id: 'h3seq-test',
+          status: 'running',
+          scenes: [],
+          progress: {
+            completed_scenes: 0,
+            total_scenes: 2,
+            completed_duration_seconds: 0,
+            total_duration_seconds: 10,
+          },
+          credits_used: 0,
+        }
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await addGlobalLora('loras/a.safetensors')
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override LoRAs for scene 1'))
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() =>
+          expect(screen.getByLabelText('Scene 1 LoRA 1 name').disabled).toBe(true)
+        )
+        expect(screen.getByLabelText('Scene 1 LoRA 1 strength').disabled).toBe(true)
+        expect(screen.getByLabelText('Toggle LoRAs for scene 1').disabled).toBe(true)
+        expect(screen.getByLabelText('Use default LoRAs for scene 1').disabled).toBe(true)
+        expect(screen.getByLabelText('Override LoRAs for scene 2').disabled).toBe(true)
+        expect(screen.getByLabelText('Global LoRA 1 name').disabled).toBe(true)
+        expect(screen.getByLabelText('Global LoRA 1 strength').disabled).toBe(true)
       })
     })

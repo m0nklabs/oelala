@@ -576,7 +576,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.4",
+    version="1.0.5",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes
@@ -12228,6 +12228,13 @@ def _h3_sequence_scene_request(
     """Build one regular reference-to-video request for a sequence scene."""
     from src.backend.generation.types import GenerationRequest, MediaType, Operation
 
+    scene_loras = scene.get("loras")
+    loras = sequence_req.loras if scene_loras is None else scene_loras
+    loras = [
+        lora.model_dump(exclude_none=True) if hasattr(lora, "model_dump") else lora
+        for lora in loras
+    ]
+
     return GenerationRequest(
         operation=Operation.GENERATE,
         target_type=MediaType.VIDEO,
@@ -12243,7 +12250,7 @@ def _h3_sequence_scene_request(
         quality_mode=sequence_req.quality_mode,
         steps=sequence_req.steps,
         seed=sequence_req.seed,
-        loras=sequence_req.loras,
+        loras=loras,
         model_variant=sequence_req.model_variant,
         guide_image=guide_image,
     )
