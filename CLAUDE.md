@@ -168,6 +168,22 @@ When touching an area, read its detail-skill:
         run off the event loop; sequence submit rechecks runtime reference limits. Reference-count
         checks apply only to adapters with `supports_reference_lists`; `_submit_to_runpod` keeps
         `videos`/`audios` after `endpoint_id` for positional compatibility.
+        My Creations reference picks use `MyMediaTool`'s opt-in `multiSelect` +
+        `onSelectItems` mode for images, videos and audio; `creationMimeType` must derive the
+        MIME type per kind from the real source filename (not the display fallback) before
+        `addReferences`, use own-property extension lookups, and clamp picks to the remaining room
+        before downloading; invalid picks do not consume room, the fetch loop re-checks the pick
+        ticket each iteration, and unrecognized formats return null and are skipped rather than
+        relabelled. Multi-select picker keys are filenames, not list positions, so search/filter
+        changes cannot remap a selection; the media-type dropdown is disabled in picker mode and
+        `creationKindFor` accepts MIME strings plus filename-extension fallback. Oversized picks are
+        skipped per file before counting room, and the
+        known `item.size` is checked against the remaining raw-byte budget before fetching;
+        the loop recomputes room and bytes from `referencesRef.current` each iteration because
+        the reference list stays editable while a pick is downloading.
+        The `pendingImport` hand-off must dedupe by object identity because config updates
+        recreate its callbacks. Serving a new frontend chunk is not proof the GUI picker works:
+        test the actual browser flow, not only build/chunk markers.
       `post_audio_file` is not a generation reference in
       `v1_compat`, the lowercase `/comfyui/output/` fallback resolves under the configured
       `COMFYUI_OUTPUT_DIR`, and sequence credits are recorded at dispatch so failures report

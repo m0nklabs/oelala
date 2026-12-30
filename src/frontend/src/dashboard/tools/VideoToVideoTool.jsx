@@ -42,6 +42,85 @@ const isSupportedAudio = (file) =>
   /^audio\//i.test(file.type || '') ||
   /\.(wav|mp3|flac|m4a|aac|ogg|opus)$/i.test(file.name || '')
 
+const creationKindFor = (item) => {
+  const type = (item?.type || '').toLowerCase()
+  if (type === 'video' || type.startsWith('video/')) return 'videos'
+  if (type === 'audio' || type.startsWith('audio/')) return 'audios'
+  if (type === 'image' || type.startsWith('image/')) return 'images'
+  const source = (item?.filename || item?.url || item?.signed_url || '')
+    .split('?')[0]
+    .toLowerCase()
+  if (/\.(mp4|m4v|mov|webm|mkv|avi)$/.test(source)) return 'videos'
+  if (/\.(wav|mp3|flac|m4a|aac|ogg|opus)$/.test(source)) return 'audios'
+  if (/\.(png|jpe?g|webp)$/.test(source)) return 'images'
+  return 'images'
+}
+
+const CREATION_MIME_TYPES = {
+  images: new Set(['image/png', 'image/jpeg', 'image/webp']),
+  videos: new Set([
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
+    'video/x-matroska',
+    'video/x-msvideo',
+    'video/x-m4v',
+  ]),
+  audios: new Set([
+    'audio/wav',
+    'audio/x-wav',
+    'audio/wave',
+    'audio/mpeg',
+    'audio/flac',
+    'audio/x-flac',
+    'audio/mp4',
+    'audio/x-m4a',
+    'audio/aac',
+    'audio/ogg',
+    'audio/opus',
+  ]),
+}
+
+const CREATION_EXTENSION_MIME = {
+  images: {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+  },
+  videos: {
+    mp4: 'video/mp4',
+    m4v: 'video/x-m4v',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    mkv: 'video/x-matroska',
+    avi: 'video/x-msvideo',
+  },
+  audios: {
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    flac: 'audio/flac',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    ogg: 'audio/ogg',
+    opus: 'audio/opus',
+  },
+}
+
+const creationMimeType = (blob, filename, kind) => {
+  const allowed = CREATION_MIME_TYPES[kind]
+  if (!allowed) return null
+  const mime = (blob?.type || '').toLowerCase()
+  if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') {
+    const normalized =
+      mime === 'image/jpg' ? 'image/jpeg' : mime === 'audio/mp3' ? 'audio/mpeg' : mime
+    return allowed.has(normalized) ? normalized : null
+  }
+  const ext = (filename.split('.').pop() || '').toLowerCase()
+  const mapping = CREATION_EXTENSION_MIME[kind]
+  return Object.prototype.hasOwnProperty.call(mapping, ext) ? mapping[ext] : null
+}
+
 const referenceKindsFor = (config) => ({
   images: {
     max: config.max_reference_images,
@@ -199,7 +278,7 @@ export default function VideoToVideoTool({
   const [showLoraPanel, setShowLoraPanel] = useState(false)
 
   // Media picker (My Creations / gallery)
-  const [showMediaPicker, setShowMediaPicker] = useState(false)
+  const [mediaPickerKind, setMediaPickerKind] = useState(null)
 
   // Submit state
   const [error, setError] = useState('')
@@ -494,14 +573,14 @@ export default function VideoToVideoTool({
     setError(message)
   }, [commitReferences])
 
-  // ── Pick a source video from My Creations / the gallery ────────────────
+  // ── Pick reference media from My Creations / the gallery ───────────────
   //
-  // The R2V adapters take the video as a raw base64 data URL, so a picked
-  // item has to become the same File the upload path produces: fetch it once
-  // and hand it to addReferences. Everything downstream stays unchanged.
-  // Fetching a creation takes time, so picking A and then B can finish in the
-  // wrong order. Every pick claims a ticket; only the newest one may write to
-  // state, and nothing writes after the tool unmounts.
+  // The R2V adapters take references as raw base64 data URLs, so picked items
+  // become the same Files the upload path produces: fetch each once and hand
+  // them to addReferences. Everything downstream stays unchanged. Fetching
+  // creations takes time, so picking A and then B can finish in the wrong
+  // order. Every pick claims a ticket; only the newest one may write to state,
+  // and nothing writes after the tool unmounts.
   const pickTicketRef = useRef(0)
   const mountedRef = useRef(true)
   // Strict Mode (main.jsx) runs setup → cleanup → setup in development, so the
@@ -514,43 +593,176 @@ export default function VideoToVideoTool({
     }
   }, [])
 
-  const handleMediaSelect = useCallback(async (item) => {
-    if (!item) return
-    setShowMediaPicker(false)
-    const ticket = pickTicketRef.current + 1
-    pickTicketRef.current = ticket
-    const rawUrl = item.signed_url || item.url || ''
-    if (!rawUrl) {
-      setError('That creation has no usable file URL')
+  const handleMediaSelectItems = useCallback(async (items, kind) => {
+    const picked = Array.from(items || []).filter(Boolean)
+    if (picked.length === 0) return
+    setMediaPickerKind(null)
+    const current = referencesRef.current
+    if (kind === 'audios' && current.images.length + current.videos.length === 0) {
+      setError('Reference audio requires at least one reference image or video')
       return
     }
-    const fetchUrl = /^https?:/i.test(rawUrl) ? rawUrl : `/${rawUrl.replace(/^\//, '')}`
-    try {
-      const res = await apiFetch(fetchUrl)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const blob = await res.blob()
-      if (ticket !== pickTicketRef.current || !mountedRef.current) return
-      const filename = item.filename || rawUrl.split('/').pop()?.split('?')[0] || 'source.mp4'
-      // The stored object may come back as application/octet-stream; derive the
-      // type from the extension so the video format check passes.
-      const type = blob.type?.startsWith('video/')
-        ? blob.type
-        : /\.webm$/i.test(filename)
-          ? 'video/webm'
-          : /\.mov$/i.test(filename)
-            ? 'video/quicktime'
-            : 'video/mp4'
-      addReferences('videos', [new File([blob], filename, { type })])
-    } catch (err) {
-      if (ticket !== pickTicketRef.current || !mountedRef.current) return
-      console.warn('⚠️ R2V: could not load the picked creation', err)
-      setError(`Could not load that video from your creations: ${err.message}`)
+    const typeLimit = referenceKinds[kind]
+    const referenceState = () => {
+      const live = referencesRef.current
+      const total = live.images.length + live.videos.length + live.audios.length
+      const roomByType = typeLimit.max - live[kind].length
+      const roomByTotal = h3Config.max_reference_total - total
+      return {
+        live,
+        roomByType,
+        roomByTotal,
+        room: Math.max(0, Math.min(roomByType, roomByTotal)),
+      }
     }
-  }, [addReferences])
+    const initial = referenceState()
+    if (initial.room <= 0) {
+      setError(
+        initial.roomByType <= 0
+          ? `Maximum ${typeLimit.max} ${typeLimit.label}`
+          : `Maximum ${h3Config.max_reference_total} reference files in total`
+      )
+      return
+    }
+    const ticket = pickTicketRef.current + 1
+    pickTicketRef.current = ticket
+    const fallbackName =
+      kind === 'images' ? 'source.png' : kind === 'audios' ? 'source.mp3' : 'source.mp4'
+    const files = []
+    let failed = 0
+    let unsupported = 0
+    let oversized = 0
+    let acceptedFileBytes = 0
+    let skipped = 0
+    let skipReason = ''
+    for (let index = 0; index < picked.length; index++) {
+      if (ticket !== pickTicketRef.current || !mountedRef.current) return
+      const state = referenceState()
+      if (files.length >= state.room) {
+        skipped = picked.length - index
+        skipReason =
+          state.roomByTotal < state.roomByType
+            ? `maximum ${h3Config.max_reference_total} files total`
+            : `maximum ${typeLimit.max} ${typeLimit.label}`
+        break
+      }
+      const existingBytes = [
+        ...state.live.images,
+        ...state.live.videos,
+        ...state.live.audios,
+      ].reduce((sum, ref) => sum + (ref.file?.size || 0), 0)
+      const acceptedBytes = existingBytes + acceptedFileBytes
+      const item = picked[index]
+      if (
+        typeof item.size === 'number' &&
+        item.size > 0 &&
+        acceptedBytes + item.size > h3Config.max_reference_raw_bytes
+      ) {
+        oversized += 1
+        continue
+      }
+      const rawUrl = item.signed_url || item.url || ''
+      if (!rawUrl) {
+        failed += 1
+        continue
+      }
+      const fetchUrl = /^https?:/i.test(rawUrl) ? rawUrl : `/${rawUrl.replace(/^\//, '')}`
+      try {
+        const res = await apiFetch(fetchUrl)
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const blob = await res.blob()
+        if (ticket !== pickTicketRef.current || !mountedRef.current) return
+        const latest = referenceState()
+        if (files.length >= latest.room) {
+          skipped = picked.length - index
+          skipReason =
+            latest.roomByTotal < latest.roomByType
+              ? `maximum ${h3Config.max_reference_total} files total`
+              : `maximum ${typeLimit.max} ${typeLimit.label}`
+          break
+        }
+        const latestExistingBytes = [
+          ...latest.live.images,
+          ...latest.live.videos,
+          ...latest.live.audios,
+        ].reduce((sum, ref) => sum + (ref.file?.size || 0), 0)
+        const sourceFilename =
+          item.filename || rawUrl.split('/').pop()?.split('?')[0] || ''
+        const type = creationMimeType(blob, sourceFilename, kind)
+        if (!type) {
+          unsupported += 1
+          continue
+        }
+        if (
+          latestExistingBytes + acceptedFileBytes + (blob.size || 0) >
+          h3Config.max_reference_raw_bytes
+        ) {
+          oversized += 1
+          continue
+        }
+        acceptedFileBytes += blob.size || 0
+        const filename = sourceFilename || fallbackName
+        files.push(new File([blob], filename, { type }))
+      } catch (err) {
+        failed += 1
+        console.warn('⚠️ R2V: could not load the picked creation', err)
+      }
+    }
+    if (ticket !== pickTicketRef.current || !mountedRef.current) return
+    if (files.length > 0) addReferences(kind, files)
+    const warnings = []
+    if (skipped > 0) {
+      warnings.push(
+        `${skipped} file${skipped === 1 ? '' : 's'} ignored (${skipReason})`
+      )
+    }
+    if (failed > 0) {
+      warnings.push(
+        `${failed} creation${failed === 1 ? '' : 's'} could not be loaded`
+      )
+    }
+    if (unsupported > 0) {
+      warnings.push(
+        `${unsupported} creation${unsupported === 1 ? '' : 's'} ignored (unsupported format)`
+      )
+    }
+    if (oversized > 0) {
+      warnings.push(
+        `${oversized} creation${oversized === 1 ? '' : 's'} ignored (reference media is too large)`
+      )
+    }
+    if (warnings.length > 0) {
+      const message = warnings.join('; ')
+      if (files.length > 0) {
+        setError((prev) => prev || message)
+      } else {
+        setError(message)
+      }
+    }
+  }, [
+    addReferences,
+    h3Config.max_reference_raw_bytes,
+    h3Config.max_reference_total,
+    referenceKinds,
+  ])
+
+  const handleMediaSelect = useCallback(
+    (item) => {
+      if (!item) return
+      return handleMediaSelectItems([item], creationKindFor(item))
+    },
+    [handleMediaSelectItems]
+  )
 
   // Dashboard hand-off: MyMedia / Gallery "Use in tool" sends { item, workflow }.
+  const pendingImportRef = useRef(null)
   useEffect(() => {
-    if (!pendingImport) return
+    if (!pendingImport) {
+      pendingImportRef.current = null
+      return
+    }
+    if (pendingImportRef.current === pendingImport) return
+    pendingImportRef.current = pendingImport
     const item = pendingImport.item || pendingImport
     if (item) handleMediaSelect(item)
     if (onImportConsumed) onImportConsumed()
@@ -946,7 +1158,7 @@ export default function VideoToVideoTool({
 
         <button
           type="button"
-          onClick={() => setShowMediaPicker(true)}
+          onClick={() => setMediaPickerKind('videos')}
           className="btn-secondary"
             disabled={
               refVideos.length >= h3Config.max_reference_videos ||
@@ -954,7 +1166,7 @@ export default function VideoToVideoTool({
             }
           style={{ width: '100%', marginTop: '12px' }}
         >
-          📁 Select a reference video from My Creations
+          📁 Select reference videos from My Creations
         </button>
         <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
           H3 labels the videos <code>&lt;Video 1&gt;</code>, <code>&lt;Video 2&gt;</code>, ...
@@ -964,7 +1176,7 @@ export default function VideoToVideoTool({
       </div>
 
       {/* Creations / gallery picker */}
-      {showMediaPicker && (
+      {mediaPickerKind && (
         <div
           style={{
             position: 'fixed',
@@ -1000,10 +1212,16 @@ export default function VideoToVideoTool({
                 alignItems: 'center',
               }}
             >
-              <h3 style={{ margin: 0 }}>Select a reference video</h3>
+              <h3 style={{ margin: 0 }}>
+                {mediaPickerKind === 'images'
+                  ? 'Select reference images'
+                  : mediaPickerKind === 'audios'
+                    ? 'Select reference audio'
+                    : 'Select reference videos'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowMediaPicker(false)}
+                onClick={() => setMediaPickerKind(null)}
                 aria-label="Close"
                 style={{
                   background: 'none',
@@ -1017,7 +1235,21 @@ export default function VideoToVideoTool({
               </button>
             </div>
             <div style={{ padding: '16px' }}>
-              <MyMediaTool filter="video" selectionMode onSelectItem={handleMediaSelect} />
+              <p style={{ margin: '0 0 12px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                Click one or more items to select them, then choose <strong>Add selected</strong>.
+              </p>
+              <MyMediaTool
+                filter={
+                  mediaPickerKind === 'images'
+                    ? 'image'
+                    : mediaPickerKind === 'audios'
+                      ? 'audio'
+                      : 'video'
+                }
+                selectionMode
+                multiSelect
+                onSelectItems={(items) => handleMediaSelectItems(items, mediaPickerKind)}
+              />
             </div>
           </div>
         </div>
@@ -1129,6 +1361,19 @@ export default function VideoToVideoTool({
           }}
         />
 
+        <button
+          type="button"
+          onClick={() => setMediaPickerKind('images')}
+          className="btn-secondary"
+          disabled={
+            refImages.length >= h3Config.max_reference_images ||
+            totalReferences >= h3Config.max_reference_total
+          }
+          style={{ width: '100%', marginTop: '12px' }}
+        >
+          📁 Select reference images from My Creations
+        </button>
+
           <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
             Up to {h3Config.max_reference_images} images — <code>&lt;Picture 1&gt;</code>,{' '}
             <code>&lt;Picture 2&gt;</code>, ... in the prompt, within the {h3Config.max_reference_total}-file
@@ -1215,6 +1460,25 @@ export default function VideoToVideoTool({
             e.target.value = ''
           }}
         />
+
+        <button
+          type="button"
+          onClick={() => setMediaPickerKind('audios')}
+          className="btn-secondary"
+          disabled={
+            !hasVisualReference ||
+            refAudios.length >= h3Config.max_reference_audios ||
+            totalReferences >= h3Config.max_reference_total
+          }
+          title={
+            hasVisualReference
+              ? 'Select standalone reference audio from My Creations'
+              : 'Add a reference image or video first'
+          }
+          style={{ width: '100%', marginTop: '12px', opacity: hasVisualReference ? 1 : 0.5 }}
+        >
+          📁 Select reference audio from My Creations
+        </button>
 
         <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
           Audio requires at least one reference image or video. Standalone clips use{' '}
