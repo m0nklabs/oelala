@@ -268,7 +268,7 @@ When touching an area, read its detail-skill:
   still takes the client's resupplied effective references. The frontend omits per-scene fields
   for inheriting scenes, copies the shared media on override, and guards regeneration with the
   scene's effective references.
-  Evidence: issue #400, 2026-12-30.
+  Evidence: PR #404, 2026-12-30.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
