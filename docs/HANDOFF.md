@@ -97,6 +97,11 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
     the sequence-level default, `true`/`false` overrides it for that scene, and the first scene
     is always unguided (normalized to `null`). Scenes 2+ show a per-scene continuity checkbox
     with a "Use default" reset in the sequence editor.
+  - A finished sequence supports single-scene regeneration:
+    `POST /v2/h3/sequence/{id}/scenes/{idx}/regenerate` takes a new prompt plus the current
+    references, regenerates only that scene (with its per-scene LoRAs/continuity settings) and
+    re-stitches the sequence. The result card lets you edit a scene's prompt and regenerate it;
+    the other scenes must be completed and the sequence must not be active.
 
 ## 3. Verified numbers (A40, 768×1344, 124 frames, same prompt/seed)
 

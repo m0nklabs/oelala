@@ -15,12 +15,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src", "backend
 
 from generation.h3_sequence import (  # noqa: E402
     H3SequenceRequest,
+    H3SequenceSceneRegenerateRequest,
     H3SequenceSceneInput,
     H3SequenceStore,
     extract_last_frame_data_url,
     find_ffmpeg_binary,
     max_sequence_scenes,
     new_sequence_state,
+    normalize_h3_sequence_scene_references,
     sequence_eta,
     snap_h3_frames,
     stitch_videos,
@@ -206,6 +208,81 @@ def test_sequence_state_persists_continue_flag_and_scene_timing_slots():
         assert scene["generation_seconds"] is None
         assert scene["continue_from_previous_frame"] is None
         assert scene["guide_from_previous_scene"] is False
+
+
+def test_sequence_state_persists_generation_settings():
+    req = _request(
+        aspect_ratio="9:16",
+        megapixels=0.7,
+        quality_mode="high",
+        steps=30,
+        seed=1234,
+        model_variant="eros",
+    )
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+    state = new_sequence_state(
+        sequence_id="h3seq-settings",
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+
+    assert state["aspect_ratio"] == "9:16"
+    assert state["megapixels"] == 0.7
+    assert state["quality_mode"] == "high"
+    assert state["steps"] == 30
+    assert state["seed"] == 1234
+    assert state["model_variant"] == "eros"
+
+    defaults = new_sequence_state(
+        sequence_id="h3seq-settings-defaults",
+        user_id="user-1",
+        req=_request(),
+        scenes=validate_h3_sequence_request(_request())[3],
+    )
+    assert defaults["aspect_ratio"] == "16:9"
+    assert defaults["megapixels"] == 0.4
+    assert defaults["quality_mode"] == "draft"
+    assert defaults["steps"] is None
+    assert defaults["seed"] == -1
+    assert defaults["model_variant"] is None
+
+
+def test_scene_regenerate_request_validates_prompt_and_references():
+    with pytest.raises(ValidationError):
+        H3SequenceSceneRegenerateRequest(prompt="")
+    with pytest.raises(ValidationError):
+        H3SequenceSceneRegenerateRequest(prompt="   ")
+    with pytest.raises(ValidationError):
+        H3SequenceSceneRegenerateRequest(prompt="x" * 8001)
+
+    minimal = H3SequenceSceneRegenerateRequest(prompt="New prompt")
+    assert minimal.input_images == []
+    assert minimal.input_videos == []
+    assert minimal.input_audios == []
+    assert minimal.input_video is None
+    assert minimal.input_audio is None
+
+    full = H3SequenceSceneRegenerateRequest(
+        prompt="New prompt",
+        input_images=[_image(0)],
+        input_videos=["data:video/mp4;base64,AAAA"],
+        input_audios=["data:audio/wav;base64,AAAA"],
+        input_video="data:video/mp4;base64,BBBB",
+        input_audio="data:audio/wav;base64,BBBB",
+    )
+    images, videos, audios = normalize_h3_sequence_scene_references(full)
+    assert images == [_image(0)]
+    assert len(videos) == 2
+    assert len(audios) == 2
+
+    with pytest.raises(ValueError, match="image or video"):
+        normalize_h3_sequence_scene_references(
+            H3SequenceSceneRegenerateRequest(
+                prompt="New prompt",
+                input_audios=["data:audio/wav;base64,AAAA"],
+            )
+        )
 
 
 def test_validate_sequence_request_enforces_promptgen_limits():

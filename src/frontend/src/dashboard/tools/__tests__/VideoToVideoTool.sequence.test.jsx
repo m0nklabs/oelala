@@ -104,6 +104,8 @@ const addGlobalLora = async (loraPath) => {
           let sequencePostGate
           let h3ConfigGate
           let lorasResponse
+          let regenerateCalls
+          let regenerateResponse
 
     beforeEach(() => {
       window.sessionStorage.clear()
@@ -114,6 +116,8 @@ const addGlobalLora = async (loraPath) => {
             sequencePostGate = null
             h3ConfigGate = null
             lorasResponse = {}
+            regenerateCalls = []
+            regenerateResponse = null
       apiFetchMock.mockReset()
       apiFetchMock.mockImplementation(async (url, options) => {
         if (url === '/loras') return jsonResponse(lorasResponse)
@@ -135,8 +139,8 @@ const addGlobalLora = async (loraPath) => {
             total_duration_seconds: 10,
           },
           credits_used: 0,
-        })
-      }
+          })
+        }
         if (url === '/v2/h3/sequence/h3seq-test') {
           if (sequenceStatusResponses.length > 0) {
             return sequenceStatusResponses.shift()
@@ -156,6 +160,23 @@ const addGlobalLora = async (loraPath) => {
           }
         )
       }
+        const regenerateMatch = url.match(
+          /^\/v2\/h3\/sequence\/h3seq-test\/scenes\/(\d+)\/regenerate$/
+        )
+        if (regenerateMatch && options?.method === 'POST') {
+          const body = JSON.parse(options.body)
+          const sceneIndex = Number(regenerateMatch[1])
+          regenerateCalls.push({ sceneIndex, body })
+          if (regenerateResponse) return regenerateResponse
+          return jsonResponse({
+            sequence_id: 'h3seq-test',
+            status: 'running',
+            scene_index: sceneIndex,
+            prompt: body.prompt,
+            estimated_credits: 5,
+            eta: null,
+          })
+        }
       return jsonResponse({})
     })
   })
@@ -838,7 +859,128 @@ const addGlobalLora = async (loraPath) => {
         expect(screen.getByLabelText('Toggle LoRAs for scene 1').disabled).toBe(true)
         expect(screen.getByLabelText('Use default LoRAs for scene 1').disabled).toBe(true)
         expect(screen.getByLabelText('Override LoRAs for scene 2').disabled).toBe(true)
-        expect(screen.getByLabelText('Global LoRA 1 name').disabled).toBe(true)
-        expect(screen.getByLabelText('Global LoRA 1 strength').disabled).toBe(true)
+      expect(screen.getByLabelText('Global LoRA 1 name').disabled).toBe(true)
+      expect(screen.getByLabelText('Global LoRA 1 strength').disabled).toBe(true)
+    })
+
+      it('edits a scene prompt and regenerates that scene, then shows the new stitched result', async () => {
+        const initial = completedSequence([
+          { prompt: 'Scene one prompt', duration_seconds: 5 },
+          { prompt: 'Scene two prompt', duration_seconds: 5 },
+        ])
+        const regenerated = completedSequence([
+          { prompt: 'Scene one prompt', duration_seconds: 5 },
+          { prompt: 'Scene two regenerated', duration_seconds: 5 },
+        ])
+        regenerated.result = {
+          ...regenerated.result,
+          url: '/user/media/r2v_sequences/h3seq-regenerated.mp4',
+          signed_url: 'https://storage.example.invalid/h3seq-regenerated.mp4?sig=2',
+          filename: 'h3seq-regenerated.mp4',
+        }
+        window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+        sequenceStatusResponses = [jsonResponse(initial)]
+        sequenceResponse = regenerated
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+
+        await waitFor(() =>
+          expect(container.querySelector('video').getAttribute('src')).toBe(
+            'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+          )
+        )
+        expect(screen.getByText(/Edit a scene prompt and regenerate that scene/)).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
+        const textarea = screen.getByLabelText('Scene 2 prompt')
+        expect(textarea.value).toBe('Scene two prompt')
+        fireEvent.change(textarea, { target: { value: '  Scene two regenerated  ' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 2' }))
+
+        await waitFor(() => expect(regenerateCalls).toHaveLength(1))
+        expect(regenerateCalls[0].sceneIndex).toBe(1)
+        expect(regenerateCalls[0].body.prompt).toBe('Scene two regenerated')
+        expect(regenerateCalls[0].body.input_images).toHaveLength(1)
+        expect(regenerateCalls[0].body.input_images[0]).toMatch(/^data:image\/png;base64,/)
+        expect(regenerateCalls[0].body.input_videos).toEqual([])
+        expect(regenerateCalls[0].body.input_audios).toEqual([])
+
+        await waitFor(() =>
+          expect(container.querySelector('video').getAttribute('src')).toBe(
+            'https://storage.example.invalid/h3seq-regenerated.mp4?sig=2'
+          )
+        )
+        expect(screen.getByText('Scene two regenerated')).toBeTruthy()
+        expect(screen.queryByLabelText('Scene 2 prompt')).toBeNull()
+        expect(screen.queryByRole('alert')).toBeNull()
+      })
+
+      it('closes the scene prompt editor on Cancel without calling regenerate', async () => {
+        window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one prompt', duration_seconds: 5 },
+          { prompt: 'Scene two prompt', duration_seconds: 5 },
+        ])
+        const { container } = render(<VideoToVideoTool />)
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
+        fireEvent.change(screen.getByLabelText('Scene 2 prompt'), {
+          target: { value: 'Changed but cancelled' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel editing scene 2' }))
+
+        expect(screen.queryByLabelText('Scene 2 prompt')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Regenerate scene 2' })).toBeNull()
+        expect(regenerateCalls).toHaveLength(0)
+        expect(container.querySelector('video').getAttribute('src')).toBe(
+          'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+        )
+      })
+
+      it('disables scene prompt editing while a sequence is active', async () => {
+        const running = completedSequence([
+          { prompt: 'Scene one prompt', duration_seconds: 5 },
+          { prompt: 'Scene two prompt', duration_seconds: 5 },
+        ])
+        running.status = 'running'
+        running.result = null
+        window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+        sequenceResponse = running
+        render(<VideoToVideoTool />)
+
+        await waitFor(() =>
+          expect(screen.getByRole('button', { name: 'Edit prompt for scene 1' })).toBeTruthy()
+        )
+        expect(screen.getByRole('button', { name: 'Edit prompt for scene 1' }).disabled).toBe(true)
+        expect(screen.getByRole('button', { name: 'Edit prompt for scene 2' }).disabled).toBe(true)
+        expect(screen.queryByLabelText('Scene 2 prompt')).toBeNull()
+      })
+
+      it('shows the backend error when scene regeneration is refused', async () => {
+        window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one prompt', duration_seconds: 5 },
+          { prompt: 'Scene two prompt', duration_seconds: 5 },
+        ])
+        regenerateResponse = errorResponse(409, 'Another scene is not completed yet')
+        const { container } = render(<VideoToVideoTool />)
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
+        fireEvent.change(screen.getByLabelText('Scene 2 prompt'), {
+          target: { value: 'Scene two retry prompt' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 2' }))
+
+        await waitFor(() =>
+          expect(
+            screen.getByText(/Regenerate scene failed: Another scene is not completed yet/)
+          ).toBeTruthy()
+        )
+        expect(regenerateCalls).toHaveLength(1)
+        expect(screen.getByLabelText('Scene 2 prompt')).toBeTruthy()
+        expect(container.querySelector('video').getAttribute('src')).toBe(
+          'https://storage.example.invalid/h3seq-test.mp4?sig=1'
+        )
       })
     })

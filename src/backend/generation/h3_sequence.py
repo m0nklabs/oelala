@@ -86,6 +86,28 @@ class H3SequenceRequest(BaseModel):
         return value
 
 
+class H3SequenceSceneRegenerateRequest(BaseModel):
+    """Single-scene regeneration request.
+
+    The persisted sequence state is media-free, so the client resends the
+    reference media it wants the regenerated scene to use.
+    """
+
+    prompt: str = Field(min_length=1, max_length=8000)
+    input_images: list[str] = Field(default_factory=list)
+    input_videos: list[str] = Field(default_factory=list)
+    input_audios: list[str] = Field(default_factory=list)
+    input_video: Optional[str] = None
+    input_audio: Optional[str] = None
+
+    @field_validator("prompt")
+    @classmethod
+    def _prompt_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("prompt cannot be empty")
+        return value
+
+
 def max_sequence_scenes() -> int:
     """Runtime scene cap; read on every request so env changes apply live."""
     return get_h3_config().max_scenes
@@ -95,6 +117,40 @@ def snap_h3_frames(duration_seconds: float) -> int:
     """Snap a scene duration to the configured H3 frame grid."""
     cfg = get_h3_config()
     return cfg.snap_frames(float(duration_seconds) * cfg.fps)
+
+
+def _normalize_sequence_references(
+    *,
+    input_images: list[str],
+    input_videos: list[str],
+    input_audios: list[str],
+    input_video: Optional[str],
+    input_audio: Optional[str],
+) -> Tuple[list[str], list[str], list[str]]:
+    reference_request = GenerationRequest(
+        operation=Operation.GENERATE,
+        target_type=MediaType.VIDEO,
+        prompt="",
+        input_images=input_images,
+        input_videos=input_videos,
+        input_audios=input_audios,
+        input_video=input_video,
+        input_audio=input_audio,
+    )
+    return normalize_minimax_h3_references(reference_request)
+
+
+def normalize_h3_sequence_scene_references(
+    req: H3SequenceSceneRegenerateRequest,
+) -> Tuple[list[str], list[str], list[str]]:
+    """Validate and normalize references for a single-scene regeneration."""
+    return _normalize_sequence_references(
+        input_images=req.input_images,
+        input_videos=req.input_videos,
+        input_audios=req.input_audios,
+        input_video=req.input_video,
+        input_audio=req.input_audio,
+    )
 
 
 def validate_h3_sequence_request(
@@ -127,17 +183,13 @@ def validate_h3_sequence_request(
             + ")"
         )
 
-    reference_request = GenerationRequest(
-        operation=Operation.GENERATE,
-        target_type=MediaType.VIDEO,
-        prompt="",
+    images, videos, audios = _normalize_sequence_references(
         input_images=req.input_images,
         input_videos=req.input_videos,
         input_audios=req.input_audios,
         input_video=req.input_video,
         input_audio=req.input_audio,
     )
-    images, videos, audios = normalize_minimax_h3_references(reference_request)
 
     scenes = [
         {
@@ -180,6 +232,12 @@ def new_sequence_state(
         "user_id": user_id,
         "status": "queued",
         "adapter_hint": req.adapter_hint,
+        "aspect_ratio": req.aspect_ratio,
+        "megapixels": req.megapixels,
+        "quality_mode": req.quality_mode,
+        "steps": req.steps,
+        "seed": req.seed,
+        "model_variant": req.model_variant,
         "compute_target": "cloud"
         if req.adapter_hint == "minimax-h3-cloud-r2v"
         else "local",
