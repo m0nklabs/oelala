@@ -194,6 +194,39 @@ describe('PromptWriterTool', () => {
     )
   })
 
+  it('keeps compact controls accessible with tooltips and a collapsible advanced section', async () => {
+    const { container } = renderTool()
+    await openTool()
+
+    const modeButton = screen.getByRole('button', { name: 'H3 Video T2VA' })
+    expect(modeButton.getAttribute('title')).toContain('H3 Video T2VA')
+    expect(within(modeButton).queryByText('H3 Video T2VA')).not.toBeInTheDocument()
+
+    const aspectButton = screen.getByRole('button', { name: '9:16' })
+    expect(aspectButton).toHaveAttribute('title', 'Aspect ratio 9:16')
+    expect(aspectButton).not.toHaveTextContent('9:16')
+
+    // Duration uses a compact icon stepper around the slider.
+    fireEvent.click(screen.getByRole('button', { name: 'Increase duration' }))
+    expect(screen.getByLabelText('Duration')).toHaveValue('6')
+    fireEvent.click(screen.getByRole('button', { name: 'Decrease duration' }))
+    expect(screen.getByLabelText('Duration')).toHaveValue('5')
+
+    // Model and refine controls live in a collapsible advanced section.
+    const details = container.querySelector('details.pw-advanced')
+    expect(details).toBeTruthy()
+    expect(details.open).toBe(false)
+    expect(within(details).getByLabelText('Model')).toBeInTheDocument()
+    expect(within(details).getByLabelText('Refine instruction (optional)')).toBeInTheDocument()
+    fireEvent.click(within(details).getByText('Model & refinement'))
+    expect(details.open).toBe(true)
+
+    selectMode('H3 Video Reference')
+    const addImages = screen.getByLabelText('Add images')
+    expect(addImages.closest('label').getAttribute('title')).toContain('Add images')
+    expect(addImages.closest('label').querySelectorAll('span:not(.pw-sr-only)')).toHaveLength(0)
+  })
+
   it('shows a friendly error with retry when modes cannot be loaded', async () => {
     apiFetchMock.mockRejectedValueOnce(new Error('Network down'))
     renderTool()

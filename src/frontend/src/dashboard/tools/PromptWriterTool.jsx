@@ -3,23 +3,37 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  AudioLines,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
+  Clapperboard,
   Copy,
   Film,
   Image as ImageIcon,
+  ImagePlay,
+  Images,
+  Layers,
   Loader2,
+  MicVocal,
+  Minus,
   Music,
+  Pencil,
   PenLine,
+  Plus,
+  RectangleHorizontal,
   RefreshCw,
   Send,
+  Tag,
+  Timer,
   Trash2,
   Video,
   Wand2,
 } from 'lucide-react'
 import { apiFetch, uploadUserMedia } from '../../api'
 import { getMediaUrl } from '../../config'
+import InfoTooltip from '../../components/InfoTooltip'
 import { TOOL_IDS } from '../nav'
 
 const POLL_INTERVAL_MS = 1000
@@ -48,6 +62,7 @@ const MEDIA_CONFIG = {
   image: {
     singular: 'image',
     plural: 'images',
+    short: 'img',
     accept: 'image/*',
     uploadType: 'images',
     maxKey: 'max_images',
@@ -57,6 +72,7 @@ const MEDIA_CONFIG = {
   video: {
     singular: 'video',
     plural: 'videos',
+    short: 'vid',
     accept: 'video/*',
     uploadType: 'videos',
     maxKey: 'max_videos',
@@ -66,6 +82,7 @@ const MEDIA_CONFIG = {
   audio: {
     singular: 'audio',
     plural: 'audio',
+    short: 'aud',
     accept: 'audio/*',
     uploadType: 'audio',
     maxKey: 'max_audios',
@@ -75,13 +92,26 @@ const MEDIA_CONFIG = {
 }
 
 const ROLE_OPTIONS = [
-  { value: '', label: 'No role' },
-  { value: 'subject', label: 'Subject' },
-  { value: 'setting', label: 'Setting' },
-  { value: 'motion', label: 'Motion' },
-  { value: 'camera', label: 'Camera' },
-  { value: 'style', label: 'Style' },
-  { value: 'sound', label: 'Sound' },
+  { value: '', label: 'No role', description: 'No specific role — general context' },
+  { value: 'subject', label: 'Subject', description: 'Who or what appears: person, character, object or clothes' },
+  { value: 'setting', label: 'Setting', description: 'Environment, background and lighting' },
+  { value: 'motion', label: 'Motion', description: 'Movement, action or pacing to borrow' },
+  { value: 'camera', label: 'Camera', description: 'Camera move, framing or shot style' },
+  { value: 'style', label: 'Style', description: 'Look, colour grade or rendering style' },
+  { value: 'sound', label: 'Sound', description: 'What the audio reference contributes (context only)' },
+]
+
+const MODE_ICON_RULES = [
+  { match: 'music3_lyrics', icon: MicVocal },
+  { match: 'music', icon: Music },
+  { match: 'sequence', icon: Clapperboard },
+  { match: 'image_edit', icon: Pencil },
+  { match: 'image', icon: ImageIcon },
+  { match: 'fl2va', icon: Images },
+  { match: 'i2va', icon: ImagePlay },
+  { match: 'reference', icon: Layers },
+  { match: 'audio', icon: AudioLines },
+  { match: 'video', icon: Video },
 ]
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -124,6 +154,44 @@ function clampDuration(value, maxDuration) {
   const safeMax = Number.isFinite(maxDuration) && maxDuration > 0 ? maxDuration : FALLBACK_MAX_DURATION_S
   if (!Number.isFinite(numeric)) return Math.min(FALLBACK_DURATION_S, safeMax)
   return Math.min(Math.max(MIN_DURATION_S, Math.round(numeric)), safeMax)
+}
+
+function modeIcon(mode) {
+  const key = `${mode?.id || ''} ${mode?.label || ''}`.toLowerCase()
+  for (const rule of MODE_ICON_RULES) {
+    if (key.includes(rule.match)) return rule.icon
+  }
+  return FAMILY_ICONS[normalizeFamily(mode?.family)] || PenLine
+}
+
+function modeTooltip(mode) {
+  const parts = [mode.label || mode.id]
+  if (mode.requires_images) parts.push('requires an image')
+  const limits = []
+  for (const kind of MEDIA_ORDER) {
+    const raw = Number(mode[MEDIA_CONFIG[kind].maxKey])
+    if (Number.isFinite(raw) && raw > 0) limits.push(`${raw} ${MEDIA_CONFIG[kind].short}`)
+  }
+  if (limits.length) parts.push(`refs: ${limits.join(', ')}`)
+  if (mode.supports_duration) parts.push('duration')
+  if (mode.supports_aspect) parts.push('aspect ratio')
+  return parts.join(' · ')
+}
+
+function roleDescription(role) {
+  return ROLE_OPTIONS.find((option) => option.value === role)?.description || ROLE_OPTIONS[0].description
+}
+
+function ratioBoxStyle(ratio) {
+  const [width, height] = String(ratio).split(':').map(Number)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { width: '12px', height: '12px' }
+  }
+  const scale = 16 / Math.max(width, height)
+  return {
+    width: `${Math.max(6, Math.round(width * scale))}px`,
+    height: `${Math.max(6, Math.round(height * scale))}px`,
+  }
 }
 
 /**
@@ -184,7 +252,7 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
     const el = briefRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 84), 260)}px`
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 64), 220)}px`
   }, [])
 
   useEffect(() => {
@@ -662,52 +730,50 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
   return (
     <div className="tool-container pw-tool">
       <div className="pw-intro">
-        <div className="pw-intro-title">
-          <PenLine size={16} aria-hidden="true" />
+        <span className="pw-intro-title">
+          <PenLine size={14} aria-hidden="true" />
           <span>{currentMode.label}</span>
-        </div>
-        <p>
-          Pick a writing mode, describe the brief and add reference media. The prompt is
-          generated through Oelala&apos;s Guardian gateway, then you can edit, refine, copy
-          and send it to a generation tool.
-        </p>
+        </span>
+        <InfoTooltip
+          size={13}
+          width={260}
+          text="Pick a writing mode, describe the brief and add reference media. Prompts are generated through Oelala's Guardian gateway, then you can edit, refine, copy and send them to a generation tool."
+        />
       </div>
 
-      <div className="grok-card">
+      <div className="grok-card pw-card">
         <div className="grok-card-header">
           <div className="grok-card-title">Writing mode</div>
         </div>
-        {modeGroups.map((group) => {
-          const GroupIcon = FAMILY_ICONS[group.id] || PenLine
-          return (
-            <div
-              className="pw-mode-group"
-              key={group.id}
-              role="group"
-              aria-label={group.label}
-            >
+        <div className="pw-mode-groups">
+          {modeGroups.map((group) => (
+            <div key={group.id} className="pw-mode-group" role="group" aria-label={group.label}>
               <div className="pw-mode-group-title">{group.label}</div>
               <div className="pw-mode-grid">
-                {group.modes.map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    className={`pw-mode-btn${mode.id === modeId ? ' active' : ''}`}
-                    aria-pressed={mode.id === modeId}
-                    onClick={() => handleSelectMode(mode.id)}
-                    disabled={loading}
-                  >
-                    <GroupIcon size={14} aria-hidden="true" />
-                    <span>{mode.label || mode.id}</span>
-                  </button>
-                ))}
+                {group.modes.map((mode) => {
+                  const ModeIcon = modeIcon(mode)
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      className={`pw-mode-btn${mode.id === modeId ? ' active' : ''}`}
+                      aria-label={mode.label || mode.id}
+                      title={modeTooltip(mode)}
+                      aria-pressed={mode.id === modeId}
+                      onClick={() => handleSelectMode(mode.id)}
+                      disabled={loading}
+                    >
+                      <ModeIcon size={15} aria-hidden="true" />
+                    </button>
+                  )
+                })}
               </div>
             </div>
-          )
-        })}
+          ))}
+        </div>
       </div>
 
-      <div className="grok-card">
+      <div className="grok-card pw-card">
         <div className="grok-card-header">
           <label className="grok-card-title" htmlFor="pw-brief">
             Creative brief
@@ -720,63 +786,100 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
           placeholder="Describe the scene, characters, action, camera and sound…"
           value={brief}
           onChange={(event) => setBrief(event.target.value)}
-          rows={3}
+          rows={2}
+          title="Describe what you want to see and hear. The prompt writer turns this into a structured H3 prompt."
           disabled={loading}
         />
-        <p className="pw-hint">
-          Describe what you want to see and hear. The prompt writer turns this into a
-          structured H3 prompt.
-        </p>
       </div>
 
       {(supportsDuration || (supportsAspect && config.aspectRatios.length > 0)) && (
-        <div className="grok-card">
+        <div className="grok-card pw-card">
           <div className="grok-card-header">
             <div className="grok-card-title">Format</div>
           </div>
 
           {supportsDuration && (
-            <div className="pw-field">
-              <div className="pw-field-head">
-                <label htmlFor="pw-duration">Duration</label>
-                <span className="pw-field-value">{duration}s</span>
+            <div className="pw-row">
+              <div className="pw-row-head">
+                <label htmlFor="pw-duration" className="pw-row-label">
+                  <Timer size={13} aria-hidden="true" />
+                  Duration
+                </label>
+                <span className="pw-field-value" title="Duration in seconds">
+                  {duration}s
+                </span>
               </div>
-              <input
-                id="pw-duration"
-                type="range"
-                className="form-range"
-                min={MIN_DURATION_S}
-                max={config.maxDuration}
-                step={1}
-                value={duration}
-                onChange={(event) =>
-                  setDuration(clampDuration(event.target.value, config.maxDuration))
-                }
-                disabled={loading}
-              />
-              <div className="pw-range-ends">
-                <span>{MIN_DURATION_S}s</span>
-                <span>{config.maxDuration}s</span>
+              <div className="pw-duration-controls">
+                <button
+                  type="button"
+                  className="pw-icon-btn"
+                  aria-label="Decrease duration"
+                  title="Decrease duration"
+                  onClick={() =>
+                    setDuration((previous) => clampDuration(previous - 1, config.maxDuration))
+                  }
+                  disabled={loading || duration <= MIN_DURATION_S}
+                >
+                  <Minus size={13} aria-hidden="true" />
+                </button>
+                <input
+                  id="pw-duration"
+                  type="range"
+                  className="form-range pw-duration-slider"
+                  min={MIN_DURATION_S}
+                  max={config.maxDuration}
+                  step={1}
+                  value={duration}
+                  title={`Duration: ${duration}s (${MIN_DURATION_S}–${config.maxDuration}s)`}
+                  onChange={(event) =>
+                    setDuration(clampDuration(event.target.value, config.maxDuration))
+                  }
+                  disabled={loading}
+                />
+                <button
+                  type="button"
+                  className="pw-icon-btn"
+                  aria-label="Increase duration"
+                  title="Increase duration"
+                  onClick={() =>
+                    setDuration((previous) => clampDuration(previous + 1, config.maxDuration))
+                  }
+                  disabled={loading || duration >= config.maxDuration}
+                >
+                  <Plus size={13} aria-hidden="true" />
+                </button>
               </div>
             </div>
           )}
 
           {supportsAspect && config.aspectRatios.length > 0 && (
-            <div className="pw-field">
-              <div className="pw-field-head">
-                <span id="pw-aspect-label">Aspect ratio</span>
+            <div className="pw-row">
+              <div className="pw-row-head">
+                <span id="pw-aspect-label" className="pw-row-label">
+                  <RectangleHorizontal size={13} aria-hidden="true" />
+                  Aspect ratio
+                </span>
+                <span className="pw-field-value" title="Selected aspect ratio">
+                  {aspect}
+                </span>
               </div>
-              <div className="pw-chip-row" role="group" aria-labelledby="pw-aspect-label">
+              <div className="pw-icon-row" role="group" aria-labelledby="pw-aspect-label">
                 {config.aspectRatios.map((ratio) => (
                   <button
                     key={ratio}
                     type="button"
-                    className={`pw-chip${aspect === ratio ? ' active' : ''}`}
+                    className={`pw-ratio-btn${aspect === ratio ? ' active' : ''}`}
+                    aria-label={ratio}
+                    title={`Aspect ratio ${ratio}`}
                     aria-pressed={aspect === ratio}
                     onClick={() => setAspect(ratio)}
                     disabled={loading}
                   >
-                    {ratio}
+                    <span
+                      className="pw-ratio-icon"
+                      style={ratioBoxStyle(ratio)}
+                      aria-hidden="true"
+                    />
                   </button>
                 ))}
               </div>
@@ -786,19 +889,26 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
       )}
 
       {(media.acceptsMedia || refs.length > 0) && (
-        <div className="grok-card">
+        <div className="grok-card pw-card">
           <div className="grok-card-header">
-            <div className="grok-card-title">Reference media</div>
+            <div className="grok-card-title pw-title-with-info">
+              Reference media
+              <InfoTooltip
+                size={13}
+                width={250}
+                text="Images and videos are analysed for this request via Guardian vision. Audio stays declared context only — not analysed. Reference tags (<Picture N>, <Video N>, <Audio N>) follow the order below."
+              />
+            </div>
             {media.acceptedKinds.length > 0 && (
               <span className="pw-counts">
                 {media.acceptedKinds
                   .map(
                     (kind) =>
-                      `${media.counts[kind]}/${media.maxByKind[kind]} ${MEDIA_CONFIG[kind].plural}`
+                      `${media.counts[kind]}/${media.maxByKind[kind]} ${MEDIA_CONFIG[kind].short}`
                   )
                   .join(' · ')}
                 {media.totalMax !== null
-                  ? ` · ${media.acceptedTotal}/${media.totalMax} total`
+                  ? ` · ${media.acceptedTotal}/${media.totalMax} refs`
                   : ''}
               </span>
             )}
@@ -824,9 +934,16 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
                     key={kind}
                     className={`pw-add-btn${atCapacity ? ' disabled' : ''}`}
                     htmlFor={`pw-file-${kind}`}
+                    title={
+                      atCapacity
+                        ? `No more ${meta.plural} fit in ${currentMode.label}`
+                        : `Add ${meta.plural} (${remainingKind} left${
+                            media.totalMax !== null ? `, ${remainingTotal} slots` : ''
+                          })`
+                    }
                   >
-                    <Icon size={14} aria-hidden="true" />
-                    <span>Add {meta.plural}</span>
+                    <Icon size={15} aria-hidden="true" />
+                    <span className="pw-sr-only">Add {meta.plural}</span>
                     <input
                       id={`pw-file-${kind}`}
                       className="pw-file-input"
@@ -847,10 +964,7 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
             </div>
           ) : (
             refs.length > 0 && (
-              <p className="pw-hint">
-                This mode does not use reference media; saved references are kept for modes that
-                do.
-              </p>
+              <p className="pw-hint">Not used in this mode; saved for modes that accept references.</p>
             )
           )}
 
@@ -868,9 +982,10 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
                         <img
                           src={ref.url ? getMediaUrl(ref.url) : ref.localPreview}
                           alt={ref.name || 'Image reference'}
+                          title={ref.name || 'Image reference'}
                         />
                       ) : (
-                        <Icon size={18} aria-hidden="true" />
+                        <Icon size={15} aria-hidden="true" />
                       )}
                     </div>
                     <div className="pw-ref-body">
@@ -878,13 +993,14 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
                         <span className="pw-ref-tag">{tag}</span>
                         {ref.status === 'uploading' ? (
                           <span className="pw-ref-uploading" role="status">
-                            <Loader2 size={12} className="pw-spin" aria-hidden="true" />
+                            <Loader2 size={11} className="pw-spin" aria-hidden="true" />
                             Uploading {ref.progress ?? 0}%
                           </span>
                         ) : (
                           <input
                             className="form-input pw-ref-name"
                             aria-label={`Name for ${tag}`}
+                            title="Reference name"
                             value={ref.name}
                             onChange={(event) =>
                               updateReference(ref.id, { name: event.target.value })
@@ -894,51 +1010,62 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
                         )}
                       </div>
                       <div className="pw-ref-controls">
-                        <select
-                          className="form-select pw-ref-role"
-                          aria-label={`Role for ${tag}`}
-                          value={ref.role}
-                          onChange={(event) =>
-                            updateReference(ref.id, { role: event.target.value })
-                          }
-                          disabled={loading}
+                        <span
+                          className="pw-ref-role-wrap"
+                          title={`Role: ${roleDescription(ref.role)}`}
                         >
-                          {ROLE_OPTIONS.map((option) => (
-                            <option key={option.value} value={option.value}>
-                              {option.label}
-                            </option>
-                          ))}
-                        </select>
+                          <Tag size={13} aria-hidden="true" />
+                          <select
+                            className="form-select pw-ref-role"
+                            aria-label={`Role for ${tag}`}
+                            title={roleDescription(ref.role)}
+                            value={ref.role}
+                            onChange={(event) =>
+                              updateReference(ref.id, { role: event.target.value })
+                            }
+                            disabled={loading}
+                          >
+                            {ROLE_OPTIONS.map((option) => (
+                              <option
+                                key={option.value}
+                                value={option.value}
+                                title={option.description}
+                              >
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                        </span>
                         <div className="pw-ref-buttons">
                           <button
                             type="button"
                             className="pw-icon-btn"
                             aria-label={`Move ${tag} up`}
-                            title="Move up"
+                            title="Move up — reorders the reference tags"
                             onClick={() => moveReference(ref.id, -1)}
                             disabled={loading || index === 0}
                           >
-                            <ArrowUp size={14} aria-hidden="true" />
+                            <ArrowUp size={13} aria-hidden="true" />
                           </button>
                           <button
                             type="button"
                             className="pw-icon-btn"
                             aria-label={`Move ${tag} down`}
-                            title="Move down"
+                            title="Move down — reorders the reference tags"
                             onClick={() => moveReference(ref.id, 1)}
                             disabled={loading || index === refs.length - 1}
                           >
-                            <ArrowDown size={14} aria-hidden="true" />
+                            <ArrowDown size={13} aria-hidden="true" />
                           </button>
                           <button
                             type="button"
                             className="pw-icon-btn"
                             aria-label={`Remove ${tag}`}
-                            title="Remove"
+                            title="Remove reference"
                             onClick={() => removeReference(ref.id)}
                             disabled={loading}
                           >
-                            <Trash2 size={14} aria-hidden="true" />
+                            <Trash2 size={13} aria-hidden="true" />
                           </button>
                         </div>
                       </div>
@@ -958,56 +1085,59 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
               {media.limitProblem}
             </p>
           )}
-          <p className="pw-hint">
-            Images and videos are analysed for this request. Audio remains declared context
-            only — not analysed. Reference tags follow the current order.
-          </p>
         </div>
       )}
 
-      <div className="grok-card">
-        <div className="grok-card-header">
-          <div className="grok-card-title">Model &amp; refinement</div>
-        </div>
-        {config.models.length > 0 && (
-          <div className="pw-field">
-            <label htmlFor="pw-model" className="pw-label">
-              Model
+      <details className="grok-card pw-card pw-advanced">
+        <summary className="pw-advanced-summary" title="Model and refinement options">
+          <span className="pw-advanced-title">
+            <Brain size={14} aria-hidden="true" />
+            Model &amp; refinement
+          </span>
+          <span className="pw-advanced-current">
+            {config.models.find((entry) => entry.id === model)?.label || model || 'Default'}
+          </span>
+          <ChevronDown size={14} className="pw-advanced-chevron" aria-hidden="true" />
+        </summary>
+        <div className="pw-advanced-body">
+          {config.models.length > 0 && (
+            <div className="pw-compact-field">
+              <label htmlFor="pw-model" className="pw-label">
+                Model
+              </label>
+              <select
+                id="pw-model"
+                className="form-select"
+                title="Text generation model routed through Guardian"
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                disabled={loading}
+              >
+                {config.models.map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.label || entry.id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="pw-compact-field">
+            <label htmlFor="pw-refine" className="pw-label">
+              Refine instruction (optional)
             </label>
-            <select
-              id="pw-model"
-              className="form-select"
-              value={model}
-              onChange={(event) => setModel(event.target.value)}
+            <textarea
+              id="pw-refine"
+              className="form-textarea pw-refine"
+              rows={2}
+              placeholder="e.g. Make the ending a slow close-up and keep the soundscape…"
+              title="Used by Refine on a generated prompt. Your edited prompt is sent as the base prompt."
+              value={refineInstruction}
+              onChange={(event) => setRefineInstruction(event.target.value)}
               disabled={loading}
-            >
-              {config.models.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.label || entry.id}
-                </option>
-              ))}
-            </select>
+            />
           </div>
-        )}
-        <div className="pw-field">
-          <label htmlFor="pw-refine" className="pw-label">
-            Refine instruction (optional)
-          </label>
-          <textarea
-            id="pw-refine"
-            className="form-textarea pw-refine"
-            rows={2}
-            placeholder="e.g. Make the ending a slow close-up and keep the soundscape…"
-            value={refineInstruction}
-            onChange={(event) => setRefineInstruction(event.target.value)}
-            disabled={loading}
-          />
-          <p className="pw-hint">
-            Used by Refine on a generated prompt. Your edited prompt is sent as the base
-            prompt.
-          </p>
         </div>
-      </div>
+      </details>
 
       <div className="pw-generate-block">
         <button
@@ -1016,15 +1146,16 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
           onClick={() => handleGenerate(false)}
           disabled={loading || !currentMode}
           aria-busy={loading}
+          title="Generate a prompt from this brief and the selected references"
         >
           {loading ? (
             <>
-              <Loader2 size={18} className="pw-spin" aria-hidden="true" />
+              <Loader2 size={16} className="pw-spin" aria-hidden="true" />
               Generating…
             </>
           ) : (
             <>
-              <Wand2 size={18} aria-hidden="true" />
+              <Wand2 size={16} aria-hidden="true" />
               Generate prompt
             </>
           )}
@@ -1069,42 +1200,44 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
           <div className="pw-result-actions">
             <button
               type="button"
-              className="pw-action-btn"
+              className="pw-action-btn pw-action-icon"
               onClick={handleCopy}
               disabled={!promptText.trim()}
+              aria-label={copied ? 'Copied' : 'Copy prompt'}
+              title={copied ? 'Copied to clipboard' : 'Copy prompt to clipboard'}
             >
               {copied ? (
                 <Check size={14} aria-hidden="true" />
               ) : (
                 <Copy size={14} aria-hidden="true" />
               )}
-              {copied ? 'Copied' : 'Copy prompt'}
             </button>
             <button
               type="button"
-              className="pw-action-btn"
+              className="pw-action-btn pw-action-icon"
               onClick={() => handleGenerate(true)}
               disabled={loading || !refineInstruction.trim()}
+              aria-label="Refine"
               title={
                 refineInstruction.trim()
-                  ? 'Refine the edited prompt with the instruction above'
-                  : 'Enter a refine instruction above first'
+                  ? 'Refine the edited prompt with the refine instruction'
+                  : 'Enter a refine instruction in Model & refinement first'
               }
             >
               <Wand2 size={14} aria-hidden="true" />
-              Refine
             </button>
             {onSendToTool && sendTargets.length > 0 && (
               <div className="pw-send">
                 <button
                   type="button"
-                  className="pw-action-btn pw-send-toggle"
+                  className="pw-action-btn pw-action-icon pw-send-toggle"
                   onClick={() => setSendMenuOpen((open) => !open)}
                   disabled={loading || !promptText.trim()}
                   aria-expanded={sendMenuOpen}
+                  aria-label="Send to…"
+                  title="Send this prompt to a generation tool"
                 >
                   <Send size={14} aria-hidden="true" />
-                  Send to…
                   <ChevronDown size={12} aria-hidden="true" />
                 </button>
                 {sendMenuOpen && (
@@ -1150,26 +1283,54 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
 }
 
 const PW_STYLES = `
-  .pw-tool {
+.pw-tool {
     min-width: 0;
     max-width: 100%;
   }
-  .pw-intro {
-    margin-bottom: 12px;
+  .pw-tool .grok-card {
+    padding: 10px 12px;
+    margin-bottom: 9px;
+    border-radius: 10px;
   }
-  .pw-intro-title {
+  .pw-tool .grok-card-header {
+    margin-bottom: 7px;
+    gap: 4px 8px;
+  }
+  .pw-tool .grok-card-title {
+    font-size: 0.79rem;
+  }
+  .pw-tool .form-textarea {
+    padding: 6px 8px;
+    font-size: 0.78rem;
+  }
+  .pw-tool .form-select {
+    padding: 5px 8px;
+    font-size: 0.75rem;
+  }
+  .pw-tool .form-input {
+    padding: 4px 8px;
+    font-size: 0.75rem;
+  }
+  .pw-intro {
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 0.9rem;
+    min-width: 0;
+    margin-bottom: 8px;
+  }
+  .pw-intro-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    font-size: 0.78rem;
     font-weight: 600;
     color: var(--text-primary, #eee);
   }
-  .pw-intro p {
-    margin: 6px 0 0;
-    font-size: 0.76rem;
-    line-height: 1.45;
-    color: var(--text-muted, #888);
+  .pw-intro-title span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .pw-state {
     display: flex;
@@ -1189,45 +1350,53 @@ const PW_STYLES = `
     line-height: 1.45;
     overflow-wrap: anywhere;
   }
-  .pw-mode-group {
-    margin-bottom: 10px;
+  .pw-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
-  .pw-mode-group:last-child {
-    margin-bottom: 0;
+  .pw-mode-groups {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 10px;
+  }
+  .pw-mode-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
   .pw-mode-group-title {
-    margin-bottom: 6px;
-    font-size: 0.68rem;
+    font-size: 0.62rem;
     font-weight: 600;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
+    white-space: nowrap;
     color: var(--text-muted, #888);
   }
   .pw-mode-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+    display: inline-flex;
+    gap: 4px;
   }
   .pw-mode-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    max-width: 100%;
-    min-height: 32px;
-    padding: 6px 10px;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
     border: 1px solid var(--border-color, #444);
-    border-radius: 8px;
+    border-radius: 7px;
     background: transparent;
     color: var(--text-primary, #eee);
-    font-size: 0.77rem;
-    font-family: inherit;
-    line-height: 1.25;
-    text-align: left;
     cursor: pointer;
     transition: all 0.15s ease;
-  }
-  .pw-mode-btn span {
-    overflow-wrap: anywhere;
   }
   .pw-mode-btn:hover:not(:disabled) {
     border-color: var(--accent-color, #7c3aed);
@@ -1243,107 +1412,126 @@ const PW_STYLES = `
     cursor: not-allowed;
   }
   .pw-hint {
-    margin: 6px 0 0;
-    font-size: 0.71rem;
-    line-height: 1.45;
+    margin: 5px 0 0;
+    font-size: 0.68rem;
+    line-height: 1.4;
     color: var(--text-muted, #888);
   }
   .pw-required {
     color: #fbbf24;
   }
   .pw-brief {
-    min-height: 84px;
-    max-height: 260px;
+    min-height: 64px;
+    max-height: 220px;
     overflow-y: auto;
     resize: none;
+    line-height: 1.45;
   }
   .pw-refine {
-    min-height: 56px;
+    min-height: 48px;
   }
-  .pw-field {
-    margin-bottom: 10px;
+  .pw-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 10px;
+    margin-bottom: 6px;
   }
-  .pw-field:last-child {
+  .pw-row:last-child {
     margin-bottom: 0;
   }
-  .pw-field-head {
-    display: flex;
+  .pw-row-head {
+    display: inline-flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    margin-bottom: 5px;
+    white-space: nowrap;
   }
-  .pw-field-head label,
-  .pw-label {
-    display: block;
-    margin-bottom: 4px;
-    font-size: 0.77rem;
+  .pw-row-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.73rem;
     font-weight: 500;
     color: var(--text-secondary, #bbb);
   }
-  .pw-field-head label {
-    margin-bottom: 0;
-  }
   .pw-field-value {
-    font-size: 0.77rem;
+    font-size: 0.73rem;
     font-weight: 600;
     color: var(--text-primary, #eee);
   }
-  .pw-range-ends {
+  .pw-duration-controls {
     display: flex;
-    justify-content: space-between;
-    margin-top: 2px;
-    font-size: 0.66rem;
-    color: var(--text-muted, #888);
+    flex: 1;
+    align-items: center;
+    gap: 5px;
+    min-width: 165px;
   }
-  .pw-chip-row {
-    display: flex;
+  .pw-duration-slider {
+    flex: 1;
+    min-width: 70px;
+  }
+  .pw-icon-row {
+    display: inline-flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
   }
-  .pw-chip {
-    min-height: 30px;
-    padding: 5px 10px;
+  .pw-ratio-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
     border: 1px solid var(--border-color, #444);
-    border-radius: 8px;
+    border-radius: 7px;
     background: transparent;
     color: var(--text-primary, #eee);
-    font-size: 0.77rem;
-    font-family: inherit;
     cursor: pointer;
   }
-  .pw-chip:hover:not(:disabled) {
+  .pw-ratio-btn:hover:not(:disabled) {
     border-color: var(--accent-color, #7c3aed);
   }
-  .pw-chip.active {
+  .pw-ratio-btn.active {
     background: var(--accent-color, #7c3aed);
     border-color: var(--accent-color, #7c3aed);
     color: #fff;
   }
-  .pw-chip:disabled {
+  .pw-ratio-btn:disabled {
     opacity: 0.55;
     cursor: not-allowed;
   }
+  .pw-ratio-icon {
+    display: block;
+    box-sizing: border-box;
+    border: 1.5px solid currentColor;
+    border-radius: 2px;
+  }
+  .pw-title-with-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
   .pw-counts {
-    font-size: 0.68rem;
-    line-height: 1.35;
+    font-size: 0.65rem;
+    line-height: 1.3;
+    text-align: right;
     color: var(--text-muted, #888);
   }
   .pw-add-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 10px;
+    gap: 5px;
+    margin-bottom: 8px;
   }
   .pw-add-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
     border: 1px dashed var(--border-color, #444);
     border-radius: 8px;
-    font-size: 0.77rem;
     color: var(--text-primary, #eee);
     cursor: pointer;
   }
@@ -1368,18 +1556,18 @@ const PW_STYLES = `
   .pw-ref-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 5px;
     margin: 0;
     padding: 0;
     list-style: none;
   }
   .pw-ref-row {
     display: flex;
-    gap: 10px;
+    gap: 7px;
     min-width: 0;
-    padding: 8px;
+    padding: 6px;
     border: 1px solid var(--border-color, #333);
-    border-radius: 10px;
+    border-radius: 8px;
     background: var(--bg-secondary, #1a1a1a);
   }
   .pw-ref-row.unused {
@@ -1387,13 +1575,13 @@ const PW_STYLES = `
   }
   .pw-ref-preview {
     display: flex;
-    flex: 0 0 44px;
+    flex: 0 0 34px;
     align-items: center;
     justify-content: center;
-    width: 44px;
-    height: 44px;
+    width: 34px;
+    height: 34px;
     overflow: hidden;
-    border-radius: 6px;
+    border-radius: 5px;
     background: #000;
     color: var(--text-muted, #888);
   }
@@ -1407,18 +1595,18 @@ const PW_STYLES = `
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     min-width: 0;
   }
   .pw-ref-top {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
   }
   .pw-ref-tag {
     flex-shrink: 0;
-    font-size: 0.72rem;
+    font-size: 0.67rem;
     font-weight: 600;
     white-space: nowrap;
     color: var(--accent-2, #60a5fa);
@@ -1426,38 +1614,49 @@ const PW_STYLES = `
   .pw-ref-name {
     flex: 1;
     min-width: 0;
-    padding: 4px 6px;
-    font-size: 0.73rem;
+    height: 24px;
+    padding: 2px 5px;
+    font-size: 0.7rem;
+    line-height: 1.2;
   }
   .pw-ref-uploading {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: 0.71rem;
+    font-size: 0.68rem;
     color: var(--text-muted, #888);
   }
   .pw-ref-controls {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
+  }
+  .pw-ref-role-wrap {
+    display: inline-flex;
+    flex: 1;
+    align-items: center;
+    gap: 4px;
+    min-width: 100px;
+    color: var(--text-muted, #888);
   }
   .pw-ref-role {
     flex: 1;
-    min-width: 92px;
-    padding: 4px 6px;
-    font-size: 0.73rem;
+    min-width: 0;
+    height: 24px;
+    padding: 2px 4px;
+    font-size: 0.7rem;
   }
   .pw-ref-buttons {
     display: inline-flex;
-    gap: 3px;
+    gap: 2px;
   }
   .pw-icon-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 28px;
-    height: 28px;
+    width: 25px;
+    height: 25px;
     padding: 0;
     border: 1px solid var(--border-color, #444);
     border-radius: 6px;
@@ -1475,39 +1674,92 @@ const PW_STYLES = `
   }
   .pw-ref-note {
     margin: 0;
-    font-size: 0.67rem;
+    font-size: 0.64rem;
     color: var(--text-muted, #888);
   }
   .pw-inline-error {
-    margin: 8px 0 0;
-    padding: 8px 10px;
+    margin: 6px 0 0;
+    padding: 6px 8px;
     border: 1px solid rgba(239, 68, 68, 0.3);
     border-radius: 8px;
     background: rgba(239, 68, 68, 0.1);
     color: #f87171;
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     line-height: 1.4;
+  }
+  .pw-advanced summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 24px;
+    list-style: none;
+    cursor: pointer;
+  }
+  .pw-advanced summary::-webkit-details-marker {
+    display: none;
+  }
+  .pw-advanced-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.79rem;
+    font-weight: 600;
+    color: var(--text-primary, #eee);
+  }
+  .pw-advanced-current {
+    margin-left: auto;
+    overflow-wrap: anywhere;
+    text-align: right;
+    font-size: 0.65rem;
+    color: var(--text-muted, #888);
+  }
+  .pw-advanced-chevron {
+    flex-shrink: 0;
+    color: var(--text-muted, #888);
+    transition: transform 0.15s ease;
+  }
+  .pw-advanced[open] .pw-advanced-chevron {
+    transform: rotate(180deg);
+  }
+  .pw-advanced-body {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-color, #333);
+  }
+  .pw-compact-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .pw-label {
+    display: block;
+    font-size: 0.71rem;
+    font-weight: 500;
+    color: var(--text-secondary, #bbb);
   }
   .pw-generate-block {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
     margin-top: 2px;
   }
   .pw-generate-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
+    gap: 7px;
     width: 100%;
-    min-height: 44px;
-    padding: 10px 14px;
+    min-height: 38px;
+    padding: 8px 12px;
     border: none;
-    border-radius: 10px;
+    border-radius: 9px;
     background: var(--accent-color, #7c3aed);
     color: #fff;
     font-family: inherit;
-    font-size: 0.88rem;
+    font-size: 0.82rem;
     font-weight: 600;
     cursor: pointer;
     transition: opacity 0.15s ease;
@@ -1521,7 +1773,7 @@ const PW_STYLES = `
   }
   .pw-queue {
     margin: 0;
-    font-size: 0.72rem;
+    font-size: 0.67rem;
     text-align: center;
     color: var(--text-muted, #888);
   }
@@ -1529,13 +1781,13 @@ const PW_STYLES = `
     display: flex;
     align-items: flex-start;
     gap: 8px;
-    margin-top: 12px;
-    padding: 10px 12px;
+    margin-top: 9px;
+    padding: 8px 10px;
     border: 1px solid rgba(239, 68, 68, 0.35);
     border-radius: 8px;
     background: rgba(239, 68, 68, 0.1);
     color: #f87171;
-    font-size: 0.78rem;
+    font-size: 0.74rem;
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
@@ -1544,42 +1796,44 @@ const PW_STYLES = `
     margin-top: 1px;
   }
   .pw-result-card {
-    margin-top: 14px;
+    margin-top: 10px;
   }
   .pw-result-card .grok-card-title {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
   }
   .pw-result-meta {
-    font-size: 0.68rem;
-    color: var(--text-muted, #888);
     overflow-wrap: anywhere;
+    font-size: 0.63rem;
+    color: var(--text-muted, #888);
   }
   .pw-result-text {
     width: 100%;
-    min-height: 170px;
-    line-height: 1.5;
+    min-height: 140px;
+    font-size: 0.78rem;
+    line-height: 1.45;
   }
   .pw-result-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 10px;
+    align-items: center;
+    gap: 5px;
+    margin-top: 7px;
   }
   .pw-action-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    min-height: 34px;
-    padding: 7px 11px;
+    gap: 5px;
+    min-height: 30px;
+    padding: 5px 9px;
     border: 1px solid var(--border-color, #444);
-    border-radius: 8px;
+    border-radius: 7px;
     background: transparent;
     color: var(--text-primary, #eee);
     font-family: inherit;
-    font-size: 0.78rem;
+    font-size: 0.73rem;
     cursor: pointer;
     transition: border-color 0.15s ease, background 0.15s ease;
   }
@@ -1591,31 +1845,42 @@ const PW_STYLES = `
     opacity: 0.45;
     cursor: not-allowed;
   }
+  .pw-action-btn.pw-action-icon {
+    width: 32px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0;
+  }
+  .pw-action-btn.pw-send-toggle {
+    width: auto;
+    gap: 2px;
+    padding: 0 6px;
+  }
   .pw-send {
     position: relative;
   }
   .pw-send-menu {
     position: absolute;
-    top: calc(100% + 6px);
+    top: calc(100% + 4px);
     left: 0;
     z-index: 20;
     display: flex;
     flex-direction: column;
-    min-width: 170px;
-    padding: 4px;
+    min-width: 160px;
+    padding: 3px;
     border: 1px solid var(--border-color, #444);
-    border-radius: 10px;
+    border-radius: 9px;
     background: var(--bg-card, #1e1e1e);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   }
   .pw-send-item {
-    padding: 8px 10px;
+    padding: 6px 8px;
     border: none;
-    border-radius: 7px;
+    border-radius: 6px;
     background: transparent;
     color: var(--text-primary, #eee);
     font-family: inherit;
-    font-size: 0.78rem;
+    font-size: 0.74rem;
     text-align: left;
     cursor: pointer;
   }
@@ -1623,7 +1888,10 @@ const PW_STYLES = `
     background: rgba(124, 58, 237, 0.15);
   }
   .pw-negative {
-    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 7px;
   }
   .pw-spin {
     animation: pw-spin 1s linear infinite;
@@ -1634,16 +1902,17 @@ const PW_STYLES = `
   }
   @media (max-width: 520px) {
     .pw-ref-row {
-      gap: 8px;
+      gap: 6px;
+      padding: 5px;
     }
     .pw-ref-preview {
-      flex-basis: 36px;
-      width: 36px;
-      height: 36px;
+      flex-basis: 30px;
+      width: 30px;
+      height: 30px;
     }
-    .pw-result-actions {
-      flex-direction: column;
-      align-items: stretch;
+    .pw-icon-btn {
+      width: 30px;
+      height: 30px;
     }
     .pw-send-menu {
       right: 0;
