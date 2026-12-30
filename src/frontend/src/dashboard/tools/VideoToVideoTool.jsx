@@ -104,9 +104,9 @@ const creationMimeType = (blob, filename, kind) => {
   if (!allowed) return null
   const mime = (blob?.type || '').toLowerCase()
   if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') {
-    if (mime === 'image/jpg') return 'image/jpeg'
-    if (mime === 'audio/mp3') return 'audio/mpeg'
-    return allowed.has(mime) ? mime : null
+    const normalized =
+      mime === 'image/jpg' ? 'image/jpeg' : mime === 'audio/mp3' ? 'audio/mpeg' : mime
+    return allowed.has(normalized) ? normalized : null
   }
   const ext = (filename.split('.').pop() || '').toLowerCase()
   return CREATION_EXTENSION_MIME[kind][ext] || null
@@ -589,6 +589,10 @@ export default function VideoToVideoTool({
     if (picked.length === 0) return
     setMediaPickerKind(null)
     const current = referencesRef.current
+    if (kind === 'audios' && current.images.length + current.videos.length === 0) {
+      setError('Reference audio requires at least one reference image or video')
+      return
+    }
     const total = current.images.length + current.videos.length + current.audios.length
     const typeLimit = referenceKinds[kind]
     const roomByType = typeLimit.max - current[kind].length
@@ -609,6 +613,11 @@ export default function VideoToVideoTool({
     const files = []
     let failed = 0
     let unsupported = 0
+    let oversized = 0
+    let acceptedBytes = [...current.images, ...current.videos, ...current.audios].reduce(
+      (sum, ref) => sum + (ref.file?.size || 0),
+      0
+    )
     let skipped = 0
     for (let index = 0; index < picked.length; index++) {
       if (files.length >= room) {
@@ -635,6 +644,11 @@ export default function VideoToVideoTool({
           unsupported += 1
           continue
         }
+        if (acceptedBytes + (blob.size || 0) > h3Config.max_reference_raw_bytes) {
+          oversized += 1
+          continue
+        }
+        acceptedBytes += blob.size || 0
         files.push(new File([blob], filename, { type }))
       } catch (err) {
         failed += 1
@@ -663,6 +677,11 @@ export default function VideoToVideoTool({
         `${unsupported} creation${unsupported === 1 ? '' : 's'} ignored (unsupported format)`
       )
     }
+    if (oversized > 0) {
+      warnings.push(
+        `${oversized} creation${oversized === 1 ? '' : 's'} ignored (reference media is too large)`
+      )
+    }
     if (warnings.length > 0) {
       const message = warnings.join('; ')
       if (files.length > 0) {
@@ -671,7 +690,12 @@ export default function VideoToVideoTool({
         setError(message)
       }
     }
-  }, [addReferences, h3Config.max_reference_total, referenceKinds])
+  }, [
+    addReferences,
+    h3Config.max_reference_raw_bytes,
+    h3Config.max_reference_total,
+    referenceKinds,
+  ])
 
   const handleMediaSelect = useCallback(
     (item) => {
@@ -682,8 +706,14 @@ export default function VideoToVideoTool({
   )
 
   // Dashboard hand-off: MyMedia / Gallery "Use in tool" sends { item, workflow }.
+  const pendingImportRef = useRef(null)
   useEffect(() => {
-    if (!pendingImport) return
+    if (!pendingImport) {
+      pendingImportRef.current = null
+      return
+    }
+    if (pendingImportRef.current === pendingImport) return
+    pendingImportRef.current = pendingImport
     const item = pendingImport.item || pendingImport
     if (item) handleMediaSelect(item)
     if (onImportConsumed) onImportConsumed()

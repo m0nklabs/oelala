@@ -87,6 +87,39 @@ vi.mock('../MyMediaTool', () => ({
         >
           mock-add-first-bad
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                filename: 'huge.png',
+                url: '/media/huge.png',
+                type: 'image',
+              },
+              {
+                filename: 'creation-a.png',
+                url: '/media/creation-a.png',
+                type: 'image',
+              },
+            ])
+          }
+        >
+          mock-add-oversized-first
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onSelectItems([
+              {
+                filename: 'cross.mp4',
+                url: '/media/cross.mp4',
+                type: 'video',
+              },
+            ])
+          }
+        >
+          mock-add-alias-cross
+        </button>
       </>
     )
   },
@@ -124,6 +157,11 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     apiFetch.mockReset()
     apiFetch.mockImplementation(async (url) => {
       if (typeof url === 'string' && url.startsWith('/media/')) {
+        if (url === '/media/huge.png') {
+          const blob = new Blob(['media'], { type: 'image/png' })
+          Object.defineProperty(blob, 'size', { value: 191 * 1024 * 1024 })
+          return { ok: true, blob: async () => blob }
+        }
         // creation-a has a real Content-Type (primary MIME path); creation-b
         // comes back as octet-stream (extension fallback); bad.png is served
         // with an unsupported MIME despite its supported extension.
@@ -133,6 +171,7 @@ describe('VideoToVideoTool H3 reference inputs', () => {
             '/media/creation-a.mp4': 'video/mp4',
             '/media/creation-a.wav': 'audio/wav',
             '/media/bad.png': 'image/gif',
+            '/media/cross.mp4': 'image/jpg',
           }[url] || 'application/octet-stream'
         return {
           ok: true,
@@ -427,5 +466,117 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     await new Promise((resolve) => setTimeout(resolve, 25))
     expect(mediaCalls).toBe(3)
     expect(screen.getByText('2/12 files')).toBeTruthy()
+  })
+
+  it('skips an oversized creation and keeps scanning for a valid pick', async () => {
+    const { container } = render(<VideoToVideoTool />)
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(8))
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference images from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-oversized-first' }))
+
+    await waitFor(() => expect(screen.getByText('9/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Picture 9').length).toBeGreaterThan(0)
+    expect(
+      screen.getByText(/1 creation ignored \(reference media is too large\)/)
+    ).toBeTruthy()
+    expect(screen.queryByText(/maximum 9 reference images/)).toBeNull()
+    const mediaFetches = apiFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/media/')
+    )
+    expect(mediaFetches).toHaveLength(2)
+  })
+
+  it('rejects cross-kind MIME aliases', async () => {
+    render(<VideoToVideoTool />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Select reference videos from My Creations/i })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'mock-add-alias-cross' }))
+
+    await waitFor(() =>
+      expect(screen.getByText(/1 creation ignored \(unsupported format\)/)).toBeTruthy()
+    )
+    expect(screen.queryByText('Video 1')).toBeNull()
+    expect(screen.getByText('0/12 files')).toBeTruthy()
+  })
+
+  it('rejects an audio creation import without a visual reference', async () => {
+    const onImportConsumed = vi.fn()
+    render(
+      <VideoToVideoTool
+        pendingImport={{
+          item: { filename: 'handoff.wav', url: '/media/handoff.wav', type: 'audio' },
+        }}
+        onImportConsumed={onImportConsumed}
+      />
+    )
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Reference audio requires at least one reference image or video/)
+      ).toBeTruthy()
+    )
+    expect(screen.queryByText('Audio 1')).toBeNull()
+    const mediaFetches = apiFetch.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/media/')
+    )
+    expect(mediaFetches).toHaveLength(0)
+  })
+
+  it('imports an image creation through the dashboard hand-off', async () => {
+    const onImportConsumed = vi.fn()
+    render(
+      <VideoToVideoTool
+        pendingImport={{
+          item: { filename: 'handoff.png', url: '/media/handoff.png', type: 'image' },
+        }}
+        onImportConsumed={onImportConsumed}
+      />
+    )
+
+    await waitFor(() => expect(screen.getByText('1/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Picture 1').length).toBeGreaterThan(0)
+    expect(onImportConsumed).toHaveBeenCalled()
+
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Use <Picture 1>' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.input_images).toHaveLength(1)
+    expect(payload.input_images[0]).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('imports an audio creation through the dashboard hand-off after a visual reference', async () => {
+    const onImportConsumed = vi.fn()
+    const { container, rerender } = render(
+      <VideoToVideoTool pendingImport={null} onImportConsumed={onImportConsumed} />
+    )
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
+
+    rerender(
+      <VideoToVideoTool
+        pendingImport={{
+          item: { filename: 'handoff.wav', url: '/media/handoff.wav', type: 'audio' },
+        }}
+        onImportConsumed={onImportConsumed}
+      />
+    )
+
+    await waitFor(() => expect(screen.getByText('2/12 files')).toBeTruthy())
+    expect(screen.getAllByText('Audio 1').length).toBeGreaterThan(0)
+
+    const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
+    fireEvent.change(prompt, { target: { value: 'Use <Audio 1>' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Reference Video/i }))
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    const payload = generateMock.mock.calls[0][0]
+    expect(payload.input_audios).toHaveLength(1)
+    expect(payload.input_audios[0]).toMatch(/^data:audio\/wav;base64,/)
+    expect(payload.input_videos).toHaveLength(0)
   })
 })
