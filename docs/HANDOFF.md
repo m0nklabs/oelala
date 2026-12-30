@@ -102,6 +102,13 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
     references, regenerates only that scene (with its per-scene LoRAs/continuity settings) and
     re-stitches the sequence. The result card lets you edit a scene's prompt and regenerate it;
     the other scenes must be completed and the sequence must not be active.
+  - Sequence scenes accept per-scene reference media overrides: `input_images`,
+    `input_videos` and `input_audios` are `null` to inherit the shared list, or a list to
+    override that kind for the scene (`[]` explicitly removes it). Effective references are
+    normalized and validated per scene with the R2V limits; sequence state stays media-free, so
+    regeneration takes the client's resupplied effective references. The sequence editor has a
+    compact per-scene media row (icon add buttons, chips and override/reset) that defaults to
+    "using shared references".
 
 ## 3. Verified numbers (A40, 768×1344, 124 frames, same prompt/seed)
 

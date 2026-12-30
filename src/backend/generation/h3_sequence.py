@@ -1,9 +1,10 @@
 """MiniMax-H3 multi-scene sequence helpers.
 
-The sequence manager dispatches each scene through the regular R2V adapter, so
-all scenes share the same reference media, model settings and credit handling.
-This module holds the pure parts: request/state validation, frame snapping,
-persistent sequence state, and ffmpeg stitching.
+The sequence manager dispatches each scene through the regular R2V adapter.
+Scenes inherit the shared sequence reference media unless they override it
+with their own images/videos/audio; model settings and credit handling are
+shared. This module holds the pure parts: request/state validation, frame
+snapping, persistent sequence state, and ffmpeg stitching.
 """
 
 from __future__ import annotations
@@ -43,6 +44,14 @@ class H3SequenceSceneInput(BaseModel):
     loras: Optional[list[LoraStackItem]] = None
     # None inherits the sequence-level default.
     continue_from_previous_frame: Optional[bool] = None
+    # None inherits the sequence-level reference media for that kind; a list
+    # overrides it for this scene ([] explicitly uses none of that kind).
+    input_images: Optional[list[str]] = None
+    input_videos: Optional[list[str]] = None
+    input_audios: Optional[list[str]] = None
+    # Legacy singular aliases; normalize_minimax_h3_references merges them.
+    input_video: Optional[str] = None
+    input_audio: Optional[str] = None
 
     @field_validator("duration_seconds")
     @classmethod
@@ -153,6 +162,38 @@ def normalize_h3_sequence_scene_references(
     )
 
 
+def resolve_h3_sequence_scene_references(
+    scene: Optional[H3SequenceSceneInput],
+    images: list[str],
+    videos: list[str],
+    audios: list[str],
+) -> Tuple[list[str], list[str], list[str]]:
+    """Resolve and normalize the effective references for one scene.
+
+    A field left at ``None`` inherits the sequence-level list; a list overrides
+    that kind for the scene (``[]`` explicitly removes it). Raises
+    ``ValueError`` when the effective set violates the H3 reference-to-video
+    limits or has no visual reference.
+    """
+    if scene is None:
+        return images, videos, audios
+    if (
+        scene.input_images is None
+        and scene.input_videos is None
+        and scene.input_audios is None
+        and scene.input_video is None
+        and scene.input_audio is None
+    ):
+        return images, videos, audios
+    return _normalize_sequence_references(
+        input_images=images if scene.input_images is None else scene.input_images,
+        input_videos=videos if scene.input_videos is None else scene.input_videos,
+        input_audios=audios if scene.input_audios is None else scene.input_audios,
+        input_video=scene.input_video,
+        input_audio=scene.input_audio,
+    )
+
+
 def validate_h3_sequence_request(
     req: H3SequenceRequest,
 ) -> Tuple[list[str], list[str], list[str], list[dict[str, Any]]]:
@@ -190,6 +231,11 @@ def validate_h3_sequence_request(
         input_video=req.input_video,
         input_audio=req.input_audio,
     )
+    for idx, scene in enumerate(req.scenes):
+        try:
+            resolve_h3_sequence_scene_references(scene, images, videos, audios)
+        except ValueError as exc:
+            raise ValueError(f"Scene {idx + 1}: {exc}") from exc
 
     scenes = [
         {

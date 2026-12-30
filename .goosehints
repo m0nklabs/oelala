@@ -259,6 +259,17 @@ When touching an area, read its detail-skill:
   in `new_sequence_state` for legacy-safe regeneration.
   Evidence: PR #391, 2026-12-30.
 
+- **H3 per-scene reference media**: a scene's `input_images`/`input_videos`/`input_audios` are
+  tri-state per field — `None` inherits the sequence-level list, a list overrides that kind for
+  the scene (`[]` explicitly uses none). Resolve the effective set with
+  `resolve_h3_sequence_scene_references` (normalizes and enforces the R2V limits); validate it
+  per scene in `validate_h3_sequence_request`, and resolve it again in `_run_h3_sequence` and
+  `_h3_sequence_estimate_credits`. Never persist references in sequence state: regeneration
+  still takes the client's resupplied effective references. The frontend omits per-scene fields
+  for inheriting scenes, copies the shared media on override, and guards regeneration with the
+  scene's effective references.
+  Evidence: issue #400, 2026-12-30.
+
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
   `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a

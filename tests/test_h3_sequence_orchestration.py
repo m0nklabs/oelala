@@ -363,6 +363,49 @@ def test_sequence_scene_request_applies_scene_lora_override_and_inheritance():
     assert [lora.name for lora in legacy_req.loras] == ["lora-b"]
 
 
+def test_sequence_estimate_uses_per_scene_media_overrides(monkeypatch):
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                input_images=[_image(7)],
+                input_videos=[],
+                input_audios=[],
+            ),
+        ],
+        input_images=[_image(0)],
+        input_videos=["data:video/mp4;base64,AAAA"],
+        adapter_hint="minimax-h3-cloud-r2v",
+    )
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+    seen = []
+
+    class FakeAdapter:
+        def cost(self, scene_req):
+            seen.append(scene_req)
+            return 3
+
+    router = SimpleNamespace(
+        resolve_adapter=lambda _scene_req: FakeAdapter(),
+        validate_controls=lambda scene_req, _adapter: scene_req,
+    )
+    monkeypatch.setattr(app_module, "_v2_gen_router", router)
+
+    total = app_module._h3_sequence_estimate_credits(
+        req, scenes, images, videos, audios
+    )
+
+    assert total == 6
+    assert seen[0].input_images == images
+    assert seen[0].input_videos == videos
+    assert seen[0].input_audios == audios
+    assert seen[1].input_images == [_image(7)]
+    assert seen[1].input_videos == []
+    assert seen[1].input_audios == []
+
+
 def test_sequence_endpoint_accepts_model_variant(endpoint_env):
     client, _store, _check_calls = endpoint_env
     response = client.post(
@@ -408,6 +451,62 @@ def test_sequence_endpoint_accepts_per_scene_loras(endpoint_env):
             None,
             [],
         ]
+
+
+def test_sequence_endpoint_accepts_per_scene_media_overrides(endpoint_env):
+    client, store, _check_calls = endpoint_env
+    payload = {
+        "scenes": [
+            {"prompt": "Scene one", "duration_seconds": 5},
+            {
+                "prompt": "Scene two",
+                "duration_seconds": 5,
+                "input_images": [_image(3)],
+                "input_videos": [],
+                "input_audios": [],
+            },
+        ],
+        "input_images": [_image(0)],
+        "input_videos": ["data:video/mp4;base64,AAAA"],
+    }
+
+    response = client.post("/v2/h3/sequence", json=payload)
+    assert response.status_code == 200, response.text
+    sequence_id = response.json()["sequence_id"]
+    fetched = client.get(f"/v2/h3/sequence/{sequence_id}")
+    assert fetched.status_code == 200
+
+    state = store.get(sequence_id, "user-1")
+    raw = json.dumps(state)
+    assert "input_images" not in raw
+    assert "data:image" not in raw
+    for scene in state["scenes"]:
+        assert "input_images" not in scene
+        assert "input_videos" not in scene
+        assert "input_audios" not in scene
+
+
+def test_sequence_endpoint_maps_per_scene_reference_errors_to_400(endpoint_env):
+    client, _store, _check_calls = endpoint_env
+    response = client.post(
+        "/v2/h3/sequence",
+        json={
+            "scenes": [
+                {"prompt": "Scene one", "duration_seconds": 5},
+                {
+                    "prompt": "Scene two",
+                    "duration_seconds": 5,
+                    "input_images": [_image(i) for i in range(10)],
+                },
+            ],
+            "input_images": [_image(0)],
+        },
+    )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail.startswith("Scene 2: ")
+    assert "at most 9 reference images" in detail
 
 
 def test_sequence_endpoints_expose_continue_flag_and_eta(endpoint_env):
@@ -811,6 +910,66 @@ async def test_runner_dispatches_resolved_per_scene_loras(runner_env, monkeypatc
         None,
         [],
     ]
+
+
+@pytest.mark.asyncio
+async def test_runner_dispatches_per_scene_media_overrides(runner_env, monkeypatch):
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    shared_video = "data:video/mp4;base64,AAAA"
+    shared_audio = "data:audio/wav;base64,AAAA"
+    req = H3SequenceRequest(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                input_images=[_image(7)],
+                input_videos=[],
+                input_audios=[],
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene three", duration_seconds=5, input_images=[]
+            ),
+        ],
+        input_images=[_image(0)],
+        input_videos=[shared_video],
+        input_audios=[shared_audio],
+        adapter_hint="minimax-h3-cloud-r2v",
+    )
+    sequence_id = _seed_state(runner_env, req)
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    calls = []
+    user = _make_user()
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            index = len(calls) + 1
+            calls.append(scene_req)
+            prompt_id = f"pid-media-{index}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{index}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    await app_module._run_h3_sequence(sequence_id, user, req, images, videos, audios)
+
+    assert len(calls) == 3
+    assert calls[0].input_images == images
+    assert calls[0].input_videos == videos
+    assert calls[0].input_audios == audios
+    assert calls[1].input_images == [_image(7)]
+    assert calls[1].input_videos == []
+    assert calls[1].input_audios == []
+    assert calls[2].input_images == []
+    assert calls[2].input_videos == videos
+    assert calls[2].input_audios == audios
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert "data:image" not in json.dumps(state)
+    assert "input_images" not in json.dumps(state)
 
 
 async def _fake_finalize(sequence_id, user):
@@ -2053,6 +2212,47 @@ async def test_regenerate_scene_task_dispatches_only_target_and_stitches(
     )
     assert state["progress"]["completed_scenes"] == 3
     assert state["progress"]["completed_duration_seconds"] == 15.0
+
+
+@pytest.mark.asyncio
+async def test_regenerate_scene_sends_resupplied_effective_references(
+    runner_env, monkeypatch
+):
+    req = _sequence_request([("Scene one", 5), ("Scene two", 5)])
+    sequence_id = _seed_state(runner_env, req)
+    _complete_seeded_scenes(runner_env, sequence_id, ("completed", "completed"))
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    calls = []
+    user = _make_user()
+    override_images = [_image(9)]
+    override_audios = ["data:audio/wav;base64,AAAA"]
+
+    class FakeRouter:
+        async def dispatch(self, scene_req, _user, **kwargs):
+            calls.append(scene_req)
+            prompt_id = "pid-regen-media-1"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/regenerated-scene.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+
+    await app_module._regenerate_h3_sequence_scene(
+        sequence_id, user, 1, override_images, [], override_audios
+    )
+
+    assert len(calls) == 1
+    assert calls[0].prompt == "Scene two"
+    assert calls[0].input_images == override_images
+    assert calls[0].input_videos == []
+    assert calls[0].input_audios == override_audios
+    state = runner_env.get(sequence_id)
+    assert state["status"] == "completed"
+    assert "data:image" not in json.dumps(state)
+    assert "input_images" not in json.dumps(state)
 
 
 @pytest.mark.asyncio

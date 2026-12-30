@@ -3,6 +3,7 @@ import { useTrackedObjectUrls } from '../../hooks/useObjectUrls'
 import {
   Upload, Video as VideoIcon, Image as ImageIcon,
   Loader2, Trash2, Check, Film, Wand2, Music, Plus,
+  ImagePlus, Images, RotateCcw, X,
 } from 'lucide-react'
 import InfoTooltip from '../../components/InfoTooltip'
 import { DEBUG } from '../../config'
@@ -143,6 +144,50 @@ const referenceKindsFor = (config) => ({
 })
 
 const EMPTY_REFERENCES = { images: [], videos: [], audios: [] }
+
+const sceneMediaInputId = (sceneId, kind) => `h3-scene-media-${sceneId}-${kind}`
+
+const SCENE_MEDIA_CHIP_STYLE = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  padding: '2px 6px',
+  borderRadius: '999px',
+  border: '1px solid var(--border-color)',
+  backgroundColor: 'var(--bg-primary)',
+  fontSize: '0.7rem',
+  color: 'var(--text-secondary)',
+}
+
+const SCENE_MEDIA_CHIP_REMOVE_STYLE = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  background: 'transparent',
+  border: 'none',
+  padding: 0,
+  marginLeft: '2px',
+  color: '#ff6b6b',
+  cursor: 'pointer',
+}
+
+const createInitialScenes = () => [
+  {
+    id: 1,
+    prompt: '',
+    durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds,
+    loras: null,
+    continueFromPreviousFrame: null,
+    references: null,
+  },
+  {
+    id: 2,
+    prompt: '',
+    durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds,
+    loras: null,
+    continueFromPreviousFrame: null,
+    references: null,
+  },
+]
 
 const MODEL_MODES = [
   { value: 'local', label: '🪟 Windows PC', desc: 'Reference-to-Video on your own Windows-PC ComfyUI' },
@@ -411,26 +456,17 @@ export default function VideoToVideoTool({
   const videoInputRef = useRef(null)
   const audioInputRef = useRef(null)
 
-  // Single-clip vs multi-scene sequence mode. Scenes share the references and
-  // settings above; each scene adds its own prompt and duration.
+  // Single-clip vs multi-scene sequence mode. Scenes inherit the references
+  // and settings above unless they override LoRAs or reference media.
   const [generationMode, setGenerationMode] = useState('single')
-  const [scenes, setScenes] = useState(() => [
-    {
-      id: 1,
-      prompt: '',
-      durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds,
-      loras: null,
-      continueFromPreviousFrame: null,
-    },
-    {
-      id: 2,
-      prompt: '',
-      durationSeconds: DEFAULT_H3_CONFIG.default_scene_seconds,
-      loras: null,
-      continueFromPreviousFrame: null,
-    },
-  ])
+  const [scenes, setScenes] = useState(createInitialScenes)
+  const scenesRef = useRef(scenes)
+  const commitScenes = useCallback((next) => {
+    scenesRef.current = next
+    setScenes(next)
+  }, [])
   const nextSceneIdRef = useRef(3)
+  const nextSceneRefIdRef = useRef(1)
   const [sequenceJob, setSequenceJob] = useState(null)
   const [continueFromPreviousFrame, setContinueFromPreviousFrame] = useState(false)
   // Which scene cards currently show their expanded per-scene LoRA editor,
@@ -461,6 +497,9 @@ export default function VideoToVideoTool({
 
   // Media picker (My Creations / gallery)
   const [mediaPickerKind, setMediaPickerKind] = useState(null)
+  // Scene id whose media is being picked for a per-scene override, or null for
+  // the shared reference cards.
+  const [mediaPickerSceneId, setMediaPickerSceneId] = useState(null)
 
   // Submit state
   const [error, setError] = useState('')
@@ -480,6 +519,8 @@ export default function VideoToVideoTool({
   const hasVisualReference = refImages.length + refVideos.length > 0
   const referenceKinds = useMemo(() => referenceKindsFor(h3Config), [h3Config])
   const sceneSeconds = useMemo(() => h3SceneDurationOptions(h3Config), [h3Config])
+  const pickerSceneIndex = scenes.findIndex((scene) => scene.id === mediaPickerSceneId)
+  const pickerSceneNumber = pickerSceneIndex >= 0 ? pickerSceneIndex + 1 : null
   const modeTiers = useMemo(
     () => h3Config.credit_tiers?.[modelMode] || [],
     [h3Config, modelMode]
@@ -549,8 +590,8 @@ export default function VideoToVideoTool({
         if (cancelled) return
         const next = mergeH3Config(data)
         setH3Config(next)
-        setScenes((prev) =>
-          prev.map((scene) =>
+        commitScenes(
+          scenesRef.current.map((scene) =>
             scene.durationSeconds === DEFAULT_H3_CONFIG.default_scene_seconds
               ? { ...scene, durationSeconds: next.default_scene_seconds }
               : scene
@@ -567,7 +608,7 @@ export default function VideoToVideoTool({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [commitScenes])
 
   // Restore a sequence after a page refresh. The backend remains the source of
   // truth; sessionStorage only keeps the id of the user's current sequence.
@@ -805,6 +846,7 @@ export default function VideoToVideoTool({
     const picked = Array.from(items || []).filter(Boolean)
     if (picked.length === 0) return
     setMediaPickerKind(null)
+    setMediaPickerSceneId(null)
     const current = referencesRef.current
     if (kind === 'audios' && current.images.length + current.videos.length === 0) {
       setError('Reference audio requires at least one reference image or video')
@@ -978,50 +1020,250 @@ export default function VideoToVideoTool({
 
   // ── Submit ─────────────────────────────────────────────────────────────
   const updateScene = (idx, changes) => {
-    setScenes((prev) =>
-      prev.map((scene, i) => (i === idx ? { ...scene, ...changes } : scene))
+    commitScenes(
+      scenesRef.current.map((scene, i) =>
+        i === idx ? { ...scene, ...changes } : scene
+      )
     )
   }
 
   const addScene = () => {
-    setScenes((prev) =>
-      prev.length >= h3Config.max_scenes
-        ? prev
-        : [
-            ...prev,
-            {
-              id: nextSceneIdRef.current++,
-              prompt: '',
-              durationSeconds: h3Config.default_scene_seconds,
-              loras: null,
-              continueFromPreviousFrame: null,
-            },
-          ]
-    )
+    const prev = scenesRef.current
+    if (prev.length >= h3Config.max_scenes) return
+    commitScenes([
+      ...prev,
+      {
+        id: nextSceneIdRef.current++,
+        prompt: '',
+        durationSeconds: h3Config.default_scene_seconds,
+        loras: null,
+        continueFromPreviousFrame: null,
+        references: null,
+      },
+    ])
   }
 
   const removeScene = (idx) => {
-    setScenes((prev) =>
-      prev.length <= h3Config.min_scenes
-        ? prev
-        : prev.filter((_, i) => i !== idx)
-    )
+    const prev = scenesRef.current
+    if (prev.length <= h3Config.min_scenes) return
+    commitScenes(prev.filter((_, i) => i !== idx))
   }
 
-  const readReferencePayload = async () => {
+  // ── Per-scene reference media overrides ─────────────────────────────────
+  const overrideSceneMedia = (idx) => {
+    const shared = referencesRef.current
+    updateScene(idx, {
+      references: {
+        images: shared.images.map((ref) => ({
+          file: ref.file,
+          id: nextSceneRefIdRef.current++,
+        })),
+        videos: shared.videos.map((ref) => ({
+          file: ref.file,
+          id: nextSceneRefIdRef.current++,
+        })),
+        audios: shared.audios.map((ref) => ({
+          file: ref.file,
+          id: nextSceneRefIdRef.current++,
+        })),
+      },
+    })
+    setError('')
+    setQueued(null)
+  }
+
+  const resetSceneMedia = (idx) => {
+    updateScene(idx, { references: null })
+    setError('')
+    setQueued(null)
+  }
+
+  const addSceneReferences = (idx, kind, fileList) => {
+    const files = Array.from(fileList || [])
+    if (!files.length) return
+    const scene = scenesRef.current[idx]
+    if (!scene?.references) return
+    const config = referenceKinds[kind]
+    const validFiles = files.filter(config.isSupported)
+    if (!validFiles.length) {
+      setError(`Scene ${idx + 1}: ${config.formatError}`)
+      return
+    }
+    const prev = scene.references
+    if (kind === 'audios' && prev.images.length + prev.videos.length === 0) {
+      setError(
+        `Scene ${idx + 1}: reference audio requires at least one reference image or video`
+      )
+      return
+    }
+    const total = prev.images.length + prev.videos.length + prev.audios.length
+    const roomByType = config.max - prev[kind].length
+    const roomByTotal = h3Config.max_reference_total - total
+    const room = Math.max(0, Math.min(roomByType, roomByTotal))
+    if (room <= 0) {
+      setError(
+        roomByType <= 0
+          ? `Scene ${idx + 1}: maximum ${config.max} ${config.label}`
+          : `Scene ${idx + 1}: maximum ${h3Config.max_reference_total} reference files in total`
+      )
+      return
+    }
+    const incoming = validFiles.slice(0, room)
+    const existingBytes = [...prev.images, ...prev.videos, ...prev.audios].reduce(
+      (sum, ref) => sum + (ref.file?.size || 0),
+      0
+    )
+    const incomingBytes = incoming.reduce((sum, file) => sum + (file.size || 0), 0)
+    if (existingBytes + incomingBytes > h3Config.max_reference_raw_bytes) {
+      setError(
+        `Scene ${idx + 1}: reference media is too large (limit ${h3Config.max_reference_raw_bytes / (1024 * 1024)} MB total)`
+      )
+      return
+    }
+    const accepted = incoming.map((file) => ({
+      file,
+      id: nextSceneRefIdRef.current++,
+    }))
+    const next = { ...prev, [kind]: [...prev[kind], ...accepted] }
+    commitScenes(
+      scenesRef.current.map((sceneItem, i) =>
+        i === idx ? { ...sceneItem, references: next } : sceneItem
+      )
+    )
+    setQueued(null)
+    const skipped = files.length - accepted.length
+    if (skipped > 0) {
+      const reason =
+        validFiles.length > accepted.length
+          ? roomByTotal < validFiles.length
+            ? `maximum ${h3Config.max_reference_total} files total`
+            : `maximum ${config.max} ${config.label}`
+          : 'unsupported format'
+      setError(
+        `Scene ${idx + 1}: ${skipped} file${skipped === 1 ? '' : 's'} ignored (${reason})`
+      )
+    } else {
+      setError('')
+    }
+  }
+
+  const removeSceneReference = (idx, kind, refIdx) => {
+    const scene = scenesRef.current[idx]
+    if (!scene?.references) return
+    const prev = scene.references
+    const remaining = prev[kind].filter((_, i) => i !== refIdx)
+    let next = { ...prev, [kind]: remaining }
+    let message = ''
+    if (
+      kind !== 'audios' &&
+      next.images.length === 0 &&
+      next.videos.length === 0 &&
+      next.audios.length > 0
+    ) {
+      next = { ...next, audios: [] }
+      message = 'Reference audio removed: audio requires an image or video reference'
+    }
+    commitScenes(
+      scenesRef.current.map((sceneItem, i) =>
+        i === idx ? { ...sceneItem, references: next } : sceneItem
+      )
+    )
+    setQueued(null)
+    setError(message)
+  }
+
+  // Convert My Creations picks into Files and add them to a scene override.
+  const handleSceneMediaSelectItems = async (sceneIdx, items, kind = null) => {
+    setMediaPickerKind(null)
+    setMediaPickerSceneId(null)
+    const picked = Array.from(items || []).filter(Boolean)
+    if (picked.length === 0) return
+    const filesByKind = { images: [], videos: [], audios: [] }
+    let failed = 0
+    let unsupported = 0
+    for (const item of picked) {
+      const itemKind = kind || creationKindFor(item)
+      const rawUrl = item.signed_url || item.url || ''
+      if (!rawUrl) {
+        failed += 1
+        continue
+      }
+      const fetchUrl = /^https?:/i.test(rawUrl)
+        ? rawUrl
+        : `/${rawUrl.replace(/^\//, '')}`
+      try {
+        const res = await apiFetch(fetchUrl)
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const blob = await res.blob()
+        const sourceFilename =
+          item.filename || rawUrl.split('/').pop()?.split('?')[0] || ''
+        const type = creationMimeType(blob, sourceFilename, itemKind)
+        if (!type) {
+          unsupported += 1
+          continue
+        }
+        const fallbackName =
+          itemKind === 'images'
+            ? 'source.png'
+            : itemKind === 'audios'
+              ? 'source.mp3'
+              : 'source.mp4'
+        filesByKind[itemKind].push(
+          new File([blob], sourceFilename || fallbackName, { type })
+        )
+      } catch (err) {
+        failed += 1
+        console.warn('⚠️ H3 scene media: could not load the picked creation', err)
+      }
+    }
+    for (const [itemKind, files] of Object.entries(filesByKind)) {
+      if (files.length > 0) addSceneReferences(sceneIdx, itemKind, files)
+    }
+    const warnings = []
+    if (failed > 0) {
+      warnings.push(
+        `${failed} creation${failed === 1 ? '' : 's'} could not be loaded`
+      )
+    }
+    if (unsupported > 0) {
+      warnings.push(
+        `${unsupported} creation${unsupported === 1 ? '' : 's'} ignored (unsupported format)`
+      )
+    }
+    if (warnings.length > 0) setError(warnings.join('; '))
+  }
+
+  const effectiveSceneReferences = useCallback((sceneIndex) => {
+    const override = scenesRef.current[sceneIndex]?.references
+    return override || referencesRef.current
+  }, [])
+
+  const readReferencesPayload = async (refs) => {
     const inputImages = []
-    for (const ref of refImages) {
+    for (const ref of refs.images) {
       inputImages.push(await readFileAsDataUrl(ref.file))
     }
     const inputVideos = []
-    for (const ref of refVideos) {
+    for (const ref of refs.videos) {
       inputVideos.push(await readFileAsDataUrl(ref.file))
     }
     const inputAudios = []
-    for (const ref of refAudios) {
+    for (const ref of refs.audios) {
       inputAudios.push(await readFileAsDataUrl(ref.file))
     }
     return { inputImages, inputVideos, inputAudios }
+  }
+
+  const readReferencePayload = () =>
+    readReferencesPayload({
+      images: refImages,
+      videos: refVideos,
+      audios: refAudios,
+    })
+
+  const closeMediaPicker = () => {
+    setMediaPickerKind(null)
+    setMediaPickerSceneId(null)
   }
 
   const closeSceneEditor = () => {
@@ -1040,7 +1282,8 @@ export default function VideoToVideoTool({
     if (!sequenceJob?.sequence_id || sequenceActive || regeneratingScene) return
     const trimmed = scenePromptDraft.trim()
     if (!trimmed) return
-    if (!hasVisualReference) {
+    const effectiveRefs = effectiveSceneReferences(scene.index)
+    if (effectiveRefs.images.length + effectiveRefs.videos.length === 0) {
       setSceneRegenerateError(
         'Add a reference image or video to regenerate this scene'
       )
@@ -1049,7 +1292,8 @@ export default function VideoToVideoTool({
     setRegeneratingScene(true)
     setSceneRegenerateError('')
     try {
-      const { inputImages, inputVideos, inputAudios } = await readReferencePayload()
+      const { inputImages, inputVideos, inputAudios } =
+        await readReferencesPayload(effectiveRefs)
       const res = await apiFetch(
         `/v2/h3/sequence/${sequenceJob.sequence_id}/scenes/${scene.index}/regenerate`,
         {
@@ -1209,6 +1453,27 @@ export default function VideoToVideoTool({
       setError(`Give scene ${emptyScene + 1} a prompt`)
       return
     }
+    for (let idx = 0; idx < scenes.length; idx += 1) {
+      const refs = scenes[idx].references ?? {
+        images: refImages,
+        videos: refVideos,
+        audios: refAudios,
+      }
+      if (refs.images.length + refs.videos.length === 0) {
+        setError(`Scene ${idx + 1} needs at least one reference image or video`)
+        return
+      }
+      if (
+        refs.images.length > h3Config.max_reference_images ||
+        refs.videos.length > h3Config.max_reference_videos ||
+        refs.audios.length > h3Config.max_reference_audios ||
+        refs.images.length + refs.videos.length + refs.audios.length >
+          h3Config.max_reference_total
+      ) {
+        setError(`Scene ${idx + 1}: ${referenceLimitMessage}`)
+        return
+      }
+    }
 
       submittingRef.current = true
       setError('')
@@ -1219,14 +1484,28 @@ export default function VideoToVideoTool({
     setSubmitting(true)
     try {
       const { inputImages, inputVideos, inputAudios } = await readReferencePayload()
+      const sceneOverridePayloads = await Promise.all(
+        scenes.map((scene) =>
+          scene.references ? readReferencesPayload(scene.references) : null
+        )
+      )
       const reqPayload = {
-        scenes: scenes.map((scene) => ({
-          prompt: scene.prompt.trim(),
-          duration_seconds: Number(scene.durationSeconds),
-          // null = inherit the global stack; [] = explicitly no LoRAs.
-          loras: scene.loras,
-          continue_from_previous_frame: scene.continueFromPreviousFrame,
-        })),
+        scenes: scenes.map((scene, idx) => {
+          const payloadScene = {
+            prompt: scene.prompt.trim(),
+            duration_seconds: Number(scene.durationSeconds),
+            // null = inherit the global stack; [] = explicitly no LoRAs.
+            loras: scene.loras,
+            continue_from_previous_frame: scene.continueFromPreviousFrame,
+          }
+          const override = sceneOverridePayloads[idx]
+          if (override) {
+            payloadScene.input_images = override.inputImages
+            payloadScene.input_videos = override.inputVideos
+            payloadScene.input_audios = override.inputAudios
+          }
+          return payloadScene
+        }),
         input_images: inputImages,
         input_videos: inputVideos,
         input_audios: inputAudios,
@@ -1449,7 +1728,10 @@ export default function VideoToVideoTool({
 
         <button
           type="button"
-          onClick={() => setMediaPickerKind('videos')}
+          onClick={() => {
+            setMediaPickerSceneId(null)
+            setMediaPickerKind('videos')
+          }}
           className="btn-secondary"
             disabled={
               refVideos.length >= h3Config.max_reference_videos ||
@@ -1504,15 +1786,17 @@ export default function VideoToVideoTool({
               }}
             >
               <h3 style={{ margin: 0 }}>
-                {mediaPickerKind === 'images'
-                  ? 'Select reference images'
-                  : mediaPickerKind === 'audios'
-                    ? 'Select reference audio'
-                    : 'Select reference videos'}
+                {mediaPickerSceneId != null
+                  ? `Select reference media${pickerSceneNumber ? ` for scene ${pickerSceneNumber}` : ''}`
+                  : mediaPickerKind === 'images'
+                    ? 'Select reference images'
+                    : mediaPickerKind === 'audios'
+                      ? 'Select reference audio'
+                      : 'Select reference videos'}
               </h3>
               <button
                 type="button"
-                onClick={() => setMediaPickerKind(null)}
+                onClick={closeMediaPicker}
                 aria-label="Close"
                 style={{
                   background: 'none',
@@ -1535,11 +1819,28 @@ export default function VideoToVideoTool({
                     ? 'image'
                     : mediaPickerKind === 'audios'
                       ? 'audio'
-                      : 'video'
+                      : mediaPickerKind === 'all'
+                        ? 'all'
+                        : 'video'
                 }
                 selectionMode
                 multiSelect
-                onSelectItems={(items) => handleMediaSelectItems(items, mediaPickerKind)}
+                onSelectItems={(items) => {
+                  if (mediaPickerSceneId != null) {
+                    const sceneIdx = scenesRef.current.findIndex(
+                      (scene) => scene.id === mediaPickerSceneId
+                    )
+                    if (sceneIdx >= 0) {
+                      handleSceneMediaSelectItems(
+                        sceneIdx,
+                        items,
+                        mediaPickerKind === 'all' ? null : mediaPickerKind
+                      )
+                    }
+                    return
+                  }
+                  handleMediaSelectItems(items, mediaPickerKind)
+                }}
               />
             </div>
           </div>
@@ -1654,7 +1955,10 @@ export default function VideoToVideoTool({
 
         <button
           type="button"
-          onClick={() => setMediaPickerKind('images')}
+          onClick={() => {
+            setMediaPickerSceneId(null)
+            setMediaPickerKind('images')
+          }}
           className="btn-secondary"
           disabled={
             refImages.length >= h3Config.max_reference_images ||
@@ -1754,7 +2058,10 @@ export default function VideoToVideoTool({
 
         <button
           type="button"
-          onClick={() => setMediaPickerKind('audios')}
+          onClick={() => {
+            setMediaPickerSceneId(null)
+            setMediaPickerKind('audios')
+          }}
           className="btn-secondary"
           disabled={
             !hasVisualReference ||
@@ -1814,7 +2121,7 @@ export default function VideoToVideoTool({
             <div className="grok-card-header">
                 <div className="grok-card-title">
                   Sequence Scenes
-                  <InfoTooltip text="Each scene is generated as its own H3 reference clip with the shared references above, in order. The backend stitches the clips into one video with ffmpeg when all scenes finish. Credits follow the configured adapter pricing; stitching itself is free." />
+                  <InfoTooltip text="Each scene is generated as its own H3 reference clip with the shared references above, or with its own per-scene media override, in order. The backend stitches the clips into one video with ffmpeg when all scenes finish. Credits follow the configured adapter pricing; stitching itself is free." />
                 </div>
                 <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                   {scenes.length}/{h3Config.max_scenes} scenes
@@ -1858,6 +2165,27 @@ export default function VideoToVideoTool({
                     scene.continueFromPreviousFrame === null
                       ? continueFromPreviousFrame
                       : scene.continueFromPreviousFrame
+                  const sceneReferences = scene.references
+                  const sceneReferenceTotal = sceneReferences
+                    ? sceneReferences.images.length +
+                      sceneReferences.videos.length +
+                      sceneReferences.audios.length
+                    : 0
+                  const sceneHasVisualReference = sceneReferences
+                    ? sceneReferences.images.length + sceneReferences.videos.length > 0
+                    : hasVisualReference
+                  const sceneImageLimitReached = sceneReferences
+                    ? sceneReferences.images.length >= h3Config.max_reference_images ||
+                      sceneReferenceTotal >= h3Config.max_reference_total
+                    : false
+                  const sceneVideoLimitReached = sceneReferences
+                    ? sceneReferences.videos.length >= h3Config.max_reference_videos ||
+                      sceneReferenceTotal >= h3Config.max_reference_total
+                    : false
+                  const sceneAudioLimitReached = sceneReferences
+                    ? sceneReferences.audios.length >= h3Config.max_reference_audios ||
+                      sceneReferenceTotal >= h3Config.max_reference_total
+                    : false
                 return (
                   <div
                     key={scene.id}
@@ -1931,7 +2259,7 @@ export default function VideoToVideoTool({
                       onChange={(e) => updateScene(idx, { prompt: e.target.value })}
                       rows={3}
                       disabled={sequenceActive}
-                      placeholder={`Describe scene ${idx + 1} using the shared <Picture N>, <Video N> and <Audio N> references.`}
+                      placeholder={`Describe scene ${idx + 1} using its <Picture N>, <Video N> and <Audio N> references.`}
                       style={{
                         width: '100%',
                         boxSizing: 'border-box',
@@ -2097,6 +2425,278 @@ export default function VideoToVideoTool({
                                 </div>
                               </div>
                             )}
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        style={{
+                          marginTop: '10px',
+                          paddingTop: '10px',
+                          borderTop: '1px solid var(--border-color)',
+                          opacity: sequenceActive ? 0.7 : 1,
+                        }}
+                      >
+                        {sceneReferences === null ? (
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                fontSize: '0.78rem',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              <ImageIcon size={14} aria-hidden="true" />
+                              Media — using shared references
+                              <InfoTooltip text="This scene uses the shared reference images, videos and audio above. Override it to give this scene its own media set." />
+                            </span>
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              aria-label={`Override media for scene ${idx + 1}`}
+                              title="Copy the shared references and override them for this scene"
+                              disabled={sequenceActive}
+                              onClick={() => overrideSceneMedia(idx)}
+                              style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
+                            >
+                              <ImagePlus size={14} /> Override for this scene
+                            </button>
+                          </div>
+                        ) : (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  fontSize: '0.78rem',
+                                  color: 'var(--text-muted)',
+                                }}
+                              >
+                                <ImageIcon size={14} aria-hidden="true" />
+                                Media — scene override
+                                <InfoTooltip text="This scene uses its own reference media instead of the shared references above. Picture/Video/Audio numbers in this scene's prompt refer to these lists." />
+                              </span>
+                              <span
+                                style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}
+                              >
+                                {sceneReferences.images.length}/{h3Config.max_reference_images} img ·{' '}
+                                {sceneReferences.videos.length}/{h3Config.max_reference_videos} vid ·{' '}
+                                {sceneReferences.audios.length}/{h3Config.max_reference_audios} aud
+                              </span>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                aria-label={`Use shared media for scene ${idx + 1}`}
+                                title="Reset this scene to the shared references"
+                                disabled={sequenceActive}
+                                onClick={() => resetSceneMedia(idx)}
+                                style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
+                              >
+                                <RotateCcw size={14} /> Use shared references
+                              </button>
+                            </div>
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              {sceneReferences.images.map((ref, refIdx) => (
+                                <span
+                                  key={ref.id}
+                                  title={ref.file?.name}
+                                  style={SCENE_MEDIA_CHIP_STYLE}
+                                >
+                                  <ImageIcon size={11} aria-hidden="true" />
+                                  Picture {refIdx + 1}
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove image ${refIdx + 1} from scene ${idx + 1}`}
+                                    title={`Remove ${ref.file?.name || 'reference image'}`}
+                                    disabled={sequenceActive}
+                                    onClick={() => removeSceneReference(idx, 'images', refIdx)}
+                                    style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
+                                  >
+                                    <X size={10} />
+                                  </button>
+                                </span>
+                              ))}
+                              {sceneReferences.videos.map((ref, refIdx) => (
+                                <span
+                                  key={ref.id}
+                                  title={ref.file?.name}
+                                  style={SCENE_MEDIA_CHIP_STYLE}
+                                >
+                                  <VideoIcon size={11} aria-hidden="true" />
+                                  Video {refIdx + 1}
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove video ${refIdx + 1} from scene ${idx + 1}`}
+                                    title={`Remove ${ref.file?.name || 'reference video'}`}
+                                    disabled={sequenceActive}
+                                    onClick={() => removeSceneReference(idx, 'videos', refIdx)}
+                                    style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
+                                  >
+                                    <X size={10} />
+                                  </button>
+                                </span>
+                              ))}
+                              {sceneReferences.audios.map((ref, refIdx) => (
+                                <span
+                                  key={ref.id}
+                                  title={ref.file?.name}
+                                  style={SCENE_MEDIA_CHIP_STYLE}
+                                >
+                                  <Music size={11} aria-hidden="true" />
+                                  Audio {refIdx + 1}
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove audio ${refIdx + 1} from scene ${idx + 1}`}
+                                    title={`Remove ${ref.file?.name || 'reference audio'}`}
+                                    disabled={sequenceActive}
+                                    onClick={() => removeSceneReference(idx, 'audios', refIdx)}
+                                    style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
+                                  >
+                                    <X size={10} />
+                                  </button>
+                                </span>
+                              ))}
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                aria-label={`Add image to scene ${idx + 1}`}
+                                title={
+                                  sceneImageLimitReached
+                                    ? `Scene ${idx + 1} reached the reference image or ${h3Config.max_reference_total}-file total limit`
+                                    : `Add a reference image for scene ${idx + 1} (${sceneReferences.images.length}/${h3Config.max_reference_images})`
+                                }
+                                disabled={sequenceActive || sceneImageLimitReached}
+                                onClick={() =>
+                                  document
+                                    .getElementById(sceneMediaInputId(scene.id, 'images'))
+                                    ?.click()
+                                }
+                                style={{ padding: '4px 6px' }}
+                              >
+                                <ImagePlus size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                aria-label={`Add video to scene ${idx + 1}`}
+                                title={
+                                  sceneVideoLimitReached
+                                    ? `Scene ${idx + 1} reached the reference video or ${h3Config.max_reference_total}-file total limit`
+                                    : `Add a reference video for scene ${idx + 1} (${sceneReferences.videos.length}/${h3Config.max_reference_videos})`
+                                }
+                                disabled={sequenceActive || sceneVideoLimitReached}
+                                onClick={() =>
+                                  document
+                                    .getElementById(sceneMediaInputId(scene.id, 'videos'))
+                                    ?.click()
+                                }
+                                style={{ padding: '4px 6px' }}
+                              >
+                                <VideoIcon size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                aria-label={`Add audio to scene ${idx + 1}`}
+                                title={
+                                  !sceneHasVisualReference
+                                    ? 'Add a reference image or video first'
+                                    : sceneAudioLimitReached
+                                      ? `Scene ${idx + 1} reached the reference audio or ${h3Config.max_reference_total}-file total limit`
+                                      : `Add reference audio for scene ${idx + 1} (${sceneReferences.audios.length}/${h3Config.max_reference_audios})`
+                                }
+                                disabled={
+                                  sequenceActive ||
+                                  !sceneHasVisualReference ||
+                                  sceneAudioLimitReached
+                                }
+                                onClick={() =>
+                                  document
+                                    .getElementById(sceneMediaInputId(scene.id, 'audios'))
+                                    ?.click()
+                                }
+                                style={{ padding: '4px 6px' }}
+                              >
+                                <Music size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                aria-label={`Pick media for scene ${idx + 1} from My Creations`}
+                                title={`Select reference media for scene ${idx + 1} from My Creations`}
+                                disabled={sequenceActive}
+                                onClick={() => {
+                                  setMediaPickerSceneId(scene.id)
+                                  setMediaPickerKind('all')
+                                }}
+                                style={{ padding: '4px 6px' }}
+                              >
+                                <Images size={14} />
+                              </button>
+                            </div>
+                            <input
+                              id={sceneMediaInputId(scene.id, 'images')}
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              multiple
+                              style={{ display: 'none' }}
+                              onChange={(e) => {
+                                addSceneReferences(idx, 'images', e.target.files)
+                                e.target.value = ''
+                              }}
+                            />
+                            <input
+                              id={sceneMediaInputId(scene.id, 'videos')}
+                              type="file"
+                              accept="video/*"
+                              multiple
+                              style={{ display: 'none' }}
+                              onChange={(e) => {
+                                addSceneReferences(idx, 'videos', e.target.files)
+                                e.target.value = ''
+                              }}
+                            />
+                            <input
+                              id={sceneMediaInputId(scene.id, 'audios')}
+                              type="file"
+                              accept="audio/*"
+                              multiple
+                              style={{ display: 'none' }}
+                              onChange={(e) => {
+                                addSceneReferences(idx, 'audios', e.target.files)
+                                e.target.value = ''
+                              }}
+                            />
                           </div>
                         )}
                       </div>
@@ -2540,6 +3140,15 @@ export default function VideoToVideoTool({
                 const sceneIndex = scene.index ?? idx
                 const sceneNumber = sceneIndex + 1
                 const isEditing = editingSceneIndex === sceneIndex
+                const sceneMediaReferences = scenes[sceneIndex]?.references ?? {
+                  images: refImages,
+                  videos: refVideos,
+                  audios: refAudios,
+                }
+                const sceneHasVisualReference =
+                  sceneMediaReferences.images.length +
+                    sceneMediaReferences.videos.length >
+                  0
                 return (
                   <div
                     key={sceneIndex}
@@ -2637,7 +3246,7 @@ export default function VideoToVideoTool({
                               sequenceActive ||
                               regeneratingScene ||
                               !scenePromptDraft.trim() ||
-                              !hasVisualReference
+                              !sceneHasVisualReference
                             }
                             onClick={() => handleRegenerateScene(scene)}
                             style={{ whiteSpace: 'nowrap' }}
@@ -2655,7 +3264,7 @@ export default function VideoToVideoTool({
                             Cancel
                           </button>
                         </div>
-                        {!hasVisualReference && (
+                        {!sceneHasVisualReference && (
                           <p
                             style={{
                               margin: '6px 0 0',
