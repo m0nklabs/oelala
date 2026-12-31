@@ -38,6 +38,7 @@ import { TOOL_IDS } from '../nav'
 
 const POLL_INTERVAL_MS = 1000
 const POLL_TIMEOUT_MS = 30 * 60 * 1000
+const REQUEST_TIMEOUT_MS = 30 * 1000
 const PENDING_JOB_STATUSES = ['queued', 'processing']
 const MIN_DURATION_S = 1
 const FALLBACK_MAX_DURATION_S = 15
@@ -96,6 +97,26 @@ const MEDIA_CONFIG = {
     tag: 'Audio',
     icon: Music,
   },
+}
+
+// Race a request against a deadline so a stalled modes GET, generate POST or
+// response body cannot leave the tool spinning forever (apiFetch has no
+// timeout of its own). Invalid/zero overrides fall back to the default.
+async function withDeadline(run, timeoutMs, message) {
+  const ms =
+    Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+      ? Number(timeoutMs)
+      : REQUEST_TIMEOUT_MS
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  try {
+    return await run(controller.signal)
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error(message)
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 const ROLE_OPTIONS = [
@@ -229,6 +250,7 @@ export default function PromptWriterTool({
   onSendToTool,
   pollIntervalMs = POLL_INTERVAL_MS,
   pollTimeoutMs = POLL_TIMEOUT_MS,
+  requestTimeoutMs = REQUEST_TIMEOUT_MS,
 }) {
   const mountedRef = useRef(true)
   const copyTimerRef = useRef(null)
@@ -308,16 +330,22 @@ export default function PromptWriterTool({
     setModesLoading(true)
     setModesError(null)
     try {
-      const res = await apiFetch('/v2/prompt-writer/modes')
-      if (!res.ok) {
-        const detail = await readErrorDetail(res, '')
-        throw new Error(
-          detail
-            ? `Could not load the H3 Prompt Writer modes: ${detail}`
-            : 'Could not load the H3 Prompt Writer modes.'
-        )
-      }
-      const data = await res.json()
+      const data = await withDeadline(
+        async (signal) => {
+          const res = await apiFetch('/v2/prompt-writer/modes', { signal })
+          if (!res.ok) {
+            const detail = await readErrorDetail(res, '')
+            throw new Error(
+              detail
+                ? `Could not load the H3 Prompt Writer modes: ${detail}`
+                : 'Could not load the H3 Prompt Writer modes.'
+            )
+          }
+          return res.json()
+        },
+        requestTimeoutMs,
+        'Could not load the H3 Prompt Writer modes: the request timed out.'
+      )
       const list = Array.isArray(data?.modes) ? data.modes.filter((mode) => mode && mode.id) : []
       if (!list.length) {
         throw new Error('No H3 Prompt Writer modes are configured on the backend.')
@@ -354,7 +382,7 @@ export default function PromptWriterTool({
     } finally {
       if (mountedRef.current) setModesLoading(false)
     }
-  }, [])
+  }, [requestTimeoutMs])
 
   useEffect(() => {
     loadModes()
@@ -661,14 +689,23 @@ export default function PromptWriterTool({
         refine_instruction: isRefine ? refineInstruction.trim() : null,
         base_prompt: isRefine ? promptText.trim() : null,
       }
-      const res = await apiFetch('/v2/prompt-writer/generate', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
-      if (!res.ok) {
-        throw new Error((await readErrorDetail(res, '')) || 'Could not start prompt generation.')
-      }
-      const data = await res.json()
+      const data = await withDeadline(
+        async (signal) => {
+          const res = await apiFetch('/v2/prompt-writer/generate', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+            signal,
+          })
+          if (!res.ok) {
+            throw new Error(
+              (await readErrorDetail(res, '')) || 'Could not start prompt generation.'
+            )
+          }
+          return res.json()
+        },
+        requestTimeoutMs,
+        'Prompt generation timed out while starting the job. Try again.'
+      )
       if (!data?.job_id) throw new Error('Prompt generation did not return a job id.')
       if (typeof data.queue_position === 'number') setQueuePosition(data.queue_position)
 
@@ -727,10 +764,11 @@ export default function PromptWriterTool({
       }
       if (!mountedRef.current) return
 
-      // The backend returns reference_analyses grouped by kind order (image,
-      // then video, then audio) and keeps request order inside each kind. Pair
-      // the visual references that were sent with their analysis record so the
-      // cards can show "analysed" / "not analysed" per reference.
+      // The backend returns one record per sent reference with its request tag
+      // (<Picture N>/<Video N>) and url. Match records by that tag (counting
+      // per kind in sent order, as the backend tags them), falling back to the
+      // url, so a missing or reordered record can never shift another
+      // reference's analysis onto a card.
       const recordsByKind = { image: [], video: [] }
       if (Array.isArray(finalResult.reference_analyses)) {
         for (const record of finalResult.reference_analyses) {
@@ -740,8 +778,18 @@ export default function PromptWriterTool({
         }
       }
       const completedAnalysis = {}
+      const sentCounters = { image: 0, video: 0 }
+      const usedRecords = new Set()
       for (const ref of visualSentRefs) {
-        const record = recordsByKind[ref.kind].shift()
+        sentCounters[ref.kind] += 1
+        const tag = `<${MEDIA_CONFIG[ref.kind].tag} ${sentCounters[ref.kind]}>`
+        const candidates = recordsByKind[ref.kind]
+        const record =
+          candidates.find((entry) => entry.reference === tag) ||
+          candidates.find(
+            (entry) => !usedRecords.has(entry) && entry.url && entry.url === ref.url
+          )
+        if (record) usedRecords.add(record)
         const analyzed = Boolean(record?.analyzed)
         completedAnalysis[ref.id] = {
           status: analyzed ? 'analysed' : 'not_analysed',

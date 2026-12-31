@@ -85,7 +85,7 @@ const deferred = () => {
 const installApi = (handlers = {}) => {
   apiFetchMock.mockImplementation(async (url, options = {}) => {
     if (url === '/v2/prompt-writer/modes') {
-      if (handlers.modes) return handlers.modes()
+      if (handlers.modes) return handlers.modes(options)
       return jsonResponse(MODES_RESPONSE)
     }
     if (url === '/v2/prompt-writer/generate' && options.method === 'POST') {
@@ -235,6 +235,28 @@ describe('PromptWriterTool', () => {
     expect(alert).toHaveTextContent(/Could not load the H3 Prompt Writer modes/)
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
     await openTool()
+  })
+
+  it('times out a hanging modes request and offers a retry', async () => {
+    installApi({
+      modes: (options = {}) =>
+        new Promise((resolve, reject) => {
+          const abort = () => {
+            const error = new Error('Aborted')
+            error.name = 'AbortError'
+            reject(error)
+          }
+          if (options.signal?.aborted) abort()
+          else options.signal?.addEventListener('abort', abort)
+        }),
+    })
+    render(<PromptWriterTool pollIntervalMs={1} requestTimeoutMs={50} />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Could not load the H3 Prompt Writer modes: the request timed out.'
+    )
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
   })
 
   it('sends a null aspect ratio when the mode offers no aspect options', async () => {
@@ -564,6 +586,65 @@ describe('PromptWriterTool', () => {
     expect(within(audioRow).getByText('context only — not analysed')).toBeInTheDocument()
   })
 
+  it('pairs analyses by reference tag and url instead of position', async () => {
+    installApi({
+      job: () =>
+        completedJob({
+          prompt: 'Prompt with reordered analyses',
+          reference_analyses: [
+            {
+              reference: '<Picture 2>',
+              kind: 'image',
+              url: '/user/media/images/second.png',
+              role: null,
+              name: 'second.png',
+              analyzed: true,
+              analysis: 'Second image analysis',
+            },
+            {
+              kind: 'video',
+              url: '/user/media/videos/motion.mp4',
+              role: null,
+              name: 'motion.mp4',
+              analyzed: true,
+              analysis: 'Motion analysis',
+            },
+          ],
+        }),
+    })
+
+    renderTool()
+    await openTool()
+    selectMode('H3 Video Reference')
+    fillBrief('A quiet tram stop in the rain')
+
+    uploadFile('Add images', pngFile('first.png'))
+    expect(await screen.findByLabelText('Name for <Picture 1>')).toHaveValue('first.png')
+    uploadFile('Add images', pngFile('second.png'))
+    expect(await screen.findByLabelText('Name for <Picture 2>')).toHaveValue('second.png')
+    uploadFile('Add videos', mp4File('motion.mp4'))
+    expect(await screen.findByLabelText('Name for <Video 1>')).toHaveValue('motion.mp4')
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await screen.findByLabelText('Generated prompt')
+
+    // <Picture 1> has no record: it must stay "not analysed" and must not show
+    // the <Picture 2> analysis that a positional shift would have assigned.
+    const firstRow = screen.getByText('<Picture 1>').closest('li')
+    expect(within(firstRow).getByText('not analysed')).toBeInTheDocument()
+    const secondRow = screen.getByText('<Picture 2>').closest('li')
+    expect(within(secondRow).getByText('analysed')).toHaveAttribute(
+      'title',
+      expect.stringContaining('Second image analysis')
+    )
+    // The video record has no reference tag and matches by url.
+    const videoRow = screen.getByText('<Video 1>').closest('li')
+    expect(within(videoRow).getByText('analysed')).toHaveAttribute(
+      'title',
+      expect.stringContaining('Motion analysis')
+    )
+  })
+
   it('surfaces an unexpected job status instead of polling forever', async () => {
     let jobCalls = 0
     installApi({
@@ -624,6 +705,34 @@ describe('PromptWriterTool', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/timed out/i)
+  })
+
+  it('aborts a stalled generate request before polling starts', async () => {
+    installApi({
+      generate: (options = {}) =>
+        new Promise((resolve, reject) => {
+          const abort = () => {
+            const error = new Error('Aborted')
+            error.name = 'AbortError'
+            reject(error)
+          }
+          if (options.signal?.aborted) abort()
+          else options.signal?.addEventListener('abort', abort)
+        }),
+    })
+
+    render(<PromptWriterTool pollIntervalMs={1} requestTimeoutMs={50} />)
+    await openTool()
+    fillBrief('A paper boat')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Prompt generation timed out while starting the job. Try again.'
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Generate prompt/i })).toBeEnabled()
+    )
   })
 
   it('falls back to the default poll interval when pollIntervalMs is zero', async () => {
