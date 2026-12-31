@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 import sys
 from pathlib import Path
@@ -519,6 +520,37 @@ def test_generate_prompt_writer_rejects_huge_chunk_duration(client, monkeypatch)
     )
     assert response.status_code == 400
     assert "duration" in response.json()["detail"].lower()
+
+
+def test_generate_prompt_writer_normalizes_lone_surrogate_reference_name(
+    client, monkeypatch
+):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    payload = json.dumps(
+        {
+            "mode": "h3_video_reference",
+            "brief": "A red square on a table.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+            "references": [
+                {
+                    "kind": "image",
+                    "url": "/user/media/images/a.png",
+                    "name": "Bad \ud800 name",
+                }
+            ],
+        },
+        ensure_ascii=True,
+    ).encode("ascii")
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        content=payload,
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 200
+    request_data, _user_id = fake_queue.calls[0]
+    assert request_data["references"][0]["name"] == "Bad \ufffd name"
 
 
 def test_real_queue_accepts_prompt_writer_payload_without_input(client, monkeypatch):

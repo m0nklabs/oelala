@@ -15,6 +15,7 @@ from ..h3_config import get_h3_config
 from .assembly import ASPECT_RATIOS
 from .errors import AssemblyError
 from .references import canonical_reference_tags
+from .text_normalization import normalize_unicode_text
 
 
 DEFAULT_DURATION_S = 5
@@ -390,19 +391,25 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     brief = data.get("brief")
     if not isinstance(brief, str):
         raise _invalid("brief is required.", "brief")
-    brief = brief.strip()
+    brief = normalize_unicode_text(brief).strip()
     if mode != "music3" and len(brief) > 20_000:
         raise _invalid("brief cannot exceed 20,000 characters.", "brief")
     refine_instruction = data.get("refine_instruction")
     if refine_instruction is not None and not isinstance(refine_instruction, str):
         raise _invalid("refine_instruction must be text or null.", "refine_instruction")
     refine_instruction = (
-        refine_instruction.strip() if isinstance(refine_instruction, str) else ""
+        normalize_unicode_text(refine_instruction).strip()
+        if isinstance(refine_instruction, str)
+        else ""
     )
     base_prompt = data.get("base_prompt")
     if base_prompt is not None and not isinstance(base_prompt, str):
         raise _invalid("base_prompt must be text or null.", "base_prompt")
-    base_prompt = base_prompt.strip() if isinstance(base_prompt, str) else ""
+    base_prompt = (
+        normalize_unicode_text(base_prompt).strip()
+        if isinstance(base_prompt, str)
+        else ""
+    )
 
     if not brief:
         lyrics_mode = mode == "music3_lyrics"
@@ -456,7 +463,9 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
                 f"references[{index}].kind must be image, video, or audio.",
                 "references.kind",
             )
-        folder, filename = parse_user_media_url(item.get("url"), kind)
+        raw_url = item.get("url")
+        url = normalize_unicode_text(raw_url) if isinstance(raw_url, str) else raw_url
+        folder, filename = parse_user_media_url(url, kind)
         role = item.get("role")
         name = item.get("name")
         if role is not None and not isinstance(role, str):
@@ -467,6 +476,8 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
             raise _invalid(
                 f"references[{index}].name must be text or null.", "references.name"
             )
+        role = normalize_unicode_text(role) if isinstance(role, str) else role
+        name = normalize_unicode_text(name) if isinstance(name, str) else name
         if isinstance(role, str) and len(role.strip()) > MAX_REFERENCE_ROLE_CHARS:
             raise _invalid(
                 f"references[{index}].role cannot exceed "
@@ -483,7 +494,7 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
         normalized_references.append(
             {
                 "kind": kind,
-                "url": item["url"],
+                "url": url,
                 "folder": folder,
                 "filename": filename,
                 "role": role.strip()
@@ -548,19 +559,33 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     lyrics = data.get("lyrics")
     if lyrics is not None and not isinstance(lyrics, str):
         raise _invalid("lyrics must be text or null.", "lyrics")
+    if isinstance(lyrics, str):
+        lyrics = normalize_unicode_text(lyrics)
     extra["lyrics"] = lyrics
     chunks = data.get("chunks")
     if chunks is not None:
         if not isinstance(chunks, list) or not chunks:
             raise _invalid("chunks must be a non-empty list.", "chunks")
-        extra["chunks"] = chunks
+        normalized_chunks: list[Any] = []
+        for item in chunks:
+            if not isinstance(item, dict):
+                normalized_chunks.append(item)
+                continue
+            normalized_item = dict(item)
+            for key in ("instruction", "prompt", "direction"):
+                if isinstance(normalized_item.get(key), str):
+                    normalized_item[key] = normalize_unicode_text(normalized_item[key])
+            normalized_chunks.append(normalized_item)
+        extra["chunks"] = normalized_chunks
     sequence_instructions = data.get("sequence_instructions")
     if sequence_instructions is not None and not isinstance(sequence_instructions, str):
         raise _invalid(
             "sequence_instructions must be text or null.", "sequence_instructions"
         )
-    if isinstance(sequence_instructions, str) and not sequence_instructions.strip():
-        sequence_instructions = None
+    if isinstance(sequence_instructions, str):
+        sequence_instructions = normalize_unicode_text(sequence_instructions)
+        if not sequence_instructions.strip():
+            sequence_instructions = None
     extra["sequence_instructions"] = sequence_instructions
     output_format = data.get("output_format")
     if output_format is not None and output_format not in {"official", "compact"}:
@@ -661,6 +686,8 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     model = data.get("model")
     if model is not None and not isinstance(model, str):
         raise _invalid("model must be text or null.", "model")
+    if isinstance(model, str):
+        model = normalize_unicode_text(model)
     model = model.strip() if isinstance(model, str) and model.strip() else None
 
     return {

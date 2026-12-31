@@ -1079,6 +1079,45 @@ def test_single_duration_huge_integer_is_rejected():
     assert "duration" in raised.value.message.lower()
 
 
+def test_writer_request_normalizes_lone_surrogates_for_all_user_strings():
+    normalized = validate_writer_request(
+        {
+            "mode": "sequence",
+            "brief": "A \ud800 scene",
+            "sequence_instructions": "Keep \ud800 steady",
+            "chunks": [{"duration": 5, "instruction": "Pan \ud800 left"}],
+            "references": [
+                {
+                    "kind": "image",
+                    "url": "/user/media/images/a.png",
+                    "name": "Bad \ud800 name",
+                    "role": "Bad \ud800 role",
+                }
+            ],
+        }
+    )
+    assert normalized["brief"] == "A \ufffd scene"
+    assert normalized["sequence_instructions"] == "Keep \ufffd steady"
+    assert normalized["chunks"][0]["instruction"] == "Pan \ufffd left"
+    assert normalized["references"][0]["name"] == "Bad \ufffd name"
+    assert normalized["references"][0]["role"] == "Bad \ufffd role"
+    refined = validate_writer_request(
+        {
+            "mode": "h3_video_t2va",
+            "brief": "Use \ud800",
+            "base_prompt": "[Shot 1] Existing \ud800",
+            "refine_instruction": "Change \ud800",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+        }
+    )
+    assert refined["brief"] == "Use \ufffd"
+    assert refined["base_prompt"] == "[Shot 1] Existing \ufffd"
+    assert refined["refine_instruction"] == "Change \ufffd"
+    for payload in (normalized, refined):
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
 def test_sequence_chunk_null_duration_falls_back_to_duration_s():
     normalized = validate_writer_request(
         {
