@@ -448,6 +448,163 @@ def test_a_directory_symlink_to_a_scanned_directory_claims_no_behind_link_bytes(
     assert result["total_bytes"] == _allocated(weight)
 
 
+def test_a_linked_directory_counts_hardlinked_weights_once(tmp_path):
+    """Hard links behind a linked dir are one inode: the behind-links figure counts it once."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    os.link(weight, elsewhere / "alias.safetensors")
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked"]
+    assert result["symlinked"][0]["size"] == 100
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+    # Same accounting as regular classification of that directory: one inode, logical size once.
+    regular = report.classify([elsewhere], set(), set())
+    assert regular["total_logical_bytes"] == 100
+    assert result["symlinked"][0]["size"] == regular["total_logical_bytes"]
+
+
+def test_a_file_symlink_to_a_hardlink_alias_behind_a_linked_dir_adds_nothing(tmp_path):
+    """The inode was already counted through the linked directory, whatever alias names it."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    alias = elsewhere / "alias.safetensors"
+    os.link(weight, alias)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    (models / "alias.safetensors").symlink_to(alias)
+
+    result = report.classify([models], set(), set())
+
+    assert sorted(Path(e["path"]).name for e in result["symlinked"]) == [
+        "alias.safetensors",
+        "linked",
+    ]
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+
+
+def test_a_hardlink_to_a_scanned_weight_behind_a_linked_dir_adds_no_bytes(tmp_path):
+    """Bytes already counted as regular inventory do not reappear behind the links."""
+    models = tmp_path / "models"
+    used = _write(models / "used.safetensors", "x" * 100)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.link(used, elsewhere / "alias.safetensors")
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked"]
+    assert result["symlinked"][0]["size"] == 0
+    assert result["total_bytes"] == _allocated(used)
+
+
+def test_a_file_symlink_enumerated_before_a_linked_dir_leaves_the_total_intact(
+    tmp_path,
+):
+    """Sizing order must not zero the behind-links total: one inode, still 100 bytes once."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    alias = elsewhere / "alias.safetensors"
+    os.link(weight, alias)
+    (models / "alias.safetensors").symlink_to(alias)
+    (models / "sub").mkdir()
+    (models / "sub" / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert sorted(Path(e["path"]).name for e in result["symlinked"]) == [
+        "alias.safetensors",
+        "linked",
+    ]
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+
+
+def test_zero_inode_linked_weights_fall_back_to_resolved_paths(tmp_path, monkeypatch):
+    """st_ino == 0 keeps one key per resolved path, matching regular classification."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    _write(elsewhere / "second.safetensors", "y" * 200)
+    (models / "alias.safetensors").symlink_to(weight)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    real_stat = Path.stat
+    real_lstat = Path.lstat
+
+    class ZeroInodeStat:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            if name == "st_ino":
+                return 0
+            return getattr(self._real, name)
+
+    def zero_inode_stat(self, *args, **kwargs):
+        return ZeroInodeStat(real_stat(self, *args, **kwargs))
+
+    def zero_inode_lstat(self, *args, **kwargs):
+        return ZeroInodeStat(real_lstat(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "stat", zero_inode_stat)
+    monkeypatch.setattr(Path, "lstat", zero_inode_lstat)
+
+    result = report.classify([models], set(), set())
+    regular = report.classify([elsewhere], set(), set())
+
+    assert regular["total_logical_bytes"] == 300
+    assert sum(e["size"] for e in result["symlinked"]) == 300
+    assert result["total_bytes"] == 0
+
+
+def test_claim_symlink_size_resolves_target_when_inode_is_zero(tmp_path, monkeypatch):
+    """The no-inode fallback uses the canonical path, like _tree_size and _linked_target_size."""
+    real = tmp_path / "real"
+    target = _write(real / "weight.safetensors", "x" * 100)
+    alias_dir = tmp_path / "alias-dir"
+    alias_dir.symlink_to(real, target_is_directory=True)
+    real_stat = Path.stat
+
+    class ZeroInodeStat:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            if name == "st_ino":
+                return 0
+            return getattr(self._inner, name)
+
+    def zero_inode_stat(self, *args, **kwargs):
+        return ZeroInodeStat(real_stat(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "stat", zero_inode_stat)
+    described = (
+        tmp_path / "link.safetensors",
+        100,
+        0,
+        True,
+        str(alias_dir / target.name),
+        0,
+        0,
+        0,
+    )
+
+    claimed = report._claim_symlink_size(described, {str(target.resolve())})
+
+    assert claimed[1] == 0
+
+
 def test_the_no_flag_invocation_resolves_the_defaults():
     """The documented primary usage must not crash: it resolves the checkout-relative seam."""
     completed = subprocess.run(

@@ -311,6 +311,12 @@ When touching an area, read its detail-skill:
   calls `p.stat()` internally (3.14 does not), which made a raw count 3 instead of 1 in CI;
   compare canonical paths too (a symlinked tmp dir resolves elsewhere).
   Evidence: issue #342.
+- **Behind-the-links sizes dedupe hard links by inode**: `report_model_usage._tree_size` and the
+  symlink-target claim helpers must key counted regular files by `(st_dev, st_ino)` (resolved
+  path only when `st_ino == 0`), the same identity `classify` uses for reclaim totals. Hard
+  links behind a linked directory resolve to distinct paths and otherwise double the
+  informational behind-the-links figure; keep the shared seen-set keys consistent across
+  `_tree_size`, `_linked_target_size` and `_claim_symlink_size`. Evidence: issue #341.
 - **Shared git-config origins**: `scan_git_config_semantics()` sees system/global config for
   every repository, and its local config origin is the literal `file:.git/config` in every
   checkout. `scan_repos()` shares `seen_origins` as origin-scoped finding fingerprints (origin
