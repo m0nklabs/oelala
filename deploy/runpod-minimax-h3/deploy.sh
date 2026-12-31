@@ -59,8 +59,9 @@ done
 # ---- Resolve env file ----
 # Same precedence as the backend's app.py:resolve_env_file(): an explicit OELALA_ENV_FILE
 # wins, otherwise the checkout's own .env. A missing override is an error, never a fallback.
+# python3's os.path.expanduser matches the backend's Path.expanduser(), including ~user paths.
 if [[ -n "${OELALA_ENV_FILE:-}" ]]; then
-    ENV_FILE="${OELALA_ENV_FILE/#\~/$HOME}"
+    ENV_FILE=$(python3 -c 'import os, sys; print(os.path.expanduser(sys.argv[1]))' "$OELALA_ENV_FILE")
     if [[ ! -f "$ENV_FILE" ]]; then
         echo "❌ OELALA_ENV_FILE points to a missing file: $ENV_FILE"
         exit 1

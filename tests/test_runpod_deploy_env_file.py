@@ -45,6 +45,7 @@ def _clean_env(**overrides: str) -> dict[str, str]:
         key: value
         for key, value in os.environ.items()
         if key not in (*CREDENTIAL_ENV_VARS, "OELALA_ENV_FILE")
+        and not key.startswith("RUNPOD_")
     }
     env.update(overrides)
     return env
@@ -233,6 +234,24 @@ def test_deploy_expands_home_relative_override(tmp_path):
     assert "Dry run complete" in result.stdout
 
 
+def test_deploy_expands_tilde_user_override_like_backend(tmp_path):
+    pwd = pytest.importorskip("pwd")
+    checkout = tmp_path / "checkout"
+    script = _install_deploy_script(checkout)
+    user = pwd.getpwuid(os.getuid()).pw_name
+    raw = f"~{user}/oelala-env-file-missing-{tmp_path.name}.env"
+    expanded = Path(raw).expanduser()
+    assert expanded != Path(raw)
+    assert not expanded.exists()
+
+    result = _run_deploy(script, "--dry-run", env=_clean_env(OELALA_ENV_FILE=raw))
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "OELALA_ENV_FILE points to a missing file:" in combined
+    assert str(expanded) in combined
+    assert f"~{user}" not in combined
+
+
 def test_deploy_missing_env_file_override_fails_clearly(tmp_path):
     checkout = tmp_path / "checkout"
     script = _install_deploy_script(checkout)
@@ -278,6 +297,14 @@ def _write_stubs(bin_dir: Path) -> None:
     python3 = bin_dir / "python3"
     python3.write_text(
         "#!/bin/sh\n"
+        'if [ "${1:-}" = "-c" ]; then\n'
+        '  case "${2:-}" in\n'
+        '    *expanduser*)\n'
+        '      printf \'%s\\n\' "${OELALA_ENV_FILE:-}"\n'
+        "      exit 0\n"
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
         'if [ "${1:-}" = "-c" ]; then mode=inline; else mode=script; fi\n'
         'printf \'python:%s\\n\' "$mode" >> "$STUB_LOG"\n'
         'if [ "${RUNPOD_API_KEY:-}" = "${EXPECTED_RUNPOD_KEY:-__unset__}" ]; then\n'
