@@ -781,6 +781,7 @@ async def generate_sequence(
         )
         if note:
             notes[index] = note
+        state["chunks"][index]["prompt"] = prompt
         chunk_mode, _assigned = conditioning(state, index)
         row = rows[index]
         chunk_results.append(

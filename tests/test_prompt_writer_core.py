@@ -840,6 +840,14 @@ def test_sequence_request_validation_accepts_valid_chunks_and_roles():
         }
     )
     assert normalized["mode"] == "sequence"
+    blank_instructions = validate_writer_request(
+        {
+            "mode": "sequence",
+            "brief": "A baker opens his shop.",
+            "sequence_instructions": "   ",
+        }
+    )
+    assert blank_instructions["sequence_instructions"] is None
 
 
 def test_sequence_refine_rejects_multiple_chunks_but_allows_one():
@@ -1376,6 +1384,10 @@ def test_sequence_generates_plan_and_validated_chunk_prompts():
     # The planner is a single call whose user message carries both intervals.
     plan_user = fake.calls[0]["messages"][1]["content"]
     assert "Opening" in plan_user and "Loaf" in plan_user
+    second_user = fake.calls[2]["messages"][-1]["content"]
+    assert "PRECEDING CLIP CONTEXT" in second_user
+    assert VALID_T2VA in second_user
+    assert "None — establish the opening." not in second_user
 
 
 def test_t2va_sequence_chunk_never_requests_frame_alignment():

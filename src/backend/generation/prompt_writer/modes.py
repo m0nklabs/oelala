@@ -441,6 +441,8 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
         raise _invalid(
             "sequence_instructions must be text or null.", "sequence_instructions"
         )
+    if isinstance(sequence_instructions, str) and not sequence_instructions.strip():
+        sequence_instructions = None
     extra["sequence_instructions"] = sequence_instructions
     output_format = data.get("output_format")
     if output_format is not None and output_format not in {"official", "compact"}:
