@@ -9,6 +9,7 @@ const { listUnifiedMediaMock } = vi.hoisted(() => ({
 vi.mock('../../../api', () => ({
   listUnifiedMedia: listUnifiedMediaMock,
   deleteUserMedia: vi.fn(),
+  uploadUserMedia: vi.fn(),
   apiFetch: vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }),
 }))
 vi.mock('../../../contexts/AuthContext', () => ({
@@ -276,7 +277,7 @@ describe('MyMediaTool multi-select picker', () => {
     ])
   })
 
-  it('keeps selections keyed by filename across search changes', async () => {
+  it('keeps selections keyed by media identity across search changes', async () => {
     const onSelectItems = vi.fn()
     const { container } = render(
       <MyMediaTool

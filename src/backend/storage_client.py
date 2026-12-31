@@ -512,17 +512,13 @@ class StorageClient:
             ):
                 if obj.is_dir:
                     continue
+                created, content_type = self._object_meta(minio_bucket, obj)
                 objects.append(
                     {
                         "key": obj.object_name,
                         "size": obj.size,
-                        "content_type": "",
-                        # `modified_at` is what the gallery sorts on, so it must say when the media was MADE,
-                        # not when the bytes were stored. Those differ for anything migrated or copied: S3 stamps
-                        # Last-Modified at upload, so a migrated library collapses onto one timestamp and the
-                        # gallery order becomes arbitrary. Objects written by this app carry x-amz-meta-created;
-                        # it wins when present, and last_modified stays the fallback for older objects.
-                        "modified_at": self._object_created(minio_bucket, obj),
+                        "content_type": content_type,
+                        "modified_at": created,
                         "hash": obj.etag or "",
                     }
                 )
@@ -742,19 +738,28 @@ class StorageClient:
                 return str(value)
         return last_modified.isoformat() if last_modified else ""
 
-    def _object_created(self, minio_bucket: str, obj: Any) -> str:
-        """Read the metadata for one object and hand it to :meth:`_created_from`.
+    def _object_meta(self, minio_bucket: str, obj: Any) -> Tuple[str, str]:
+        """Read one object's stored metadata: ``(created, content_type)``.
 
         A ListObjects response does not carry user metadata on this server (measured: an empty map
         even with `include_user_meta=True`), so correctness costs one HEAD per object. That is the
-        price of a gallery order that means something; a per-user listing is ~150 objects.
+        price of a gallery order that means something; a per-user listing is ~150 objects. The
+        same HEAD yields the stored content type, the only signal an extension-less upload has.
+
+        ``created`` is what the gallery sorts on, so it must say when the media was MADE, not when
+        the bytes were stored. Those differ for anything migrated or copied: S3 stamps Last-Modified
+        at upload, so a migrated library collapses onto one timestamp and the gallery order becomes
+        arbitrary. Objects written by this app carry x-amz-meta-created; it wins when present, and
+        last_modified stays the fallback for older objects.
         """
         try:
             stat = self._minio.stat_object(minio_bucket, obj.object_name)
             meta = getattr(stat, "metadata", None) or {}
+            content_type = getattr(stat, "content_type", None) or ""
         except S3Error:
             meta = {}
-        return self._created_from(meta, obj.last_modified)
+            content_type = ""
+        return self._created_from(meta, obj.last_modified), str(content_type)
 
     def list_user_media(
         self,

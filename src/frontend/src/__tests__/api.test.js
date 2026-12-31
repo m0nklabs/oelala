@@ -9,7 +9,7 @@
  *     dispatch the event CreditsContext listens for.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch, postForm, postJson } from '../api'
+import { apiFetch, postForm, postJson, uploadUserMedia } from '../api'
 
 vi.mock('../lib/supabase', () => ({
   supabase: {
@@ -141,5 +141,63 @@ describe('postJson — 402 handling', () => {
     } finally {
       window.removeEventListener('insufficient-credits', onCredits)
     }
+  })
+})
+
+class FakeXMLHttpRequest {
+  constructor() {
+    this.upload = {}
+    this.headers = {}
+    FakeXMLHttpRequest.instances.push(this)
+  }
+
+  open(method, url) {
+    this.method = method
+    this.url = url
+  }
+
+  setRequestHeader(name, value) {
+    this.headers[name] = value
+  }
+
+  send(body) {
+    this.sent = body
+  }
+}
+FakeXMLHttpRequest.instances = []
+
+describe('uploadUserMedia — progress and payload wiring', () => {
+  it('reports XHR upload progress and resolves the stored filename/url payload', async () => {
+    FakeXMLHttpRequest.instances = []
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest)
+
+    const onProgress = vi.fn()
+    const file = new File(['image-bytes'], 'cat.png', { type: 'image/png' })
+    const promise = uploadUserMedia('images', file, onProgress)
+
+    await vi.waitFor(() => expect(FakeXMLHttpRequest.instances).toHaveLength(1))
+    const xhr = FakeXMLHttpRequest.instances[0]
+    expect(xhr.method).toBe('POST')
+    expect(xhr.url).toBe('https://api.test.invalid/user/media/images')
+    expect(xhr.headers.Authorization).toBe('Bearer tok-123')
+    expect(typeof xhr.upload.onprogress).toBe('function')
+
+    xhr.upload.onprogress({ lengthComputable: true, loaded: 25, total: 100 })
+    expect(onProgress).toHaveBeenCalledWith(25)
+    xhr.upload.onprogress({ lengthComputable: false, loaded: 50, total: 100 })
+    expect(onProgress).toHaveBeenCalledTimes(1)
+
+    xhr.status = 200
+    xhr.responseText = JSON.stringify({
+      success: true,
+      filename: 'cat.png',
+      url: '/user/media/images/cat.png',
+    })
+    xhr.onload()
+    await expect(promise).resolves.toEqual({
+      success: true,
+      filename: 'cat.png',
+      url: '/user/media/images/cat.png',
+    })
   })
 })

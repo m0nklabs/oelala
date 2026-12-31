@@ -324,6 +324,30 @@ When touching an area, read its detail-skill:
   repository's local config and repo-relative resolutions (e.g. relative `core.hooksPath`)
   still run and report their own hits; repeated matching lines in one hook stay distinct.
   Evidence: issue #333.
+- **Unified media uploads invariant**: the mixed `uploads/` library must stay visible in
+  `GET /api/media/unified` typed (`image`/`video`/`audio`) listings, not only `type=all`:
+  merge `storage.list_user_media(user_id, "uploads")` into typed views, classifying each
+  object via stored `media_type` → `content_type` → extension (skip non-media uploads) and
+  merging only uploads whose kind matches the typed view, plural `type=images`/`videos`/`audio`
+  aliases included; `StorageClient.list` fills `content_type` from the same per-object HEAD
+  that supplies `modified_at`, so the content-type branch works for extension-less uploads.
+  Uploads keep `url: /user/media/uploads/<filename>` so picker fetch paths work unchanged.
+  `MyMediaTool` selection-mode pickers must pin `filter` to their prop (a saved gallery
+  filter must not override), pass `audio` through to `listUnifiedMedia`, and upload new
+  picker files to the typed `images`/`videos`/`audio` prefix so they appear under the
+  active filter. Keep the picker's extension allowlist in step with the backend classifier
+  (a file with an empty browser MIME falls back to its extension);
+  `test_picker_extension_allowlist_matches_backend_classifier` pins the two lists equal.
+  Multi-select picker keys
+  are `item.url || item.filename` so same-named `uploads/` and typed rows stay distinct;
+  post-upload matching compares the stored `<prefix>/<filename>` path so admin
+  `/admin/user-media/<uid>/...` rows match the owner URL the upload response returns, and
+  requires the uploader's own item (`owner_id` or the admin URL uid) so another user's
+  same-named file is never selected. Uploads stay disabled while the admin filters hide
+  the uploader's own user rows (User ID pointing at another user, Source, Visibility);
+  the file always lands in the uploader's own library. `svg` stays out of both allowlists:
+  `/user/media` serves it inline without `nosniff`.
+  Evidence: issue #401, PR #405, 2026-12-30.
 
 ## Maintenance
 
