@@ -261,6 +261,24 @@ export default function PromptWriterTool({
   const [negativeText, setNegativeText] = useState('')
   const [copied, setCopied] = useState(false)
   const [sendMenuOpen, setSendMenuOpen] = useState(false)
+  const sendMenuRef = useRef(null)
+
+  useEffect(() => {
+    if (!sendMenuOpen) return undefined
+    const handlePointerDown = (event) => {
+      if (sendMenuRef.current?.contains(event.target)) return
+      setSendMenuOpen(false)
+    }
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setSendMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [sendMenuOpen])
 
   useEffect(() => {
     mountedRef.current = true
@@ -1325,7 +1343,13 @@ export default function PromptWriterTool({
               <Wand2 size={14} aria-hidden="true" />
             </button>
             {onSendToTool && sendTargets.length > 0 && (
-              <div className="pw-send">
+              <div
+                className="pw-send"
+                ref={sendMenuRef}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) setSendMenuOpen(false)
+                }}
+              >
                 <button
                   type="button"
                   className="pw-action-btn pw-action-icon pw-send-toggle"

@@ -762,4 +762,34 @@ describe('PromptWriterTool', () => {
     expect(screen.getByRole('menuitem', { name: 'Text to Image' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Text to Video' })).not.toBeInTheDocument()
   })
+
+  it('closes the send menu on an outside pointerdown, Escape, or focus leaving it', async () => {
+    const onSendToTool = vi.fn()
+    installApi({
+      job: () => completedJob({ prompt: 'A lighthouse at dawn' }),
+    })
+
+    renderTool({ onSendToTool })
+    await openTool()
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await screen.findByLabelText('Generated prompt')
+    const sendToggle = screen.getByRole('button', { name: /Send to/i })
+    const promptArea = screen.getByLabelText('Generated prompt')
+
+    fireEvent.click(sendToggle)
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.pointerDown(promptArea)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    fireEvent.click(sendToggle)
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    fireEvent.click(sendToggle)
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.blur(sendToggle, { relatedTarget: promptArea })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
 })
