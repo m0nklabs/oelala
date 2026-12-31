@@ -1,0 +1,34 @@
+/** InfoTooltip: hover text is also reachable by keyboard and assistive tech. */
+import { describe, expect, it } from 'vitest'
+import { render, screen, fireEvent } from '@testing-library/react'
+
+import InfoTooltip from '../InfoTooltip'
+
+describe('InfoTooltip', () => {
+  it('exposes its tooltip text to focus and aria-describedby', () => {
+    render(<InfoTooltip text="Helpful detail" />)
+    const trigger = screen.getByRole('img', { name: 'More information' })
+    const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
+
+    expect(trigger.tabIndex).toBe(0)
+    expect(tooltip).toBeTruthy()
+    expect(tooltip.textContent).toContain('Helpful detail')
+    expect(tooltip.style.visibility).toBe('hidden')
+
+    fireEvent.focus(trigger)
+    expect(tooltip.style.visibility).toBe('visible')
+
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(tooltip.style.visibility).toBe('hidden')
+
+    fireEvent.focus(trigger)
+    fireEvent.blur(trigger)
+    expect(tooltip.style.visibility).toBe('hidden')
+  })
+
+  it('honors a custom accessible name', () => {
+    render(<InfoTooltip text="Limits apply" ariaLabel="Reference limits" />)
+
+    expect(screen.getByRole('img', { name: 'Reference limits' })).toBeTruthy()
+  })
+})

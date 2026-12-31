@@ -16,7 +16,9 @@ vi.mock('../../../contexts/NSFWContext', () => ({
 vi.mock('../../../hooks/useGeneration', () => ({
   default: () => ({ generate: generateMock, loading: false, error: null }),
 }))
-vi.mock('../../../components/InfoTooltip', () => ({ default: () => null }))
+vi.mock('../../../components/InfoTooltip', () => ({
+  default: ({ text }) => <span data-testid="info-tooltip" title={text} />,
+}))
 vi.mock('../MyMediaTool', () => ({
   default: ({ filter, selectionMode, multiSelect, onSelectItems }) => {
     if (!selectionMode || !multiSelect || !onSelectItems) return null
@@ -883,5 +885,66 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     const body = await submitSequence(container, { local: true })
     expect(body.adapter_hint).toBe('minimax-h3-local-r2v')
     expect(body.model_variant).toBeUndefined()
+  })
+
+  it('renders compact reference cards with icon-only pickers and tooltip guidance', () => {
+    const { container } = render(<VideoToVideoTool />)
+
+    expect(screen.queryByText('Reference Images (identity, appearance, style)')).toBeNull()
+    expect(screen.queryByText('Reference Videos (motion, camera, soundtrack)')).toBeNull()
+    expect(screen.queryByText('Reference Audio (optional)')).toBeNull()
+
+    expect(
+      screen.getByTitle(/Combine up to 9 pictures, 3 videos and 3 audio clips \(12 files total\)/)
+    ).toBeTruthy()
+    expect(screen.getByTitle(/Motion, camera and soundtrack references/)).toBeTruthy()
+    expect(screen.getByTitle(/Identity, appearance and style references/)).toBeTruthy()
+    expect(screen.getByTitle(/Optional standalone audio/)).toBeTruthy()
+
+    for (const name of [
+      'Select reference images from My Creations',
+      'Select reference videos from My Creations',
+    ]) {
+      const picker = screen.getByRole('button', { name })
+      expect(picker.textContent).toBe('')
+      expect(picker.title).toBe(name)
+      expect(picker.className).toContain('compact-icon-btn')
+    }
+
+    const audioPicker = screen.getByRole('button', {
+      name: 'Select reference audio from My Creations',
+    })
+    expect(audioPicker.textContent).toBe('')
+    expect(audioPicker.disabled).toBe(true)
+    expect(audioPicker.title).toBe('Add a reference image or video first')
+
+    const uploadAudio = screen.getByRole('button', { name: 'Add reference audio' })
+    expect(uploadAudio.textContent).toBe('')
+    expect(uploadAudio.disabled).toBe(true)
+    expect(uploadAudio.title).toBe('Add a reference image or video first')
+
+    const dropVideos = screen.getByRole('button', { name: /Drop or upload videos/i })
+    expect(dropVideos.className).toContain('compact-drop-btn')
+    expect(dropVideos.title).toContain('MP4, WebM, MOV, M4V, MKV or AVI')
+    expect(dropVideos.title).toContain("video's soundtrack is used automatically")
+
+    const addImages = screen.getByRole('button', { name: 'Add reference images' })
+    expect(addImages.className).toContain('compact-add-tile')
+    expect(addImages.textContent).toContain('Add')
+
+    addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
+
+    expect(container.querySelectorAll('.compact-thumb')).toHaveLength(1)
+    expect(screen.getByText('Picture 1')).toBeTruthy()
+    expect(screen.getByTitle('Remove reference image')).toBeTruthy()
+
+    const enabledAudioPicker = screen.getByRole('button', {
+      name: 'Select reference audio from My Creations',
+    })
+    expect(enabledAudioPicker.disabled).toBe(false)
+    expect(enabledAudioPicker.title).toBe('Select standalone reference audio from My Creations')
+    const enabledUploadAudio = screen.getByRole('button', { name: 'Add reference audio' })
+    expect(enabledUploadAudio.disabled).toBe(false)
+    expect(enabledUploadAudio.title).toBe('Add standalone reference audio')
   })
 })

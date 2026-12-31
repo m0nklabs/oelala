@@ -666,6 +666,417 @@ body.parameters-panel-resizing {
   display: block;
 }
 
+/* Compact parameters pattern: dense cards + icon actions with hover info */
+.compact-card {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+}
+
+.compact-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.compact-card-header-only {
+  margin-bottom: 0;
+}
+
+.compact-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.compact-card-title > span {
+  min-width: 0;
+}
+
+.compact-card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.compact-card-body {
+  min-width: 0;
+}
+
+.compact-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background-color: var(--bg-secondary);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.compact-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background-color: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.compact-icon-btn:hover:not(:disabled) {
+  background-color: var(--bg-input);
+  border-color: var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.compact-icon-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
+.compact-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.compact-icon-btn.active {
+  background-color: rgba(167, 139, 250, 0.22);
+  border-color: var(--accent-color);
+  color: var(--text-primary);
+}
+
+.compact-icon-btn.danger,
+.compact-icon-btn.danger:hover:not(:disabled) {
+  color: #ff6b6b;
+}
+
+.compact-icon-btn svg {
+  display: block;
+}
+
+.compact-card .grok-toggle-group {
+  padding: 3px;
+  gap: 3px;
+}
+
+.compact-card .grok-toggle-btn {
+  padding: 6px;
+  font-size: 0.78rem;
+}
+
+.compact-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.compact-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.compact-row-status {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.compact-field {
+  margin-bottom: 8px;
+}
+
+.compact-field:last-child {
+  margin-bottom: 0;
+}
+
+.compact-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+  margin-bottom: 4px;
+}
+
+.compact-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.compact-field-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.compact-field-value {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.compact-add-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.compact-drop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-color);
+  border-radius: 7px;
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.compact-drop-btn:hover:not(:disabled) {
+  border-color: var(--accent-color);
+  color: var(--text-primary);
+}
+
+.compact-drop-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
+.compact-drop-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.compact-media-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.compact-media-item {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 6px;
+}
+
+.compact-media-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.compact-media-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.compact-media-name strong {
+  color: var(--text-primary);
+}
+
+.compact-media-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.compact-thumb {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.compact-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.compact-thumb-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 8px 2px 2px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.7));
+  color: #fff;
+  font-size: 0.6rem;
+  text-align: center;
+}
+
+.compact-icon-btn.compact-media-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 3px;
+  border: none;
+  background-color: rgba(0, 0, 0, 0.7);
+}
+
+.compact-add-tile {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 64px;
+  height: 64px;
+  border: 1px dashed var(--border-color);
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  cursor: pointer;
+}
+
+.compact-add-tile:hover {
+  border-color: var(--accent-color);
+  color: var(--text-primary);
+}
+
+.compact-add-tile:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
+.compact-scenes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.compact-scene {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background-color: var(--bg-secondary);
+}
+
+.compact-scene-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.compact-scene-meta {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.compact-scene-section {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+
+.compact-section-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.compact-disclosure-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  background-color: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.compact-disclosure-btn:hover:not(:disabled) {
+  border-color: var(--text-secondary);
+}
+
+.compact-disclosure-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
+.compact-disclosure-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.compact-disclosure-btn .compact-chevron {
+  display: inline-flex;
+  margin-left: auto;
+  opacity: 0.6;
+}
+
+.compact-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.compact-hint {
+  margin: 6px 0 0;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
 /* Aspect Ratio Grid */
 .aspect-grid {
   display: grid;
@@ -1490,6 +1901,43 @@ input:checked + .grok-slider:before {
   .grok-card {
     padding: 14px;
     margin-bottom: 12px;
+  }
+
+  /* Compact controls keep 44px touch targets on mobile */
+  .compact-card {
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+
+  .compact-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 10px;
+  }
+
+  .compact-icon-btn.compact-media-remove {
+    top: 0;
+    right: 0;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 10px;
+  }
+
+  .compact-drop-btn,
+  .compact-disclosure-btn {
+    min-height: 44px;
+  }
+
+  .compact-thumb,
+  .compact-add-tile {
+    width: 72px;
+    height: 72px;
+  }
+
+  .compact-chip-remove {
+    min-width: 44px;
+    min-height: 44px;
+    margin: -10px -6px -10px 0;
   }
 
   .aspect-grid {

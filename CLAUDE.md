@@ -283,6 +283,13 @@ When touching an area, read its detail-skill:
   320–720px and at most 60vw, persisted in `localStorage` under `oelala_parameters_panel_width`;
   pointer-drag listeners live on `window` and the raw preference is kept when the viewport
   reclamps the effective width. Evidence: issue #397, PR #398, 2026-12-30.
+- **Compact parameters pattern**: dashboard parameter controls use `CompactControls`
+  (`CompactIconButton`, `CompactCard`, `CompactField`) and `.compact-*` CSS. Icon-only actions
+  keep an explicit `aria-label` (never hover text alone) plus a `title`/InfoTooltip, long
+  explanations move into card tooltips while primary actions stay visibly labelled, and the
+  mobile breakpoint keeps icon/drop/disclosure touch targets at 44px. `InfoTooltip` is
+  focusable, exposes its content via `aria-describedby`, and closes on Escape. Evidence:
+  issue #402, 2026-12-31.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via

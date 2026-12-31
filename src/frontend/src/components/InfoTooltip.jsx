@@ -1,22 +1,32 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useId } from 'react'
 import { HelpCircle } from 'lucide-react'
 
 /**
  * Reusable info tooltip component ("wolkje" / cloud popup).
- * Shows a (?) icon that displays an info popup on hover.
+ * Shows a (?) icon that displays an info popup on hover and keyboard focus.
  *
  * @param {string} text - Plain text tooltip content
  * @param {React.ReactNode} children - Rich JSX content (overrides text)
  * @param {number} size - Icon size (default: 14)
  * @param {number} width - Tooltip width in px (default: 280)
  * @param {'top'|'bottom'} position - Tooltip position relative to icon (default: 'top')
+ * @param {string} ariaLabel - Accessible name for the help icon (default: 'More information')
  * @param {object} style - Additional style for the wrapper span
  */
-export default function InfoTooltip({ text, children, size = 14, width = 280, position = 'top', style = {} }) {
+export default function InfoTooltip({
+  text,
+  children,
+  size = 14,
+  width = 280,
+  position = 'top',
+  ariaLabel = 'More information',
+  style = {},
+}) {
   const [visible, setVisible] = useState(false)
   const [flipped, setFlipped] = useState(false)
   const wrapRef = useRef(null)
   const tipRef = useRef(null)
+  const tipId = useId()
 
   useEffect(() => {
     if (visible && tipRef.current) {
@@ -33,6 +43,10 @@ export default function InfoTooltip({ text, children, size = 14, width = 280, po
   }, [visible, position])
 
   const isTop = (position === 'top' && !flipped) || (position === 'bottom' && flipped)
+  const hide = () => {
+    setVisible(false)
+    setFlipped(false)
+  }
 
   const tooltipStyle = {
     position: 'absolute',
@@ -72,12 +86,21 @@ export default function InfoTooltip({ text, children, size = 14, width = 280, po
   return (
     <span
       ref={wrapRef}
+      role="img"
+      tabIndex={0}
+      aria-label={ariaLabel}
+      aria-describedby={tipId}
       style={{ position: 'relative', display: 'inline-flex', cursor: 'help', ...style }}
       onMouseEnter={() => setVisible(true)}
-      onMouseLeave={() => { setVisible(false); setFlipped(false) }}
+      onMouseLeave={hide}
+      onFocus={() => setVisible(true)}
+      onBlur={hide}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') hide()
+      }}
     >
-      <HelpCircle size={size} style={{ opacity: 0.5 }} />
-      <div ref={tipRef} style={tooltipStyle}>
+      <HelpCircle size={size} aria-hidden="true" style={{ opacity: 0.5 }} />
+      <div ref={tipRef} id={tipId} style={tooltipStyle}>
         <div style={arrowStyle} />
         {children || text}
       </div>
