@@ -4149,20 +4149,26 @@ def test_a_crontab_command_external_script_is_content_scanned(tmp_path):
 
 
 @pytest.mark.parametrize("layout", ["file", "directory"])
-def test_a_system_crontab_job_external_script_is_reported(tmp_path, layout):
+def test_a_system_crontab_job_external_script_is_reported(
+    tmp_path, monkeypatch, capsys, layout
+):
     """`/etc/crontab` and `/etc/cron.d/*` put a username between schedule and command."""
     old = tmp_path / "old-checkout"
     old.mkdir()
-    script = _write(tmp_path / "opt" / "start.sh", f"#!/bin/sh\nexec {old}/run.sh\n")
-    cron_root = tmp_path / "cron"
+    owner_home = tmp_path / "var" / "root"
+    script = _write(owner_home / "opt" / "start.sh", f"#!/bin/sh\nexec {old}/run.sh\n")
+    cron_root = tmp_path / ("crontab" if layout == "file" else "cron.d")
     _write(
         cron_root if layout == "file" else cron_root / "job",
-        f"0 4 * * * root {script}\n",
+        "0 4 * * * root ~/opt/start.sh\n",
     )
     empty = tmp_path / "empty"
     empty.mkdir()
+    # The job owner's passwd home, not the process HOME, resolves the `~` command path.
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    _fake_passwd_home(monkeypatch, owner_home, "root")
 
-    completed = _run_cli(
+    code = audit.main([
         "--path",
         str(old),
         "--units-dir",
@@ -4177,10 +4183,10 @@ def test_a_system_crontab_job_external_script_is_reported(tmp_path, layout):
         str(empty),
         "--no-crontab",
         "--json",
-    )
-    report = json.loads(completed.stdout)
+    ])
+    report = json.loads(capsys.readouterr().out)
 
-    assert completed.returncode == 1, (completed.returncode, report)
+    assert code == 1, (code, report)
     assert any(
         not hit.get("status") and hit["file"] == str(script)
         for hit in report["cron"]
