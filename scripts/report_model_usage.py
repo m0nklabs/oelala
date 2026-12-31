@@ -94,7 +94,7 @@ def _warn_unreadable_target(path: Path, exc: Exception) -> None:
     )
 
 
-def _describe_weight(path: Path):
+def _describe_weight(path: Path, *, defer_symlink_sizes: bool = False):
     """``(path, size, allocated, is_symlink, target, dev, ino, nlink)`` for one weight, or ``None``.
 
     lstat() runs first: is_file() follows a link, so a weight-suffixed symlink whose target is
@@ -104,6 +104,9 @@ def _describe_weight(path: Path):
     be inspected now warns instead. Regular files carry their logical size (for listings),
     allocated disk blocks (for reclaim totals), and their filesystem identity and link count so
     hard-linked paths are not counted twice.
+
+    With ``defer_symlink_sizes`` a symlink entry carries size 0 and its target is not statted
+    here: the deferred sizing pass (``_linked_target_size``) owns that single stat and warning.
     """
     try:
         info = path.lstat()
@@ -120,14 +123,17 @@ def _describe_weight(path: Path):
         except (OSError, RuntimeError) as exc:
             _warn_unresolved_symlink(path, exc)
             return None
-        try:
-            size = target.stat().st_size
-        except (FileNotFoundError, NotADirectoryError):
-            # A dangling link is still listed; there is simply no size behind it.
+        if defer_symlink_sizes:
             size = 0
-        except OSError as exc:
-            _warn_unreadable_target(target, exc)
-            size = 0
+        else:
+            try:
+                size = target.stat().st_size
+            except (FileNotFoundError, NotADirectoryError):
+                # A dangling link is still listed; there is simply no size behind it.
+                size = 0
+            except OSError as exc:
+                _warn_unreadable_target(target, exc)
+                size = 0
         return path, size, 0, True, str(target), 0, 0, 0
     if not stat.S_ISREG(info.st_mode):
         return None
@@ -316,7 +322,7 @@ def _iter_weight_files(
             )
             yield root, size, 0, True, str(target), 0, 0, 0
             return
-        described = _describe_weight(root)
+        described = _describe_weight(root, defer_symlink_sizes=defer_symlink_sizes)
         if described is not None:
             yield (
                 described
@@ -380,7 +386,7 @@ def _iter_weight_files(
             path = current / name
             if path.suffix.lower() not in WEIGHT_SUFFIXES:
                 continue
-            described = _describe_weight(path)
+            described = _describe_weight(path, defer_symlink_sizes=defer_symlink_sizes)
             if described is not None:
                 yield (
                     described
