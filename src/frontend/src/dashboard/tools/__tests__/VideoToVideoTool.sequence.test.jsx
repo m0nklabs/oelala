@@ -1666,6 +1666,15 @@ const addGlobalLora = async (loraPath) => {
         const sceneLoraToggle = screen.getByLabelText('Toggle LoRAs for scene 1')
         expect(sceneLoraToggle.getAttribute('aria-expanded')).toBe('true')
         expect(sceneLoraToggle.className).toContain('compact-disclosure-btn')
+        expect(sceneLoraToggle.getAttribute('aria-controls')).toMatch(/^h3-scene-loras-/)
+        expect(
+          document.getElementById(sceneLoraToggle.getAttribute('aria-controls'))
+        ).toBeTruthy()
+        fireEvent.click(sceneLoraToggle)
+        expect(sceneLoraToggle.getAttribute('aria-expanded')).toBe('false')
+        expect(sceneLoraToggle.getAttribute('aria-controls')).toBeNull()
+        fireEvent.click(sceneLoraToggle)
+        expect(sceneLoraToggle.getAttribute('aria-expanded')).toBe('true')
 
         const loraToggle = screen.getByRole('button', { name: /^LoRA Stack/ })
         expect(loraToggle.getAttribute('aria-expanded')).toBe('false')

@@ -2382,7 +2382,11 @@ export default function VideoToVideoTool({
                               className="compact-disclosure-btn"
                               aria-label={`Toggle LoRAs for scene ${idx + 1}`}
                               aria-expanded={!!expandedSceneLoras[scene.id]}
-                              aria-controls={`h3-scene-loras-${scene.id}`}
+                              aria-controls={
+                                expandedSceneLoras[scene.id]
+                                  ? `h3-scene-loras-${scene.id}`
+                                  : undefined
+                              }
                               disabled={sequenceActive}
                               onClick={() =>
                                 setExpandedSceneLoras((prev) => ({

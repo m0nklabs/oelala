@@ -92,7 +92,9 @@ export default function InfoTooltip({
       aria-describedby={tipId}
       style={{ position: 'relative', display: 'inline-flex', cursor: 'help', ...style }}
       onMouseEnter={() => setVisible(true)}
-      onMouseLeave={hide}
+      onMouseLeave={() => {
+        if (!wrapRef.current?.contains(document.activeElement)) hide()
+      }}
       onFocus={() => setVisible(true)}
       onBlur={hide}
       onKeyDown={(event) => {

@@ -1,6 +1,6 @@
 /** InfoTooltip: hover text is also reachable by keyboard and assistive tech. */
 import { describe, expect, it } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 
 import InfoTooltip from '../InfoTooltip'
 
@@ -30,5 +30,25 @@ describe('InfoTooltip', () => {
     render(<InfoTooltip text="Limits apply" ariaLabel="Reference limits" />)
 
     expect(screen.getByRole('img', { name: 'Reference limits' })).toBeTruthy()
+  })
+
+  it('keeps the tooltip open on pointer leave while the trigger still has focus', () => {
+    render(<InfoTooltip text="Helpful detail" />)
+    const trigger = screen.getByRole('img', { name: 'More information' })
+    const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
+
+    fireEvent.mouseEnter(trigger)
+    expect(tooltip.style.visibility).toBe('visible')
+    fireEvent.mouseLeave(trigger)
+    expect(tooltip.style.visibility).toBe('hidden')
+
+    act(() => trigger.focus())
+    expect(tooltip.style.visibility).toBe('visible')
+    fireEvent.mouseEnter(trigger)
+    fireEvent.mouseLeave(trigger)
+    expect(tooltip.style.visibility).toBe('visible')
+
+    act(() => trigger.blur())
+    expect(tooltip.style.visibility).toBe('hidden')
   })
 })
