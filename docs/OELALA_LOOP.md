@@ -458,6 +458,7 @@ still running when the previous run ended, deploy the pending merged main at the
 next run before any new merge:
 
 ```bash
+set -euo pipefail
 git -C "$HOME/oelala-hq/oelala-prd" fetch origin
 MAIN=$(git -C "$HOME/oelala-hq/oelala-prd" rev-parse origin/main)
 # CI gate: the fetched origin/main head must have green check runs before any pull.
@@ -499,6 +500,10 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage
   network error) stops the deploy before the pull, build or restart. If it is red, report it and
   do not deploy. If CI is still running when the run ends, report the deploy as pending and
   deploy the merged main at the start of the next run before any new merge.
+- The block starts with `set -euo pipefail`, so a failed fetch, pull, build, restart or final
+  health probe exits the block non-zero instead of being masked by later commands exiting 0;
+  the `if ! gate=$(...)` condition and the `curl -fsS ... && break` readiness probe stay exempt
+  from errexit by shell semantics.
 - Rebuild the frontend when frontend sources changed; restart `oelala-backend` and
   `oelala-frontend` when runtime code changed. Restart only those units — never restart
   unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
