@@ -3010,6 +3010,44 @@ def test_links_loops_and_broken_links_keep_their_link_hits(tmp_path):
     assert audit._link_hits(outside, str(old)) == []
 
 
+def test_a_loop_that_resolves_to_its_lexical_path_still_walks_the_chain(
+    tmp_path, monkeypatch
+):
+    """3.13+ returns the looped path from resolve(); `not target` must skip the shortcut.
+
+    On 3.12 resolve() raises on a loop before the shortcut is reached, so CI would stay
+    green if `not target` were dropped. Force the 3.13+ resolve result and assert the
+    chain walk still runs and reports the traversal bound.
+    """
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    self_loop = tmp_path / "loop"
+    self_loop.symlink_to(self_loop)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.symlink_to(second)
+    second.symlink_to(first)
+
+    calls: list[Path] = []
+    real_chain = audit._link_chain
+
+    def spy(path, limit=None):
+        calls.append(path)
+        return real_chain(path, limit)
+
+    monkeypatch.setattr(audit, "_link_chain", spy)
+    monkeypatch.setattr(
+        Path, "resolve", lambda self, strict=False: Path(os.path.abspath(self))
+    )
+
+    for loop in (self_loop, first):
+        hits = audit._link_hits(loop, str(old))
+        assert any(
+            hit.get("status") and "traversal bound" in hit["text"] for hit in hits
+        ), hits
+        assert loop in calls, calls
+
+
 def test_a_dotdot_after_a_traversed_link_still_walks_the_chain(tmp_path):
     """`alias/../file` agrees lexically even though the kernel follows `alias` first.
 
