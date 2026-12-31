@@ -274,6 +274,13 @@ When touching an area, read its detail-skill:
   shared lists when every scene overrides, and guards submit and regeneration with the scene's
   effective references.
   Evidence: PR #404, 2026-12-30.
+- **Parameters panel resize**: the Dashboard Parameters panel width is applied through the
+  `--parameters-panel-width` CSS custom property on `.controls-panel`, never an inline `width`,
+  so the collapsed 48px rail and the mobile `width: 100%` overlay keep precedence; the tablet
+  breakpoint must also read the variable. Resizing is a desktop/tablet ARIA separator clamped to
+  320–720px and at most 60vw, persisted in `localStorage` under `oelala_parameters_panel_width`;
+  pointer-drag listeners live on `window` and the raw preference is kept when the viewport
+  reclamps the effective width. Evidence: issue #397, PR #398, 2026-12-30.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
