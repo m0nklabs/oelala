@@ -76,6 +76,13 @@ const addImage = (container) => {
   })
 }
 
+const addVideo = (container) => {
+  const input = container.querySelector('input[type="file"][accept="video/*"]')
+  fireEvent.change(input, {
+    target: { files: [new File(['vid'], 'shared.mp4', { type: 'video/mp4' })] },
+  })
+}
+
 const addSceneFile = (container, sceneId, kind, file) => {
   const input = container.querySelector(`#h3-scene-media-${sceneId}-${kind}`)
   expect(input).toBeTruthy()
@@ -1026,12 +1033,16 @@ const addGlobalLora = async (loraPath) => {
         expect(postBodies[0].scenes[1].input_images).toBeUndefined()
       })
 
-      it('omits the shared references from the payload when every scene overrides media', async () => {
+      it('omits the shared references from the payload when every scene overrides with its own media', async () => {
         const { container } = render(<VideoToVideoTool />)
         addImage(container)
         switchToSequence()
         fireEvent.click(screen.getByLabelText('Override media for scene 1'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 1'))
+        addSceneImage(container, 1, 'scene1.png')
         fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
         fillScenePrompts()
         fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
 
@@ -1041,11 +1052,42 @@ const addGlobalLora = async (loraPath) => {
         expect(body.input_videos).toEqual([])
         expect(body.input_audios).toEqual([])
         expect(body.scenes[0].input_images).toEqual([
-          `data:image/png;base64,${btoa('img')}`,
+          `data:image/png;base64,${btoa('scene-img')}`,
         ])
         expect(body.scenes[1].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+        expect(body.scenes[0].input_videos).toBeUndefined()
+        expect(body.scenes[1].input_videos).toBeUndefined()
+      })
+
+      it('sends only the scene media kinds that differ from the shared references', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        addVideo(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        const body = postBodies[0]
+        expect(body.input_images).toEqual([
           `data:image/png;base64,${btoa('img')}`,
         ])
+        expect(body.input_videos).toEqual([
+          `data:video/mp4;base64,${btoa('vid')}`,
+        ])
+        expect(body.input_audios).toEqual([])
+        expect(body.scenes[0].input_images).toBeUndefined()
+        expect(body.scenes[1].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+        // The copied shared video matches the shared list and stays inherited.
+        expect(body.scenes[1].input_videos).toBeUndefined()
+        expect(body.scenes[1].input_audios).toBeUndefined()
       })
 
       it('blocks sequence submit when a scene override loses every visual reference', async () => {

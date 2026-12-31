@@ -6,7 +6,6 @@
 ### Changed
 
 - Sequence state stays media-free; the initial sequence run threads each scene's effective references to the adapter and credit estimate.
-- Backend version bumped to 1.0.9.
 - No H3 worker image rebuild is required: backend/frontend only.
 
 ### Fixed
@@ -18,4 +17,4 @@
 - Sequences whose scenes all override their own media are accepted without shared references: the shared set is limit-checked without the visual requirement, which is enforced on each scene's effective references, and the frontend sequence guard counts per-scene overrides.
 - A sequence request's combined reference payload (shared set plus all per-scene overrides) shares the existing `H3_REFERENCE_MAX_TOTAL_BYTES` budget, bounding request size amplification.
 - Regeneration resolves a scene's submitted override from a snapshot when its editor row was removed, instead of silently falling back to the shared references.
-- When every sequence scene has its own override, the submit payload sends empty shared reference lists so the unused shared media is not shipped twice.
+- Sequence submit sends per-scene media kinds only when their list differs from the shared references (copied shared kinds stay inherited), and sends shared kinds only when at least one scene inherits them, so unused or duplicated media is not shipped or charged against the request budget.

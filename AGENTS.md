@@ -270,9 +270,10 @@ When touching an area, read its detail-skill:
   supplied media) is capped at `H3_REFERENCE_MAX_TOTAL_BYTES`. Never persist references in
   sequence state: regeneration still takes the client's resupplied effective references. The
   frontend omits per-scene fields for inheriting scenes, copies the shared media on override,
-  snapshots submitted overrides for regeneration after editor rows are removed, sends empty
-  shared lists when every scene overrides, and guards submit and regeneration with the scene's
-  effective references.
+  snapshots submitted overrides for regeneration after editor rows are removed, sends a
+  per-scene kind only when its list differs from the shared list (sending shared kinds only
+  when a scene inherits them), and guards submit and regeneration with the scene's effective
+  references.
   Evidence: PR #404, 2026-12-30.
 - **Parameters panel resize**: the Dashboard Parameters panel width is applied through the
   `--parameters-panel-width` CSS custom property on `.controls-panel`, never an inline `width`,

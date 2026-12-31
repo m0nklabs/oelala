@@ -1548,16 +1548,57 @@ export default function VideoToVideoTool({
     setQueued(null)
     setSubmitting(true)
     try {
-      // When every scene has its own override, the shared references are
-      // unused: sending them again would duplicate the media and count
-      // against the backend request budget.
-      const allScenesOverride = scenes.every((scene) => scene.references !== null)
-      const { inputImages, inputVideos, inputAudios } = allScenesOverride
-        ? { inputImages: [], inputVideos: [], inputAudios: [] }
-        : await readReferencePayload()
+      // A scene override copied from the shared references may equal the shared
+      // list for some kinds: those kinds stay inherited (omitted from the scene
+      // payload) so duplicated media is neither shipped nor counted twice
+      // against the backend's combined reference budget. Shared kinds are sent
+      // only when at least one scene still inherits them.
+      const sharedReferenceLists = {
+        images: refImages,
+        videos: refVideos,
+        audios: refAudios,
+      }
+      const sceneOverrideSpecs = scenes.map((scene) => {
+        if (!scene.references) return null
+        const spec = {}
+        for (const kind of ['images', 'videos', 'audios']) {
+          const sceneList = scene.references[kind]
+          const sharedList = sharedReferenceLists[kind]
+          const matchesShared =
+            sceneList.length === sharedList.length &&
+            sceneList.every((ref, refIdx) => ref.file === sharedList[refIdx]?.file)
+          spec[kind] = matchesShared ? null : sceneList
+        }
+        return spec
+      })
+      const sharedKindNeeded = {
+        images: scenes.some(
+          (scene, idx) =>
+            !sceneOverrideSpecs[idx] || sceneOverrideSpecs[idx].images === null
+        ),
+        videos: scenes.some(
+          (scene, idx) =>
+            !sceneOverrideSpecs[idx] || sceneOverrideSpecs[idx].videos === null
+        ),
+        audios: scenes.some(
+          (scene, idx) =>
+            !sceneOverrideSpecs[idx] || sceneOverrideSpecs[idx].audios === null
+        ),
+      }
+      const { inputImages, inputVideos, inputAudios } = await readReferencesPayload({
+        images: sharedKindNeeded.images ? refImages : [],
+        videos: sharedKindNeeded.videos ? refVideos : [],
+        audios: sharedKindNeeded.audios ? refAudios : [],
+      })
       const sceneOverridePayloads = await Promise.all(
-        scenes.map((scene) =>
-          scene.references ? readReferencesPayload(scene.references) : null
+        sceneOverrideSpecs.map((spec) =>
+          spec
+            ? readReferencesPayload({
+                images: spec.images ?? [],
+                videos: spec.videos ?? [],
+                audios: spec.audios ?? [],
+              })
+            : null
         )
       )
       const reqPayload = {
@@ -1570,10 +1611,17 @@ export default function VideoToVideoTool({
             continue_from_previous_frame: scene.continueFromPreviousFrame,
           }
           const override = sceneOverridePayloads[idx]
-          if (override) {
-            payloadScene.input_images = override.inputImages
-            payloadScene.input_videos = override.inputVideos
-            payloadScene.input_audios = override.inputAudios
+          const overrideSpec = sceneOverrideSpecs[idx]
+          if (override && overrideSpec) {
+            if (overrideSpec.images) {
+              payloadScene.input_images = override.inputImages
+            }
+            if (overrideSpec.videos) {
+              payloadScene.input_videos = override.inputVideos
+            }
+            if (overrideSpec.audios) {
+              payloadScene.input_audios = override.inputAudios
+            }
           }
           return payloadScene
         }),
