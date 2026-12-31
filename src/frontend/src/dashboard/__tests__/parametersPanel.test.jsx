@@ -156,15 +156,15 @@ describe('Dashboard Parameters panel resize', () => {
     expect(getPanel().classList.contains('resizing')).toBe(true)
 
     fireEvent.pointerMove(window, { clientX: 560 })
-    expect(separator.getAttribute('aria-valuenow')).toBe('540')
+    await waitFor(() => expect(separator.getAttribute('aria-valuenow')).toBe('540'))
     expect(panelWidthStyle(getPanel())).toBe('540px')
     expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBeNull()
 
     fireEvent.pointerMove(window, { clientX: 1000 })
-    expect(separator.getAttribute('aria-valuenow')).toBe('720')
+    await waitFor(() => expect(separator.getAttribute('aria-valuenow')).toBe('720'))
 
     fireEvent.pointerMove(window, { clientX: 100 })
-    expect(separator.getAttribute('aria-valuenow')).toBe('320')
+    await waitFor(() => expect(separator.getAttribute('aria-valuenow')).toBe('320'))
 
     fireEvent.pointerMove(window, { clientX: 370 })
     fireEvent.pointerUp(window, { clientX: 370 })
@@ -193,7 +193,7 @@ describe('Dashboard Parameters panel resize', () => {
 
     fireEvent.pointerDown(separator, { button: 0, pointerId: 1, clientX: 500 })
     fireEvent.pointerMove(window, { clientX: 580 })
-    expect(separator.getAttribute('aria-valuenow')).toBe('560')
+    await waitFor(() => expect(separator.getAttribute('aria-valuenow')).toBe('560'))
 
     fireEvent.keyDown(window, { key: 'Escape' })
 
@@ -297,9 +297,31 @@ describe('Dashboard Parameters panel resize', () => {
 
     fireEvent.pointerDown(separator, { button: 0, pointerId: 1, clientX: 500 })
     fireEvent.pointerMove(window, { clientX: 440 })
-    expect(separator.getAttribute('aria-valuenow')).toBe('554')
+    await waitFor(() => expect(separator.getAttribute('aria-valuenow')).toBe('554'))
 
     fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(separator.getAttribute('aria-valuenow')).toBe('614')
+    expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBe('700')
+
+    setViewportWidth(1440)
+    expect(separator.getAttribute('aria-valuenow')).toBe('700')
+    expect(panelWidthStyle(getPanel())).toBe('700px')
+  })
+
+  it('restores the raw stored preference when a drag returns to its start', async () => {
+    localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '700')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1024 })
+    await renderDashboard()
+    const separator = getSeparator()
+    expect(separator.getAttribute('aria-valuenow')).toBe('614')
+
+    fireEvent.pointerDown(separator, { button: 0, pointerId: 1, clientX: 500 })
+    fireEvent.pointerMove(window, { clientX: 440 })
+    await waitFor(() => expect(separator.getAttribute('aria-valuenow')).toBe('554'))
+    fireEvent.pointerMove(window, { clientX: 500 })
+    await waitFor(() => expect(separator.getAttribute('aria-valuenow')).toBe('614'))
+    fireEvent.pointerUp(window, { clientX: 500 })
 
     expect(separator.getAttribute('aria-valuenow')).toBe('614')
     expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBe('700')

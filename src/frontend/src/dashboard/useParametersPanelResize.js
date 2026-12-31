@@ -110,7 +110,15 @@ export function useParametersPanelResize() {
     const startX = event.clientX ?? 0
     const startWidth = panelWidth
     let latestWidth = startWidth
+    let pendingWidth = null
+    let frameId = null
 
+    const flushPendingWidth = () => {
+      frameId = null
+      if (pendingWidth === null) return
+      setPreference(pendingWidth)
+      pendingWidth = null
+    }
     const handlePointerMove = (moveEvent) => {
       const next = clampPanelWidth(
         startWidth + ((moveEvent.clientX ?? startX) - startX),
@@ -118,9 +126,15 @@ export function useParametersPanelResize() {
       )
       if (next === latestWidth) return
       latestWidth = next
-      setPreference(next)
+      pendingWidth = next
+      if (frameId === null) frameId = requestAnimationFrame(flushPendingWidth)
     }
     const cleanup = () => {
+      if (frameId !== null) {
+        cancelAnimationFrame(frameId)
+        frameId = null
+      }
+      pendingWidth = null
       window.removeEventListener('pointermove', handlePointerMove)
       window.removeEventListener('pointerup', handlePointerEnd)
       window.removeEventListener('pointercancel', handlePointerEnd)
@@ -130,9 +144,14 @@ export function useParametersPanelResize() {
       setIsResizing(false)
     }
     const handlePointerEnd = () => {
-      // A plain click only focuses the handle; without a real width change the
-      // clamped effective width must not overwrite the raw stored preference.
-      if (latestWidth !== startWidth) persistPanelWidth(latestWidth)
+      // A plain click or a drag returned to its start must leave the raw stored
+      // preference intact; only a real width change is committed.
+      if (latestWidth !== startWidth) {
+        setPreference(latestWidth)
+        persistPanelWidth(latestWidth)
+      } else {
+        setPreference(preference)
+      }
       cleanup()
     }
     const handleDragKeyDown = (keyEvent) => {
