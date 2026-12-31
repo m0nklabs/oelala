@@ -1804,11 +1804,17 @@ def _scan_tree(
     *,
     budget: dict | None = None,
     _top: bool = True,
+    prune: bool = True,
 ) -> list[dict]:
     """Judge a directory hierarchy, following links at every level but never descending one.
 
     ``_scan_directory`` calls ``scan_file`` on each entry, and that returns for a directory without
     looking inside — so a link one level down (``.git/refs/heads/main``) was never reached.
+
+    ``prune=False`` disables the ``SKIP_DIR_NAMES`` vendor prune for the Git refs walk: a
+    branch namespace (``refs/heads/build/x``) may legally carry a vendor name, and pruning
+    one hid a loose ref that links into the audited tree. The entry budget still bounds the
+    walk.
     """
     if budget is None:
         budget = _tree_budget_start(path)
@@ -1931,7 +1937,7 @@ def _scan_tree(
             if target_info is not None and stat.S_ISDIR(target_info.st_mode):
                 # A linked directory is not descended (loops), so its contents are uninspected. Saying
                 # so keeps an unopened subtree from reading as a clean one.
-                if entry.name in SKIP_DIR_NAMES:
+                if prune and entry.name in SKIP_DIR_NAMES:
                     budget["pruned"] += 1
                 else:
                     found.append(
@@ -1948,7 +1954,7 @@ def _scan_tree(
                 found.extend(scan_file(entry, needle, check_links=False))
             continue
         if stat.S_ISDIR(entry_info.st_mode):
-            if entry.name in SKIP_DIR_NAMES:
+            if prune and entry.name in SKIP_DIR_NAMES:
                 budget["pruned"] += 1
                 continue
             found.extend(
@@ -1958,6 +1964,7 @@ def _scan_tree(
                     depth + 1,
                     budget=budget,
                     _top=False,
+                    prune=prune,
                 )
             )
             continue
@@ -2173,6 +2180,10 @@ def scan_git_refs(repository: Path, needle: str) -> list[dict]:
     every other pass: discovery prunes ``.git``, the configuration pass looks at config, the object
     pass at object stores and the hooks pass at hooks. Deleting the tree then removes the repository's
     branch refs or its index.
+
+    The refs tree is never vendor-pruned: branch namespaces routinely use names such as
+    ``build``, ``models`` or ``dist``, and pruning one as a vendor directory hid loose refs
+    that point into the audited tree.
     """
     found: list[dict] = []
     gitdir = _git_dir(repository)
@@ -2197,7 +2208,7 @@ def scan_git_refs(repository: Path, needle: str) -> list[dict]:
             )
             continue
         if candidate_info is not None:
-            found.extend(_scan_tree(candidate, needle))
+            found.extend(_scan_tree(candidate, needle, prune=False))
     for name in ("packed-refs", "HEAD", "FETCH_HEAD", "ORIG_HEAD"):
         # A linked worktree has its own HEAD and FETCH_HEAD in its worktree gitdir: the common
         # directory's copy is the owning checkout's and does not speak for this one.
