@@ -218,10 +218,11 @@ touching anything. Cheap and read-only; five commands, not an audit:
 # the *complete* backlog, oldest first. `gh issue list --limit N` returns the NEWEST N and asking
 # for createdAt does not reorder it, so a truncated call loses exactly the issues that have been
 # waiting longest — the ones this survey exists to find. Paginate instead.
-# Returns the *records*, not a count: the per-issue verdicts below need number, title and labels
-# for every issue, and `gh issue list` alone would show the newest 30 and hide the rest.
+# Returns the *records*, not a count: the per-issue verdicts below and the operator-fresh ranking
+# need number, created date, opener login, labels and title for every issue, and `gh issue list`
+# alone would show the newest 30 and hide the rest.
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
-  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\([.labels[].name]|join(","))\t\(.title)"' \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.user.login)\t\([.labels[].name]|join(","))\t\(.title)"' \
   | sort -n
 # Same truncation trap as the backlog: `gh pr list` shows the newest 30 by default, so with a
 # busy repository the OLDEST pull request — the one whose findings have been waiting longest —
@@ -476,7 +477,7 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage
 # Complete records, not the newest 30 — a triage over a truncated backlog silently skips the issues
 # that have waited longest, which are the ones most likely to be stale or already fixed.
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
-  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\([.labels[].name]|join(","))\t\(.title)"' \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.user.login)\t\([.labels[].name]|join(","))\t\(.title)"' \
   | sort -n
 ```
 
@@ -489,7 +490,11 @@ gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&directio
   `priority:high` > `priority:medium` > `priority:low` > unlabeled. Within a tier,
   operator-fresh or operator-mentioned issues come first (opened or commented on by the
   operator, or named in the operator's direction for the run), then the existing preference
-  below. An issue carrying several priority labels takes its highest.
+  below. The operator account is `m0nk111`: the opener is the survey query's `.user.login`
+  column; for an issue you are ranking, check its comments for that login with
+  `gh api --paginate "repos/m0nklabs/oelala/issues/<N>/comments?per_page=100" --jq '.[] | select(.user.login == "m0nk111") | "\(.created_at) \(.body[0:80])"'`
+  — any result marks it operator-commented. An issue carrying several priority labels takes its
+  highest.
 - **Delegate instead of implementing inline.** Spawn a parallel subagent swarm — up to five
   subagents in one block, sized to the remaining open-PR headroom (§3) — for the highest-value
   executable issues, one issue per subagent.
