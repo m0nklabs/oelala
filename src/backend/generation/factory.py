@@ -190,6 +190,10 @@ def create_registry(
     ).rstrip("/")
     from .adapters.local.caption_image import ImageCaptionAdapter
     from .adapters.local.caption_video import VideoCaptionAdapter
+    from .guardian_caption import (
+        MISSING_GUARDIAN_BASE_MESSAGE,
+        GuardianCaptionClient,
+    )
 
     if not guardian_url:
         logger.warning(
@@ -199,14 +203,8 @@ def create_registry(
 
     def guardian_client_fn():
         if not guardian_url:
-            raise RuntimeError(
-                "Guardian is not configured. Set GUARDIAN_BASE_URL (or "
-                "GUARDIAN_BASE) to the Guardian base URL."
-            )
-        raise RuntimeError(
-            "Caption adapters are not wired to a Guardian caption client; "
-            "no Guardian caption client implementation is available."
-        )
+            raise RuntimeError(MISSING_GUARDIAN_BASE_MESSAGE)
+        return GuardianCaptionClient(base_url=guardian_url)
 
     _register(ImageCaptionAdapter, guardian_client_fn=guardian_client_fn)
     _register(VideoCaptionAdapter, guardian_client_fn=guardian_client_fn)

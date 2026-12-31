@@ -1360,13 +1360,16 @@ def test_factory_caption_adapter_is_callable_when_guardian_configured(monkeypatc
     monkeypatch.setenv("GUARDIAN_BASE_URL", "http://guardian.test.invalid:11434")
     monkeypatch.delenv("GUARDIAN_BASE", raising=False)
     from src.backend.generation.factory import create_registry
+    from src.backend.generation.guardian_caption import GuardianCaptionClient
 
     registry = create_registry()
     adapter = registry.get("local-caption-image")
     assert callable(adapter._get_guardian)
-    with pytest.raises(RuntimeError) as raised:
-        adapter._get_guardian()
-    assert "Guardian caption client" in str(raised.value)
+    client = adapter._get_guardian()
+    assert isinstance(client, GuardianCaptionClient)
+    assert client.base_url == "http://guardian.test.invalid:11434"
+    assert callable(client.caption_image)
+    assert callable(client.caption_video)
 
 
 def test_media_loader_matches_the_real_storage_client_contract():
