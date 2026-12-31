@@ -3,7 +3,7 @@
 The shared m0nklabs org runner pool has four runners. Every push to a PR branch
 re-triggers each PR workflow; without a concurrency group the superseded runs
 stay queued and starve the pool for the whole org. These tests pin the contract
-for every workflow that runs on pull_request:
+for every workflow that runs on pull_request or pull_request_review:
 
 * a concurrency group keyed on the ref, so each PR branch is its own group
 * superseded PR runs are cancelled, but only for pull_request events
@@ -48,15 +48,15 @@ def _triggers(workflow: dict) -> set[str]:
     return set()
 
 
-def _has_pull_request(workflow: dict) -> bool:
-    return "pull_request" in _triggers(workflow)
+def _has_pr_trigger(workflow: dict) -> bool:
+    return bool(_triggers(workflow) & {"pull_request", "pull_request_review"})
 
 
 def _pr_workflows() -> dict[str, dict]:
     return {
         name: workflow
         for name, workflow in _load_workflows().items()
-        if name not in EXCLUDED_WORKFLOWS and _has_pull_request(workflow)
+        if name not in EXCLUDED_WORKFLOWS and _has_pr_trigger(workflow)
     }
 
 
@@ -134,5 +134,13 @@ def test_covered_and_excluded_workflows_exist():
     # Guard against a path typo turning the contract tests vacuous.
     workflows = _load_workflows()
     assert "gpu-tests.yml" in workflows
-    assert _has_pull_request(workflows["gpu-tests.yml"])
+    assert _has_pr_trigger(workflows["gpu-tests.yml"])
     assert len(_pr_workflows()) >= 6
+    # `github.workflow` is the workflow's `name:` (or the file path when unset);
+    # duplicate names would let PR runs of different workflows cancel each other.
+    names = [
+        workflow.get("name", name)
+        for name, workflow in _pr_workflows().items()
+        if "github.workflow" in workflow["concurrency"].get("group", "")
+    ]
+    assert len(names) == len(set(names)), f"duplicate workflow names: {names}"
