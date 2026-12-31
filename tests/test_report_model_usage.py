@@ -331,6 +331,11 @@ def test_overlapping_roots_are_not_counted_twice(tmp_path):
     expected = _allocated(models / "a.safetensors") + _allocated(models / "sub" / "b.safetensors")
     assert once["total_bytes"] == twice["total_bytes"] == expected
     assert len(twice["unreferenced"]) == 2
+    assert [entry["reclaimable"] for entry in twice["unreferenced"]] == [
+        _allocated(models / "a.safetensors"),
+        _allocated(models / "sub" / "b.safetensors"),
+    ]
+    assert all("nlink" not in entry for entry in twice["unreferenced"])
 
 
 def test_a_symlinked_model_directory_is_reported_not_silently_skipped(tmp_path):
@@ -1776,11 +1781,11 @@ def test_sparse_weight_reclaims_allocated_bytes_not_logical_size(tmp_path):
 
 def _run_human_report(tmp_path, models, *extra_args):
     workflows = tmp_path / "workflows"
-    workflows.mkdir()
+    workflows.mkdir(exist_ok=True)
     code = tmp_path / "code"
-    code.mkdir()
+    code.mkdir(exist_ok=True)
     registry = tmp_path / "registry"
-    registry.mkdir()
+    registry.mkdir(exist_ok=True)
     return report.main(
         [
             "--models-root",
@@ -1862,6 +1867,55 @@ def test_human_summary_ranks_shared_group_by_group_bytes_not_per_link_zero(
     assert status == 0
     assert str(first) in out and str(second) in out
     assert "small.safetensors" not in out
+
+
+def test_human_summary_does_not_group_hardlinks_with_a_referenced_sibling(
+    tmp_path, capsys
+):
+    """A referenced hard link protects the inode: the unreferenced alias frees nothing."""
+    models = tmp_path / "models"
+    used = models / "used.safetensors"
+    used.parent.mkdir(parents=True)
+    used.write_bytes(b"x" * (2 * 1024 * 1024 + 123))
+    alias = models / "alias.safetensors"
+    os.link(used, alias)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    _write(workflows / "wf.json", '{"ckpt": "used.safetensors"}')
+
+    status = _run_human_report(tmp_path, models)
+    out = capsys.readouterr().out
+
+    assert status == 0
+    assert "shared inode" not in out
+    assert "freed only when" not in out
+    alias_line = next(line for line in out.splitlines() if "alias.safetensors" in line)
+    assert "reclaimable 0.0 MB" in alias_line
+    assert "used.safetensors" not in alias_line
+
+
+def test_human_summary_does_not_group_hardlinks_with_a_link_outside_the_roots(
+    tmp_path, capsys
+):
+    """A link outside the scanned roots survives pruning: the scanned pair frees nothing."""
+    models = tmp_path / "models"
+    first = models / "first.safetensors"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(b"x" * (2 * 1024 * 1024 + 123))
+    second = models / "second.safetensors"
+    os.link(first, second)
+    os.link(first, tmp_path / "outside.safetensors")
+
+    status = _run_human_report(tmp_path, models)
+    out = capsys.readouterr().out
+
+    assert status == 0
+    assert "shared inode" not in out
+    first_line = next(line for line in out.splitlines() if "first.safetensors" in line)
+    second_line = next(line for line in out.splitlines() if "second.safetensors" in line)
+    assert "reclaimable 0.0 MB" in first_line
+    assert "reclaimable 0.0 MB" in second_line
+    assert "referenced nowhere       : 0.0 MB" in out
 
 
 def test_human_summary_omits_reclaim_note_for_sparse_entry(tmp_path, capsys):
