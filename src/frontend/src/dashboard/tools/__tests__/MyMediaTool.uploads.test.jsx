@@ -365,19 +365,19 @@ describe('MyMediaTool picker uploads', () => {
     expect(screen.getByText('1 selected')).toBeTruthy()
   })
 
-  it('selects the new upload, not an older upload that shares its filename', async () => {
+  it('selects the new upload in an admin listing, not an older same-named upload', async () => {
     const oldUpload = {
       ...freshItem,
       filename: 'cat.jpg',
       name: 'cat.jpg',
-      url: '/user/media/uploads/cat.jpg',
+      url: '/admin/user-media/user-1/uploads/cat.jpg',
       mtime: 10,
     }
     const newUpload = {
       ...freshItem,
       filename: 'cat.jpg',
       name: 'cat.jpg',
-      url: '/user/media/images/cat.jpg',
+      url: '/admin/user-media/user-1/images/cat.jpg',
       mtime: 11,
     }
     listUnifiedMediaMock
@@ -408,7 +408,44 @@ describe('MyMediaTool picker uploads', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
     expect(onSelectItems).toHaveBeenCalledTimes(1)
     expect(onSelectItems.mock.calls[0][0].map((item) => item.url)).toEqual([
-      '/user/media/images/cat.jpg',
+      '/admin/user-media/user-1/images/cat.jpg',
+    ])
+  })
+
+  it('pre-selects the upload in an admin all-users listing with admin URLs', async () => {
+    const adminFreshItem = {
+      ...freshItem,
+      url: '/admin/user-media/user-1/images/fresh.png',
+    }
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [adminFreshItem],
+        stats: { videos: 0, images: 1, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock.mockResolvedValue({
+      success: true,
+      filename: 'fresh.png',
+      url: '/user/media/images/fresh.png',
+    })
+
+    const { container, onSelectItems } = renderPicker()
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['fresh-bytes'], 'fresh.png', { type: 'image/png' })],
+      },
+    })
+
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2))
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+    expect(onSelectItems).toHaveBeenCalledTimes(1)
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.url)).toEqual([
+      '/admin/user-media/user-1/images/fresh.png',
     ])
   })
 

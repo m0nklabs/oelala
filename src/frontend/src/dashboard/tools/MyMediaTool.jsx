@@ -54,6 +54,20 @@ const UPLOAD_MEDIA_TYPE = { image: 'images', video: 'videos', audio: 'audio' }
 /** Stable media-row identity: the URL keeps same-named uploads/images rows apart. */
 const mediaKey = (item) => item?.url || item?.filename || ''
 
+/**
+ * The stored path behind an owner or admin media URL: `/<prefix>/<filename>`.
+ * `/user/media/images/a.png` and `/admin/user-media/<uid>/images/a.png` both yield
+ * `/images/a.png`, while `/uploads/a.png` stays distinct from `/images/a.png`.
+ */
+const mediaUrlIdentity = (url) => {
+  const path = String(url || '').split('#')[0].split('?')[0]
+  const admin = path.match(/\/admin\/user-media\/[^/]+(\/.+)$/)
+  if (admin) return admin[1]
+  const owner = path.match(/\/user\/media(\/.+)$/)
+  if (owner) return owner[1]
+  return ''
+}
+
 /** Classify a picked file by MIME type first, then filename extension. */
 const uploadKindForFile = (file) => {
   const mime = String(file?.type || '').toLowerCase()
@@ -623,14 +637,18 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
       if (uploadedTargets.length === 0) return
       const refreshed = await fetchMedia()
       const items = Array.isArray(refreshed) ? refreshed : []
-      // Match on the stored URL when the upload response carries it: a same-named file in
-      // another prefix (uploads/cat.jpg vs images/cat.jpg) must not be selected instead.
+      // Match on the stored path behind the URL when the upload response carries one: a
+      // same-named file in another prefix (uploads/cat.jpg vs images/cat.jpg) must not be
+      // selected instead, and the admin listing's `/admin/user-media/<uid>/...` URLs must
+      // still match the owner URL the upload response returns.
       const uploadedItems = uploadedTargets
-        .map((target) =>
-          target.url
-            ? items.find((item) => item.url === target.url)
-            : items.find((item) => item.filename === target.filename)
-        )
+        .map((target) => {
+          const identity = mediaUrlIdentity(target.url)
+          if (identity) {
+            return items.find((item) => mediaUrlIdentity(item.url) === identity)
+          }
+          return items.find((item) => item.filename === target.filename)
+        })
         .filter(Boolean)
       if (uploadedItems.length === 0) return
       if (multiPick) {
