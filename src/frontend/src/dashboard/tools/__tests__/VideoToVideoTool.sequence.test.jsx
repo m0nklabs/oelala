@@ -412,9 +412,11 @@ const addGlobalLora = async (loraPath) => {
         )
       ).toBeTruthy()
       expect(screen.getAllByText('6s · 158f · ~9 credits').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('158 frames · 6.6s at 24 fps').length).toBeGreaterThan(0)
       fireEvent.change(durationControl, { target: { value: '8' } })
       expect(durationControl.value).toBe('8')
       expect(screen.getAllByText('8s · 192f · ~9 credits').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('192 frames · 8.0s at 24 fps').length).toBeGreaterThan(0)
 
       fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
       expect(

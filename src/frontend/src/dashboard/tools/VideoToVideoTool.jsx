@@ -1835,21 +1835,26 @@ export default function VideoToVideoTool({
         )}
 
         {refVideos.length < h3Config.max_reference_videos && totalReferences < h3Config.max_reference_total ? (
-          <button
-            type="button"
-            className="compact-drop-btn"
-            onClick={() => videoInputRef.current?.click()}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault()
-              addReferences('videos', e.dataTransfer?.files)
-            }}
-            title="Drag & drop or click to browse. MP4, WebM, MOV, M4V, MKV or AVI — each video's soundtrack is used automatically."
-            style={{ width: '100%' }}
-          >
-            <Upload size={14} aria-hidden="true" />
-            <span>Drop or upload videos</span>
-          </button>
+          <>
+            <button
+              type="button"
+              className="compact-drop-btn"
+              onClick={() => videoInputRef.current?.click()}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault()
+                addReferences('videos', e.dataTransfer?.files)
+              }}
+              title="Drag & drop or click to browse."
+              style={{ width: '100%' }}
+            >
+              <Upload size={14} aria-hidden="true" />
+              <span>Drop or upload videos</span>
+            </button>
+            <p className="compact-hint">
+              MP4, WebM, MOV, M4V, MKV or AVI — each video&apos;s soundtrack is used automatically
+            </p>
+          </>
         ) : (
           <p className="compact-hint">
             {totalReferences >= h3Config.max_reference_total
@@ -2243,10 +2248,7 @@ export default function VideoToVideoTool({
                         }}
                         aria-label={`Scene ${idx + 1} duration`}
                       />
-                      <span
-                        className="compact-scene-meta"
-                        title={`${framesForScene} frames · ${(framesForScene / h3Config.fps).toFixed(1)}s at ${h3Config.fps} fps`}
-                      >
+                      <span className="compact-scene-meta">
                         {scene.durationSeconds}s · {framesForScene}f
                         {modeIsFree
                           ? modelMode === 'local'
@@ -2286,8 +2288,11 @@ export default function VideoToVideoTool({
                         fontSize: '0.82rem',
                       }}
                     />
+                    <p className="compact-hint">
+                      {framesForScene} frames · {(framesForScene / h3Config.fps).toFixed(1)}s at {h3Config.fps} fps
+                    </p>
                     {idx === 0 ? (
-                      <p className="compact-hint" style={{ margin: 0 }}>
+                      <p className="compact-hint">
                         First scene — no previous frame to continue from.
                       </p>
                     ) : (

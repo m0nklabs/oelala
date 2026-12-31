@@ -105,7 +105,8 @@ export default function InfoTooltip({
         pointerFocusRef.current = false
       }}
       onBlur={hide}
-      onClick={() => {
+      onClick={(event) => {
+        event.preventDefault()
         pointerFocusRef.current = false
         setVisible((shown) => !shown)
       }}

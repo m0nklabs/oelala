@@ -929,8 +929,11 @@ describe('VideoToVideoTool H3 reference inputs', () => {
 
     const dropVideos = screen.getByRole('button', { name: /Drop or upload videos/i })
     expect(dropVideos.className).toContain('compact-drop-btn')
-    expect(dropVideos.title).toContain('MP4, WebM, MOV, M4V, MKV or AVI')
-    expect(dropVideos.title).toContain("video's soundtrack is used automatically")
+    expect(
+      screen.getByText(
+        /MP4, WebM, MOV, M4V, MKV or AVI — each video's soundtrack is used automatically/
+      )
+    ).toBeTruthy()
 
     const addImages = screen.getByRole('button', { name: 'Add reference images' })
     expect(addImages.className).toContain('compact-add-tile')

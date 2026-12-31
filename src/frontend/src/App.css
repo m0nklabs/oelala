@@ -1944,7 +1944,7 @@ input:checked + .grok-slider:before {
   .compact-chip-remove {
     min-width: 44px;
     min-height: 44px;
-    margin: -10px -6px -10px 0;
+    margin: 0;
   }
 
   .aspect-grid {

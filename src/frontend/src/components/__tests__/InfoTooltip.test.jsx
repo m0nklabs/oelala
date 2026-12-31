@@ -67,4 +67,20 @@ describe('InfoTooltip', () => {
     fireEvent.keyDown(trigger, { key: ' ' })
     expect(tooltip.style.visibility).toBe('hidden')
   })
+
+  it('does not forward a tooltip click to a control in the surrounding label', () => {
+    render(
+      <label>
+        <input type="checkbox" />
+        <InfoTooltip text="Helpful detail" />
+      </label>
+    )
+    const trigger = screen.getByRole('button', { name: 'More information' })
+    const checkbox = screen.getByRole('checkbox')
+
+    const notCancelled = fireEvent.click(trigger)
+
+    expect(checkbox.checked).toBe(false)
+    expect(notCancelled).toBe(false)
+  })
 })
