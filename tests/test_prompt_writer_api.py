@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -538,6 +539,70 @@ def test_llm_queue_marks_a_failing_prompt_writer_job_failed():
 def test_effective_vision_model_reads_the_current_env_after_import(monkeypatch):
     monkeypatch.setenv("VISION_MODEL", "env.test/late-vision")
     assert app_module._effective_vision_model({}) == "env.test/late-vision"
+
+
+def test_effective_llm_and_h3_models_read_the_current_env_after_import(monkeypatch):
+    monkeypatch.setenv("GUARDIAN_MODEL", "env.test/late-llm")
+    monkeypatch.setenv("H3_PROMPT_MODEL", "env.test/late-h3")
+    assert app_module._effective_llm_model({}) == "env.test/late-llm"
+    assert app_module._effective_h3_prompt_model({}) == "env.test/late-h3"
+    assert (
+        app_module._effective_llm_model({"llm_model": "saved.test/llm"})
+        == "saved.test/llm"
+    )
+    assert (
+        app_module._effective_h3_prompt_model({"h3_prompt_model": "saved.test/h3"})
+        == "saved.test/h3"
+    )
+
+
+@pytest.mark.parametrize("duration", [20, 0, float("inf"), float("nan"), True])
+def test_legacy_h3_prompt_rejects_invalid_duration(client, caplog, duration):
+    caplog.set_level(logging.WARNING)
+    result = asyncio.run(
+        app_module.generate_prompt_with_llm(
+            "A baker opens his shop.",
+            None,
+            "expand",
+            False,
+            target_model=app_module.TARGET_MINIMAX_H3,
+            duration_s=duration,
+        )
+    )
+    assert result is None
+    assert "Invalid H3 prompt duration_s" in caplog.text
+
+
+def test_legacy_generate_job_with_invalid_duration_falls_back_to_template(
+    client, caplog
+):
+    caplog.set_level(logging.WARNING)
+    result = asyncio.run(
+        app_module._process_llm_job(
+            {
+                "input": "A baker opens his shop at sunrise.",
+                "style": None,
+                "mode": "expand",
+                "include_negative": True,
+                "include_motion": False,
+                "use_llm": True,
+                "model": None,
+                "refine_instruction": None,
+                "nsfw_intensity": None,
+                "target_model": app_module.TARGET_MINIMAX_H3,
+                "target_i2v": False,
+                "randomize": False,
+                "scene_seed": None,
+                "duration": 0,
+                "scene_mode": None,
+                "temperature": None,
+                "llm_seed": None,
+            }
+        )
+    )
+    assert result is not None
+    assert "A baker opens his shop at sunrise." in result["prompt"]
+    assert "Invalid H3 prompt duration_s" in caplog.text
 
 
 def test_ollama_status_alias_is_gone():

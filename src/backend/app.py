@@ -8765,7 +8765,6 @@ GUARDIAN_BASE = (
     (os.getenv("GUARDIAN_BASE_URL") or "").strip()
     or (os.getenv("GUARDIAN_BASE") or "").strip()
 ).rstrip("/")
-GUARDIAN_MODEL = os.getenv("GUARDIAN_MODEL", "")  # Pinned model in Guardian config
 GUARDIAN_API_KEY = os.getenv(
     "GUARDIAN_API_KEY", ""
 )  # Bearer token for Guardian inference
@@ -8792,9 +8791,6 @@ async def guardian_configuration_error_handler(
     return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
-# Prompt-writing LLM for the H3 Writer (served via Guardian; verified Qwen 4
-# Abliterated via the Basalt engine). Override with H3_PROMPT_MODEL.
-H3_PROMPT_MODEL = ai_settings.env_h3_prompt_model()
 # Target-generation-model selector value that activates the H3 prompt skill
 TARGET_MINIMAX_H3 = "minimax_h3"
 
@@ -9067,12 +9063,14 @@ def _model_or_default(value: Any, fallback: str) -> str:
 
 def _effective_llm_model(settings: Optional[dict] = None) -> str:
     settings = settings if settings is not None else load_ai_settings()
-    return _model_or_default(settings.get("llm_model"), GUARDIAN_MODEL)
+    return _model_or_default(settings.get("llm_model"), ai_settings.env_llm_model())
 
 
 def _effective_h3_prompt_model(settings: Optional[dict] = None) -> str:
     settings = settings if settings is not None else load_ai_settings()
-    return _model_or_default(settings.get("h3_prompt_model"), H3_PROMPT_MODEL)
+    return _model_or_default(
+        settings.get("h3_prompt_model"), ai_settings.env_h3_prompt_model()
+    )
 
 
 def _effective_vision_model(settings: Optional[dict] = None) -> str:
@@ -9248,7 +9246,7 @@ async def _generate_h3_prompt_with_writer(
     target_i2v: bool,
     randomize: bool,
     scene_seed: Optional[int],
-    duration_s: float,
+    duration_s: Optional[float],
     temperature: Optional[float],
     llm_seed: Optional[int],
     scene_mode: Optional[str],
@@ -9274,7 +9272,9 @@ async def _generate_h3_prompt_with_writer(
 
     rolled_scene: Optional[dict] = None
     seed = llm_seed if llm_seed is not None else random.randint(1, 99999)
-    if (
+    if duration_s is None:
+        duration = 5.0
+    elif (
         isinstance(duration_s, (int, float))
         and not isinstance(duration_s, bool)
         and math.isfinite(duration_s)
@@ -9282,7 +9282,11 @@ async def _generate_h3_prompt_with_writer(
     ):
         duration = float(duration_s)
     else:
-        duration = 5.0
+        logger.warning(
+            f"⚠️ Invalid H3 prompt duration_s={duration_s!r}; expected a finite "
+            "number between 1 and 15 seconds. Falling back to template mode."
+        )
+        return None
     upstream_mode = "I2VA" if target_i2v else "T2VA"
     override = _h3_nsfw_system_prompt(upstream_mode, nsfw_intensity)
     manifest_assets: List[dict] = []
@@ -9448,7 +9452,7 @@ async def generate_prompt_with_llm(
     target_i2v: bool = False,
     randomize: bool = False,
     scene_seed: Optional[int] = None,
-    duration_s: float = 5.0,
+    duration_s: Optional[float] = 5.0,
     temperature: Optional[float] = None,
     llm_seed: Optional[int] = None,
     scene_mode: Optional[str] = None,
@@ -9470,7 +9474,7 @@ async def generate_prompt_with_llm(
             target_i2v=target_i2v,
             randomize=randomize,
             scene_seed=scene_seed,
-            duration_s=float(duration_s),
+            duration_s=duration_s,
             temperature=temperature,
             llm_seed=llm_seed,
             scene_mode=scene_mode,
@@ -9797,7 +9801,11 @@ async def _process_llm_job(request_data: dict) -> dict | None:
             target_i2v=target_i2v,
             randomize=randomize,
             scene_seed=scene_seed,
-            duration_s=float(request_data.get("duration") or 5.0),
+            duration_s=(
+                request_data.get("duration")
+                if request_data.get("duration") is not None
+                else 5.0
+            ),
             temperature=temperature,
             llm_seed=llm_seed,
             scene_mode=scene_mode,

@@ -9,7 +9,6 @@
 - `target_model=minimax_h3` requests on `/generate-prompt` now use the vendored Writer builder and guide-verified system prompts instead of the simplified `DEFAULT_H3_PROMPT_SYSTEM`; the existing response contract and template fallback are preserved.
 - Vision callers (`caption-image`, `/api/analyze-*`, `/guardian/status`) now use the configured vision model; `/guardian/status` reports H3/vision model availability.
 - Queue jobs carry `user_id`, and `/llm-job/{job_id}` returns 404 for another user's job.
-- Backend version bumped to `1.0.9`.
 - Admin System tab model dropdowns now read/write `llm_model` (previously a nonexistent `ollama_model` field) and list configured Guardian prompt, vision and enhancement candidates.
 - Prompt Generator and Image to Text read H3 prompt, vision and enhancement models/defaults from `GET /guardian/models` instead of hardcoded frontend constants; static enhancement lists remain only as a fallback when Guardian lists are empty, and the removed shared H3/vision constants had no other importers.
 - `GUARDIAN_BASE_URL` (falling back to `GUARDIAN_BASE`) has no committed localhost default; a missing Guardian base URL returns an actionable 503/job error instead of targeting `localhost:11434`.
