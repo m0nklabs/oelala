@@ -221,7 +221,12 @@ def test_guardian_models_endpoint_lists_configured_defaults_and_choices(
     "body, fragment",
     [
         ({"mode": "nope", "brief": "x"}, "mode"),
+        ({"mode": "h3_video_t2va"}, "brief"),
         ({"mode": "h3_video_t2va", "brief": " "}, "brief"),
+        (
+            {"mode": "h3_video_t2va", "brief": "x", "output_format": "compact"},
+            "sequence",
+        ),
         ({"mode": "h3_video_t2va", "brief": "x", "duration_s": 30}, "duration_s"),
         (
             {"mode": "h3_video_t2va", "brief": "x", "aspect_ratio": "5:4"},
@@ -375,6 +380,22 @@ def test_generate_accepts_sequence_null_chunk_prompt(client, monkeypatch):
     assert response.status_code == 200
     request_data, _user_id = fake_queue.calls[0]
     assert request_data["mode"] == "sequence"
+
+
+def test_generate_accepts_missing_brief_for_lyrics_instruction(client, monkeypatch):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={
+            "mode": "music3_lyrics",
+            "refine_instruction": "Write a cheerful song about sunrise.",
+        },
+    )
+    assert response.status_code == 200
+    request_data, _user_id = fake_queue.calls[0]
+    assert request_data["brief"] == ""
+    assert request_data["mode"] == "music3_lyrics"
 
 
 def test_generate_rejects_an_unlisted_model_override(client, monkeypatch):
@@ -889,6 +910,17 @@ def test_vision_helpers_use_multimodal_blocks_and_the_configured_model(
     assert (
         calls[1]["json"]["messages"][-1]["content"][-1]["text"] == "What colour is it?"
     )
+
+
+def test_caption_image_requires_a_configured_vision_model(client, monkeypatch):
+    monkeypatch.delenv("VISION_MODEL", raising=False)
+    response = client.post(
+        "/caption-image",
+        files={"file": ("image.png", _png_bytes(), "image/png")},
+        data={"mode": "brief"},
+    )
+    assert response.status_code == 503
+    assert "No Guardian vision model is configured" in response.json()["detail"]
 
 
 def test_vision_model_defaults_fall_back_to_env_when_settings_absent(client):

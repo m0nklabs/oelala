@@ -1036,6 +1036,18 @@ def test_sequence_default_duration_must_be_a_whole_second():
     assert accepted["duration_s"] == 5.0
 
 
+def test_compact_output_format_is_sequence_only():
+    accepted = validate_writer_request(
+        {"mode": "sequence", "brief": "x", "duration_s": 5, "output_format": "compact"}
+    )
+    assert accepted["output_format"] == "compact"
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {"mode": "h3_video_t2va", "brief": "x", "output_format": "compact"}
+        )
+    assert "sequence" in raised.value.message.lower()
+
+
 def test_sequence_chunk_text_is_bounded():
     with pytest.raises(AssemblyError) as raised:
         validate_writer_request(

@@ -548,6 +548,11 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     output_format = data.get("output_format")
     if output_format is not None and output_format not in {"official", "compact"}:
         raise _invalid("output_format must be official or compact.", "output_format")
+    if output_format == "compact" and mode != "sequence":
+        raise _invalid(
+            "Compact output format is only available for Sequence requests.",
+            "output_format",
+        )
     extra["output_format"] = output_format
     use_music_brief = data.get("use_music_brief")
     if use_music_brief is not None and not isinstance(use_music_brief, bool):

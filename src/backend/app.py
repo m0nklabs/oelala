@@ -7863,6 +7863,8 @@ async def caption_image(
     if not file.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="File must be an image")
 
+    vision_model = _require_vision_model(model)
+
     # Save uploaded file
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     input_filename = _safe_filename(f"caption_{timestamp}_{file.filename}")
@@ -7968,7 +7970,6 @@ async def caption_image(
                 await wait_for_comfyui_idle()
                 await _free_comfy_vram()
 
-                vision_model = model or _effective_vision_model()
                 text_body = {
                     "model": vision_model,
                     "messages": [
@@ -8057,7 +8058,6 @@ async def caption_image(
                 await wait_for_comfyui_idle()
                 await _free_comfy_vram()
 
-                vision_model = model or _effective_vision_model()
                 text_body = {
                     "model": vision_model,
                     "messages": [
@@ -8148,7 +8148,7 @@ async def caption_image(
         raw = await analyze_image_with_vision(
             image_b64,
             custom_prompt=concept_prompt,
-            model_override=model,
+            model_override=vision_model,
             max_tokens=concept_max_tokens,
         )
         raw = _strip_think_tags(raw)
@@ -8165,7 +8165,7 @@ async def caption_image(
                     )
                     return {
                         "concept": parsed,
-                        "model": model or _effective_vision_model(),
+                        "model": vision_model,
                         "mode": "concept",
                     }
             except json.JSONDecodeError as e:
@@ -8377,7 +8377,7 @@ async def caption_image(
         raw = await analyze_image_with_vision(
             image_b64,
             custom_prompt=combined_prompt,
-            model_override=model,
+            model_override=vision_model,
         )
 
         # Strip think tags before parsing
@@ -8407,7 +8407,7 @@ async def caption_image(
                     result = {
                         "caption": caption_text,
                         "negative_prompt": neg_text,
-                        "model": model or _effective_vision_model(),
+                        "model": vision_model,
                         "mode": mode,
                     }
                     if audio_text_out:
@@ -8421,21 +8421,21 @@ async def caption_image(
         return {
             "caption": _strip_think_tags(raw),
             "negative_prompt": None,
-            "model": model or _effective_vision_model(),
+            "model": vision_model,
             "mode": mode,
         }
 
     # ── Single-output mode (original behavior) ──
     description = _strip_think_tags(
         await analyze_image_with_vision(
-            image_b64, custom_prompt=custom_prompt, model_override=model
+            image_b64, custom_prompt=custom_prompt, model_override=vision_model
         )
     )
 
     return {
         "caption": description,
         "negative_prompt": None,
-        "model": model or _effective_vision_model(),
+        "model": vision_model,
         "mode": mode,
     }
 
@@ -8979,6 +8979,20 @@ def _effective_h3_prompt_model(settings: Optional[dict] = None) -> str:
 def _effective_vision_model(settings: Optional[dict] = None) -> str:
     settings = settings if settings is not None else load_ai_settings()
     return _model_or_default(settings.get("vision_model"), VISION_MODEL)
+
+
+def _require_vision_model(model_override: Optional[str] = None) -> str:
+    """Resolve the Guardian vision model or fail with an actionable 503."""
+    vision_model = model_override or _effective_vision_model()
+    if not vision_model:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "No Guardian vision model is configured. Set VISION_MODEL or "
+                "choose a model in Admin AI settings."
+            ),
+        )
+    return vision_model
 
 
 async def _guardian_chat_completion(
@@ -9858,7 +9872,7 @@ class PromptWriterGenerateRequest(BaseModel):
     """JSON body for POST /v2/prompt-writer/generate."""
 
     mode: str
-    brief: str
+    brief: str = ""
     duration_s: Optional[float] = None
     aspect_ratio: Optional[str] = None
     references: List[PromptWriterReference] = []
@@ -9995,15 +10009,7 @@ async def analyze_vision_content(
     Reusable by image analysis, multi-image requests, and the Prompt Writer's
     reference analysis. No provider-specific code beyond Guardian's chat API.
     """
-    vision_model = model_override or _effective_vision_model()
-    if not vision_model:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "No Guardian vision model is configured. Set VISION_MODEL or "
-                "choose a model in Admin AI settings."
-            ),
-        )
+    vision_model = _require_vision_model(model_override)
 
     # Wait for ComfyUI to finish any active generation before vision LLM call
     from guardian_client import (
