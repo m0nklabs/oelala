@@ -433,10 +433,12 @@ describe('PromptWriterTool', () => {
     selectMode('H3 Video Reference')
     fillBrief('A quiet tram stop in the rain')
 
-    uploadFile('Add images', pngFile('scene.png'))
-    expect(await screen.findByLabelText('Name for <Picture 1>')).toHaveValue('scene.png')
+    // Upload a video before the image while the backend records stay image -> video:
+    // sequential pairing would mislabel the references, per-kind pairing must not.
     uploadFile('Add videos', mp4File('motion.mp4'))
     expect(await screen.findByLabelText('Name for <Video 1>')).toHaveValue('motion.mp4')
+    uploadFile('Add images', pngFile('scene.png'))
+    expect(await screen.findByLabelText('Name for <Picture 1>')).toHaveValue('scene.png')
     uploadFile('Add audio', mp3File('score.mp3'))
     expect(await screen.findByLabelText('Name for <Audio 1>')).toHaveValue('score.mp3')
 
@@ -451,10 +453,15 @@ describe('PromptWriterTool', () => {
     pollGate.resolve(jsonResponse({ status: 'processing', queue_position: 0 }))
     await screen.findByLabelText('Generated prompt')
 
-    const analysed = screen.getByText('analysed')
-    expect(analysed).toHaveAttribute('title', expect.stringContaining('Rainy tram stop at dusk'))
-    expect(screen.getByText('not analysed')).toBeInTheDocument()
-    expect(screen.getByText('context only — not analysed')).toBeInTheDocument()
+    const pictureRow = screen.getByText('<Picture 1>').closest('li')
+    expect(within(pictureRow).getByText('analysed')).toHaveAttribute(
+      'title',
+      expect.stringContaining('Rainy tram stop at dusk')
+    )
+    const videoRow = screen.getByText('<Video 1>').closest('li')
+    expect(within(videoRow).getByText('not analysed')).toBeInTheDocument()
+    const audioRow = screen.getByText('<Audio 1>').closest('li')
+    expect(within(audioRow).getByText('context only — not analysed')).toBeInTheDocument()
   })
 
   it('surfaces an unexpected job status instead of polling forever', async () => {
