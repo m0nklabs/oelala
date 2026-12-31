@@ -41,7 +41,7 @@ dynamicprompts==0.31.0
 pyogg==0.6.14a1
 
 # WebSocket and HTTP clients
-httpx==0.28.1
+httpx==0.29.0
 websocket-client==1.9.2
 
 # S3-compatible object storage (MinIO SDK)
