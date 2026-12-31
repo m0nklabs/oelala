@@ -301,14 +301,7 @@ def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
     )
     if changed_reference:
         previous = localize_neighbor(previous)
-    text_only = (
-        not compact
-        and mode == "T2VA"
-        and bool(
-            action_plan
-            and (replacing or any(s.get("sustained") for s in action_plan.values()))
-        )
-    )
+    text_only = not compact and mode == "T2VA"
     outline = "\n".join(
         f"C{r['index']} · {r['start']}–{r['end']}s · {r['instruction']}" for r in rows
     )

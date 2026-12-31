@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Iterable
 
 
-_LOCAL_PREFIX = "ai-kvm2-local/"
+_DEFAULT_LOCAL_PREFIX = "ai-kvm2-local/"
+LOCAL_PREFIX_ENV = "GUARDIAN_LOCAL_MODEL_PREFIX"
 _EXCLUDED_MARKERS = (
     "embed",
     "-loop",
@@ -18,6 +20,17 @@ _EXCLUDED_MARKERS = (
     "tts",
 )
 _PROMPT_MARKERS = ("qwen4", "qwen3", "gemma", "mistral", "nemotron", "llama")
+
+
+def _local_prefixes(default_model: str) -> tuple[str, ...]:
+    """Host prefixes accepted for local routes: configured or the default model's."""
+    configured = os.getenv(LOCAL_PREFIX_ENV, "").strip() or _DEFAULT_LOCAL_PREFIX
+    if not configured.endswith("/"):
+        configured += "/"
+    prefixes = [configured]
+    if isinstance(default_model, str) and "/" in default_model:
+        prefixes.append(default_model.split("/", 1)[0] + "/")
+    return tuple(dict.fromkeys(prefixes))
 
 
 def model_label(model_id: str) -> str:
@@ -51,11 +64,11 @@ def model_label(model_id: str) -> str:
     return label
 
 
-def _is_prompt_candidate(model_id: str) -> bool:
+def _is_prompt_candidate(model_id: str, local_prefixes: tuple[str, ...]) -> bool:
     low = model_id.lower()
     if any(marker in low for marker in _EXCLUDED_MARKERS):
         return False
-    if not model_id.startswith(_LOCAL_PREFIX):
+    if not model_id.startswith(local_prefixes):
         return False
     return any(marker in low for marker in _PROMPT_MARKERS)
 
@@ -66,6 +79,7 @@ def select_writer_models(
     """Return the prompt-model choices: verified local routes plus the configured default."""
     models: list[dict[str, str]] = []
     seen: set[str] = set()
+    local_prefixes = _local_prefixes(default_model)
     if default_model:
         models.append(
             {"id": default_model, "label": model_label(default_model) + " (default)"}
@@ -74,7 +88,7 @@ def select_writer_models(
     for model_id in available_ids or ():
         if not isinstance(model_id, str) or model_id in seen:
             continue
-        if not _is_prompt_candidate(model_id):
+        if not _is_prompt_candidate(model_id, local_prefixes):
             continue
         models.append({"id": model_id, "label": model_label(model_id)})
         seen.add(model_id)
@@ -87,6 +101,7 @@ def select_vision_models(
     """Return vision-capable choices; local multimodal routes are preferred."""
     models: list[dict[str, str]] = []
     seen: set[str] = set()
+    local_prefixes = _local_prefixes(default_model)
     if default_model:
         models.append(
             {"id": default_model, "label": model_label(default_model) + " (default)"}
@@ -96,7 +111,7 @@ def select_vision_models(
         if not isinstance(model_id, str) or model_id in seen:
             continue
         low = model_id.lower()
-        if not model_id.startswith(_LOCAL_PREFIX):
+        if not model_id.startswith(local_prefixes):
             continue
         if any(marker in low for marker in _EXCLUDED_MARKERS):
             continue

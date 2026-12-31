@@ -20,6 +20,20 @@ DEFAULT_ASPECT_RATIO = "16:9"
 ASPECT_RATIO_ORDER = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "3:2", "2:3")
 KIND_FOLDER = {"image": "images", "video": "videos", "audio": "audio"}
 FOLDER_KIND = {value: key for key, value in KIND_FOLDER.items()}
+FIRST_FRAME_ROLES = {
+    "first",
+    "first frame",
+    "first_frame",
+    "opening frame",
+    "opening_frame",
+}
+LAST_FRAME_ROLES = {
+    "last",
+    "last frame",
+    "last_frame",
+    "closing frame",
+    "closing_frame",
+}
 
 
 @dataclass(frozen=True)
@@ -248,6 +262,32 @@ def parse_user_media_url(url: Any, kind: str) -> tuple[str, str]:
     return expected_folder, filename
 
 
+def _validate_sequence_chunk(item: Any) -> None:
+    if isinstance(item, (int, float)) and not isinstance(item, bool):
+        duration: Any = item
+        instruction = ""
+        prompt = ""
+    elif isinstance(item, dict):
+        duration = item.get("duration", item.get("duration_s"))
+        instruction = item.get("instruction", item.get("direction", "")) or ""
+        prompt = item.get("prompt", "") or ""
+    else:
+        raise _invalid("Chunks must be durations or chunk objects.", "chunks")
+    if (
+        isinstance(duration, bool)
+        or not isinstance(duration, (int, float))
+        or not math.isfinite(float(duration))
+        or not float(duration).is_integer()
+        or not 1 <= int(duration) <= 15
+    ):
+        raise _invalid(
+            "Chunk duration must be a whole number between 1 and 15 seconds.",
+            "chunks",
+        )
+    if not isinstance(instruction, str) or not isinstance(prompt, str):
+        raise _invalid("Chunk instructions and prompts must be text.", "chunks")
+
+
 def _validate_duration(value: Any, spec: ModeSpec) -> float | None:
     if value is None:
         return float(DEFAULT_DURATION_S) if spec.supports_duration else None
@@ -408,6 +448,41 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     if use_music_brief is not None and not isinstance(use_music_brief, bool):
         raise _invalid("use_music_brief must be a boolean.", "use_music_brief")
     extra["use_music_brief"] = use_music_brief
+    if mode == "music3":
+        if len(brief) > 2000:
+            raise _invalid("Music brief cannot exceed 2,000 characters.", "brief")
+        if isinstance(lyrics, str) and len(lyrics.strip()) > 4000:
+            raise _invalid("Lyrics cannot exceed 4,000 characters.", "lyrics")
+    if mode == "sequence":
+        if sequence_instructions is not None and len(sequence_instructions) > 32_000:
+            raise _invalid(
+                "Sequence instructions cannot exceed 32,000 characters.",
+                "sequence_instructions",
+            )
+        first_frames = 0
+        last_frames = 0
+        for item in normalized_references:
+            role = (item.get("role") or "").strip().lower()
+            if role in FIRST_FRAME_ROLES:
+                if item["kind"] != "image":
+                    raise _invalid(
+                        "First and last frames must be image references.",
+                        "references.role",
+                    )
+                first_frames += 1
+            elif role in LAST_FRAME_ROLES:
+                if item["kind"] != "image":
+                    raise _invalid(
+                        "First and last frames must be image references.",
+                        "references.role",
+                    )
+                last_frames += 1
+        if first_frames > 1:
+            raise _invalid("Only one opening frame can be assigned.", "references.role")
+        if last_frames > 1:
+            raise _invalid("Only one closing frame can be assigned.", "references.role")
+        for item in chunks or []:
+            _validate_sequence_chunk(item)
     if mode == "music3_lyrics":
         current_lyrics = (lyrics or "").strip() or base_prompt
         effective_brief = brief if use_music_brief is not False else ""

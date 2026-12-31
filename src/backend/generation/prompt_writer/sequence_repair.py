@@ -51,6 +51,11 @@ def normalize_image_task_prefix(prompt, mode, assets):
 
 def media_contract(mode, assets):
     if mode != "Reference":
+        if mode == "T2VA":
+            return (
+                "Use the T2VA profile: integrated_multimodal_description starting with "
+                "[Shot 1], then overall_soundscape and non_diegetic_music. Omit frame alignment."
+            )
         return "Use the selected Base profile's exact frame alignment and three required fields."
     types = ["reference generation"]
     if any(a.get("conditioning") in {"First frame", "Last frame"} for a in assets):

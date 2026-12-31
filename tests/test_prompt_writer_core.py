@@ -53,6 +53,12 @@ from generation.prompt_writer.pipeline import (  # noqa: E402
     prepare_reference_assets,
 )
 from generation.prompt_writer.prompt_audit import audit_prompt  # noqa: E402
+from generation.prompt_writer.sequence import (  # noqa: E402
+    assemble_chunk,
+    timeline,
+    validate_sequence,
+)
+from generation.prompt_writer.sequence_repair import media_contract  # noqa: E402
 from generation.prompt_writer.system_prompts import (  # noqa: E402
     IMAGE_SYSTEM_WRAPPER,
     MAX_SYSTEM_PROMPT_CHARS,
@@ -554,6 +560,18 @@ def test_audit_requires_repair_for_structural_problems():
     assert sheet["repair_required"] is True
 
 
+def test_audit_ignores_timestamps_inside_dialogue_and_quoted_text():
+    prompt = _reference_prompt(340).replace(
+        "A restrained shot.",
+        "<Subject 1> (S1) says: <d>[English] Meet me at 10:30.</d> "
+        'The sign reads "10:30".',
+    )
+    result = audit_prompt(prompt, duration_seconds=10)
+    assert result["invalid_timestamps"] == []
+    assert result["repair_required"] is False
+    assert result["official_format_pass"] is True
+
+
 def test_audit_distinguishes_camera_direction_from_requested_structure():
     prompt = _reference_prompt(340).replace(
         "A restrained shot.", "The shot cuts to a close-up and slowly zooms in."
@@ -729,6 +747,101 @@ def test_music3_lyrics_validation_accepts_a_valid_rewrite_and_brief():
     assert fresh["mode"] == "music3_lyrics"
 
 
+def test_music3_request_limits_are_validated_before_queueing():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request({"mode": "music3", "brief": "x" * 2001})
+    assert "2,000" in raised.value.message
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {"mode": "music3", "brief": "A song.", "lyrics": "x" * 4001}
+        )
+    assert "4,000" in raised.value.message
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        (
+            {"mode": "sequence", "brief": "x", "chunks": [20]},
+            "whole number between 1 and 15",
+        ),
+        ({"mode": "sequence", "brief": "x", "chunks": [1.5]}, "whole number"),
+        (
+            {
+                "mode": "sequence",
+                "brief": "x",
+                "chunks": [{"duration": 5, "instruction": 3}],
+            },
+            "must be text",
+        ),
+        (
+            {"mode": "sequence", "brief": "x", "sequence_instructions": "x" * 32001},
+            "32,000",
+        ),
+        (
+            {
+                "mode": "sequence",
+                "brief": "x",
+                "references": [
+                    {
+                        "kind": "video",
+                        "url": "/user/media/videos/v.mp4",
+                        "role": "first frame",
+                    }
+                ],
+            },
+            "image references",
+        ),
+        (
+            {
+                "mode": "sequence",
+                "brief": "x",
+                "references": [
+                    {
+                        "kind": "image",
+                        "url": "/user/media/images/a.png",
+                        "role": "first frame",
+                    },
+                    {
+                        "kind": "image",
+                        "url": "/user/media/images/b.png",
+                        "role": "opening_frame",
+                    },
+                ],
+            },
+            "one opening frame",
+        ),
+    ],
+)
+def test_sequence_request_validation_rejects_worker_failures(body, fragment):
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(body)
+    assert fragment in raised.value.message.lower()
+
+
+def test_sequence_request_validation_accepts_valid_chunks_and_roles():
+    normalized = validate_writer_request(
+        {
+            "mode": "sequence",
+            "brief": "A baker opens his shop.",
+            "chunks": [5, {"duration": 5, "instruction": "Loaf"}],
+            "references": [
+                {
+                    "kind": "image",
+                    "url": "/user/media/images/first.png",
+                    "role": "first frame",
+                },
+                {
+                    "kind": "image",
+                    "url": "/user/media/images/last.png",
+                    "role": "last frame",
+                },
+            ],
+        }
+    )
+    assert normalized["mode"] == "sequence"
+
+
 def test_model_catalogue_helpers_keep_the_default_first():
     default = "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt"
     models = select_writer_models(
@@ -757,6 +870,30 @@ def test_model_catalogue_helpers_keep_the_default_first():
         default,
         "ai-kvm2-local/qwen/qwen3.5-9b-abliterated",
     ]
+
+
+def test_model_catalogue_prefix_is_configurable_and_derived(monkeypatch):
+    monkeypatch.delenv("GUARDIAN_LOCAL_MODEL_PREFIX", raising=False)
+    derived = select_writer_models(
+        ["gpu3-local/qwen/qwen4-35b-a3b", "openrouter/paid/model"],
+        "gpu3-local/qwen/qwen4-35b-a3b-abliterated@basalt",
+    )
+    ids = [m["id"] for m in derived]
+    assert "gpu3-local/qwen/qwen4-35b-a3b" in ids
+    assert "openrouter/paid/model" not in ids
+    monkeypatch.setenv("GUARDIAN_LOCAL_MODEL_PREFIX", "gpu2-local")
+    configured = select_writer_models(
+        ["gpu2-local/qwen/qwen4-35b-a3b", "openrouter/paid/model"],
+        "gpu2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
+    )
+    assert "gpu2-local/qwen/qwen4-35b-a3b" in [m["id"] for m in configured]
+    assert "openrouter/paid/model" not in [m["id"] for m in configured]
+    vision = select_vision_models(
+        ["gpu2-local/qwen/qwen4-35b-a3b", "openrouter/paid/model"],
+        "gpu2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
+    )
+    assert "gpu2-local/qwen/qwen4-35b-a3b" in [m["id"] for m in vision]
+    assert "openrouter/paid/model" not in [m["id"] for m in vision]
 
 
 def test_context_helpers_are_provider_independent():
@@ -1134,6 +1271,69 @@ def test_sequence_generates_plan_and_validated_chunk_prompts():
     # The planner is a single call whose user message carries both intervals.
     plan_user = fake.calls[0]["messages"][1]["content"]
     assert "Opening" in plan_user and "Loaf" in plan_user
+
+
+def test_t2va_sequence_chunk_never_requests_frame_alignment():
+    body = {
+        "sequence": {
+            "version": 1,
+            "outputFormat": "official",
+            "brief": "A baker opens his shop.",
+            "instructions": "Keep it simple.",
+            "aspectRatio": "16:9",
+            "chunks": [
+                {
+                    "id": "chunk-1",
+                    "duration": 5,
+                    "instruction": "",
+                    "prompt": "",
+                    "additions": [],
+                    "exclusions": [],
+                }
+            ],
+            "references": [],
+            "first": None,
+            "last": None,
+        },
+        "action": "all",
+        "operation_id": "op-1",
+    }
+    state = validate_sequence(body)
+    assert len(timeline(state)) == 1
+    assembled = assemble_chunk(state, 0, body, {}, None, None)
+    user = assembled["messages"][-1]["content"]
+    assert "T2VA has no input images" in user
+    assert "alignment instruction" not in user
+    assert "exact frame alignment" not in user
+    assert "exact frame alignment" not in media_contract("T2VA", [])
+
+
+def test_sequence_marks_sustained_planner_runs():
+    step = {
+        "progression": "The baker holds the tray steadily.",
+        "ending": "The tray stays level in the baker's hands.",
+    }
+    plan = json.dumps({"steps": [step, step, step]})
+    deps, fake = _deps([plan, VALID_T2VA, VALID_T2VA, VALID_T2VA])
+    normalized = validate_writer_request(
+        {
+            "mode": "sequence",
+            "brief": "A baker waits with a tray.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+            "chunks": [5, 5, 5],
+        }
+    )
+    result = asyncio.run(generate_sequence(normalized, "model-x", deps, "user-1"))
+    assert len(result["chunks"]) == 3
+    assert [call["purpose"] for call in fake.calls] == [
+        "sequence_plan",
+        "generation",
+        "generation",
+        "generation",
+    ]
+    first_user = fake.calls[1]["messages"][-1]["content"]
+    assert "<continuity>" in first_user
 
 
 def test_guardian_messages_collapse_systems_and_merge_users():

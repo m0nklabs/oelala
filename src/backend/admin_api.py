@@ -19,15 +19,16 @@ import httpx
 try:  # normal path: `src/backend` is on sys.path (the app imports siblings directly)
     import project_paths as paths
     import ai_settings
+    from auth import get_current_user, User
+    from storage_client import get_client as get_storage_client
 except (
     ImportError
 ):  # package import: `src.backend.<module>` with only the repo root on path
     from . import project_paths as paths
     from . import ai_settings
+    from .auth import get_current_user, User
+    from .storage_client import get_client as get_storage_client
 from minio.error import S3Error
-
-from auth import get_current_user, User
-from storage_client import get_client as get_storage_client
 
 logger = logging.getLogger(__name__)
 
@@ -1235,10 +1236,16 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
     except Exception:
         pass
 
-    from generation.prompt_writer.catalog import (
-        select_vision_models,
-        select_writer_models,
-    )
+    try:
+        from generation.prompt_writer.catalog import (
+            select_vision_models,
+            select_writer_models,
+        )
+    except ImportError:
+        from .generation.prompt_writer.catalog import (
+            select_vision_models,
+            select_writer_models,
+        )
 
     prompt_models = [
         item["id"]

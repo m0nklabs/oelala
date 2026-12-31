@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -256,3 +257,58 @@ def test_admin_selecting_the_env_default_clears_the_saved_override(
     assert client.get("/api/admin/ai-settings").json()["vision_model"] == (
         "env.test/vision-next"
     )
+
+
+def test_admin_ai_settings_handler_works_in_package_import_mode(tmp_path):
+    root = Path(__file__).parent.parent
+    settings_file = tmp_path / "ai_settings.json"
+    script = f"""
+import asyncio, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, {str(root)!r})
+from src.backend import admin_api
+
+admin_api.AI_SETTINGS_FILE = Path({str(settings_file)!r})
+
+class _Response:
+    status_code = 500
+
+    def json(self):
+        return {{}}
+
+    def raise_for_status(self):
+        pass
+
+
+class _Client:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def get(self, *args, **kwargs):
+        return _Response()
+
+
+admin_api.httpx.AsyncClient = _Client
+user = SimpleNamespace(id="admin-1", email="admin@example.invalid", is_admin=True)
+data = asyncio.run(admin_api.get_ai_settings(user=user))
+print(json.dumps({{
+    "has_models": "available_prompt_models" in data,
+    "has_vision": "available_vision_models" in data,
+}}))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload == {"has_models": True, "has_vision": True}

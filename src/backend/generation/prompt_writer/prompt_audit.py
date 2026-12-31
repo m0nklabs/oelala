@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .sequence_output import without_literals
+
 
 REFERENCE_SECTIONS = (
     "subject_definitions",
@@ -29,7 +31,7 @@ INTERNAL_VIDEO_REPRESENTATION = re.compile(
 
 def invalid_timestamps(prompt: str, duration_seconds: float | None = None) -> list[str]:
     invalid: list[str] = []
-    for value in TIMESTAMP_CANDIDATE.findall(prompt):
+    for value in TIMESTAMP_CANDIDATE.findall(without_literals(prompt)):
         match = VALID_TIMESTAMP.fullmatch(value)
         if not match:
             invalid.append(value)

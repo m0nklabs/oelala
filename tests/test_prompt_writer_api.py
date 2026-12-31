@@ -211,6 +211,8 @@ def test_modes_endpoint_falls_back_when_no_guardian_models_are_listed(
             },
             "kind",
         ),
+        ({"mode": "music3", "brief": "x" * 2001}, "2,000"),
+        ({"mode": "sequence", "brief": "x", "chunks": [20]}, "whole number"),
     ],
 )
 def test_generate_validates_the_contract(client, monkeypatch, body, fragment):
