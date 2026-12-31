@@ -2,7 +2,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 
-const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }))
+const { apiFetchMock, pickerSelection } = vi.hoisted(() => ({
+  apiFetchMock: vi.fn(),
+  pickerSelection: { items: [] },
+}))
 
 vi.mock('../../../api', () => ({
   apiFetch: (...args) => apiFetchMock(...args),
@@ -17,7 +20,16 @@ vi.mock('../../../hooks/useGeneration', () => ({
   default: () => ({ generate: vi.fn(), loading: false, error: null }),
 }))
 vi.mock('../../../components/InfoTooltip', () => ({ default: () => null }))
-vi.mock('../MyMediaTool', () => ({ default: () => null }))
+vi.mock('../MyMediaTool', () => ({
+  default: ({ selectionMode, multiSelect, onSelectItems }) => {
+    if (!selectionMode || !multiSelect || typeof onSelectItems !== 'function') return null
+    return (
+      <button type="button" onClick={() => onSelectItems(pickerSelection.items)}>
+        mock-pick-selected
+      </button>
+    )
+  },
+}))
 
 import VideoToVideoTool from '../VideoToVideoTool'
 
@@ -64,6 +76,43 @@ const addImage = (container) => {
   })
 }
 
+const addVideo = (container) => {
+  const input = container.querySelector('input[type="file"][accept="video/*"]')
+  fireEvent.change(input, {
+    target: { files: [new File(['vid'], 'shared.mp4', { type: 'video/mp4' })] },
+  })
+}
+
+const addSceneFile = (container, sceneId, kind, file) => {
+  const input = container.querySelector(`#h3-scene-media-${sceneId}-${kind}`)
+  expect(input).toBeTruthy()
+  fireEvent.change(input, { target: { files: [file] } })
+}
+
+const addSceneImage = (container, sceneId, name = 'scene.png') =>
+  addSceneFile(
+    container,
+    sceneId,
+    'images',
+    new File(['scene-img'], name, { type: 'image/png' })
+  )
+
+const addSceneVideo = (container, sceneId, name = 'scene.mp4') =>
+  addSceneFile(
+    container,
+    sceneId,
+    'videos',
+    new File(['scene-vid'], name, { type: 'video/mp4' })
+  )
+
+const addSceneAudio = (container, sceneId, name = 'scene.mp3') =>
+  addSceneFile(
+    container,
+    sceneId,
+    'audios',
+    new File(['scene-audio'], name, { type: 'audio/mpeg' })
+  )
+
 const switchToSequence = () => {
   fireEvent.click(screen.getByRole('button', { name: /Multi-scene sequence/i }))
 }
@@ -106,9 +155,12 @@ const addGlobalLora = async (loraPath) => {
           let lorasResponse
           let regenerateCalls
           let regenerateResponse
+          let mediaFetchGate
 
     beforeEach(() => {
       window.sessionStorage.clear()
+      pickerSelection.items = []
+      mediaFetchGate = null
       postBodies = []
           sequenceResponse = null
             h3ConfigResponse = null
@@ -160,6 +212,24 @@ const addGlobalLora = async (loraPath) => {
           }
         )
       }
+        if (url.startsWith('/media/')) {
+          if (mediaFetchGate) return mediaFetchGate
+          const mediaType = url.endsWith('.mp4')
+            ? 'video/mp4'
+            : url.endsWith('.mp3')
+              ? 'audio/mpeg'
+              : 'image/png'
+          const mediaBody = url.endsWith('.mp4')
+            ? 'picked-video'
+            : url.endsWith('.mp3')
+              ? 'picked-audio'
+              : 'picked'
+          return {
+            ok: true,
+            status: 200,
+            blob: async () => new Blob([mediaBody], { type: mediaType }),
+          }
+        }
         const regenerateMatch = url.match(
           /^\/v2\/h3\/sequence\/h3seq-test\/scenes\/(\d+)\/regenerate$/
         )
@@ -241,6 +311,9 @@ const addGlobalLora = async (loraPath) => {
       )
     ).toBeNull()
     expect(window.sessionStorage.getItem('oelala_h3_sequence_id')).toBe('h3seq-test')
+    expect(
+      screen.queryByText(/Restored sequence: reference media is not stored with the sequence/)
+    ).toBeNull()
   })
 
   it('restores a sequence from sessionStorage after a page refresh', async () => {
@@ -254,6 +327,9 @@ const addGlobalLora = async (loraPath) => {
     await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
     expect(screen.getByText('h3seq-test')).toBeTruthy()
     expect(screen.getByText('2/8 scenes')).toBeTruthy()
+    expect(
+      screen.getByText(/Restored sequence: reference media is not stored with the sequence/)
+    ).toBeTruthy()
     expect(container.querySelector('video').getAttribute('src')).toBe(
       'https://storage.example.invalid/h3seq-test.mp4?sig=1'
     )
@@ -583,6 +659,32 @@ const addGlobalLora = async (loraPath) => {
         expect(postBodies[0].scenes[1].continue_from_previous_frame).toBeNull()
       })
 
+      it('enables and submits a sequence whose scenes all override media without shared references', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 1'))
+        addSceneImage(container, 1, 'scene1.png')
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fillScenePrompts()
+
+        const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+        expect(generate.disabled).toBe(false)
+        fireEvent.click(generate)
+
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        const body = postBodies[0]
+        expect(body.input_images).toEqual([])
+        expect(body.input_videos).toEqual([])
+        expect(body.input_audios).toEqual([])
+        expect(body.scenes[0].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+        expect(body.scenes[1].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+      })
+
       it('gives the first scene no continuity control and only a muted note', () => {
         const { container } = render(<VideoToVideoTool />)
         addImage(container)
@@ -863,6 +965,221 @@ const addGlobalLora = async (loraPath) => {
       expect(screen.getByLabelText('Global LoRA 1 strength').disabled).toBe(true)
     })
 
+      it('overrides reference media for one scene and sends its own refs in the payload', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        expect(screen.queryByLabelText('Override media for scene 2')).toBeNull()
+        expect(screen.getByLabelText('Use shared media for scene 2')).toBeTruthy()
+        expect(screen.getByText(/1\/9 img · 0\/3 vid · 0\/3 aud/)).toBeTruthy()
+
+        fireEvent.click(screen.getByLabelText('Pick media for scene 2 from My Creations'))
+        expect(screen.getByText('Select reference media for scene 2')).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+        expect(screen.queryByText('Select reference media for scene 2')).toBeNull()
+
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        addSceneVideo(container, 2, 'scene2.mp4')
+        addSceneAudio(container, 2, 'scene2.mp3')
+        expect(screen.getByText(/1\/9 img · 1\/3 vid · 1\/3 aud/)).toBeTruthy()
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        const body = postBodies[0]
+        expect(body.scenes[0]).toEqual({
+          prompt: 'Scene one',
+          duration_seconds: 5,
+          loras: null,
+          continue_from_previous_frame: null,
+        })
+        expect(body.scenes[1].prompt).toBe('Scene two')
+        expect(body.scenes[1].input_images).toHaveLength(1)
+        expect(body.scenes[1].input_images[0]).toMatch(/^data:image\/png;base64,/)
+        expect(body.scenes[1].input_videos).toHaveLength(1)
+        expect(body.scenes[1].input_videos[0]).toMatch(/^data:video\/mp4;base64,/)
+        expect(body.scenes[1].input_audios).toHaveLength(1)
+        expect(body.scenes[1].input_audios[0]).toMatch(/^data:audio\/mpeg;base64,/)
+        // The shared reference payload is unchanged.
+        expect(body.input_images).toHaveLength(1)
+        expect(body.input_videos).toEqual([])
+        expect(body.input_audios).toEqual([])
+      })
+
+      it('resets a per-scene media override back to the shared references', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fireEvent.click(screen.getByLabelText('Use shared media for scene 2'))
+        expect(screen.queryByLabelText('Use shared media for scene 2')).toBeNull()
+        expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].scenes[1]).toEqual({
+          prompt: 'Scene two',
+          duration_seconds: 5,
+          loras: null,
+          continue_from_previous_frame: null,
+        })
+        expect(postBodies[0].scenes[1].input_images).toBeUndefined()
+      })
+
+      it('omits the shared references from the payload when every scene overrides with its own media', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 1'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 1'))
+        addSceneImage(container, 1, 'scene1.png')
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        const body = postBodies[0]
+        expect(body.input_images).toEqual([])
+        expect(body.input_videos).toEqual([])
+        expect(body.input_audios).toEqual([])
+        expect(body.scenes[0].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+        expect(body.scenes[1].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+        expect(body.scenes[0].input_videos).toBeUndefined()
+        expect(body.scenes[1].input_videos).toBeUndefined()
+      })
+
+      it('sends only the scene media kinds that differ from the shared references', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        addVideo(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        const body = postBodies[0]
+        expect(body.input_images).toEqual([
+          `data:image/png;base64,${btoa('img')}`,
+        ])
+        expect(body.input_videos).toEqual([
+          `data:video/mp4;base64,${btoa('vid')}`,
+        ])
+        expect(body.input_audios).toEqual([])
+        expect(body.scenes[0].input_images).toBeUndefined()
+        expect(body.scenes[1].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+        // The copied shared video matches the shared list and stays inherited.
+        expect(body.scenes[1].input_videos).toBeUndefined()
+        expect(body.scenes[1].input_audios).toBeUndefined()
+      })
+
+      it('rejects a combined reference payload over the encoded budget before reading files', async () => {
+        h3ConfigResponse = { max_reference_total: 5, max_reference_total_bytes: 40 }
+        const { container } = render(<VideoToVideoTool />)
+        await waitFor(() => expect(screen.getByText('0/5 files')).toBeTruthy())
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fillScenePrompts()
+        const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+        fireEvent.click(generate)
+
+        await waitFor(() =>
+          expect(
+            screen.getByText(
+              /The shared and per-scene reference media together are too large/
+            )
+          ).toBeTruthy()
+        )
+        expect(postBodies).toHaveLength(0)
+        // The early return runs the finally block: the lock is released and a
+        // second click retries the local check instead of staying disabled.
+        await waitFor(() => expect(generate.disabled).toBe(false))
+        fireEvent.click(generate)
+        await waitFor(() =>
+          expect(
+            screen.getByText(
+              /The shared and per-scene reference media together are too large/
+            )
+          ).toBeTruthy()
+        )
+        expect(postBodies).toHaveLength(0)
+      })
+
+      it('blocks sequence submit when a scene override loses every visual reference', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() =>
+          expect(
+            screen.getByText('Scene 2 needs at least one reference image or video')
+          ).toBeTruthy()
+        )
+        expect(postBodies).toHaveLength(0)
+      })
+
+      it('names the empty scene when some scenes have visual references and others do not', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 1'))
+        addSceneImage(container, 1, 'scene1.png')
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fillScenePrompts()
+
+        const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+        expect(generate.disabled).toBe(false)
+        fireEvent.click(generate)
+        await waitFor(() =>
+          expect(
+            screen.getByText('Scene 2 needs at least one reference image or video')
+          ).toBeTruthy()
+        )
+        expect(postBodies).toHaveLength(0)
+      })
+
+      it('enforces per-scene reference limits in the media override controls', async () => {
+        h3ConfigResponse = {
+          max_reference_images: 1,
+          max_reference_videos: 1,
+          max_reference_audios: 1,
+          max_reference_total: 2,
+        }
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await waitFor(() => expect(screen.getByText('1/2 files')).toBeTruthy())
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        expect(screen.getByLabelText('Add image to scene 2').disabled).toBe(true)
+        expect(screen.getByLabelText('Add video to scene 2').disabled).toBe(false)
+        addSceneVideo(container, 2, 'scene2.mp4')
+        expect(screen.getByText(/1\/1 img · 1\/1 vid · 0\/1 aud/)).toBeTruthy()
+        expect(screen.getByLabelText('Add video to scene 2').disabled).toBe(true)
+        expect(screen.getByLabelText('Add audio to scene 2').disabled).toBe(true)
+      })
+
       it('edits a scene prompt and regenerates that scene, then shows the new stitched result', async () => {
         const initial = completedSequence([
           { prompt: 'Scene one prompt', duration_seconds: 5 },
@@ -1001,5 +1318,301 @@ const addGlobalLora = async (loraPath) => {
           screen.getByText(/Add a reference image or video to regenerate this scene/)
         ).toBeTruthy()
         expect(regenerateCalls).toHaveLength(0)
+      })
+
+      it('regenerates a scene with its own overridden references instead of the shared set', async () => {
+        const initial = completedSequence([
+          { prompt: 'Scene one prompt', duration_seconds: 5 },
+          { prompt: 'Scene two prompt', duration_seconds: 5 },
+        ])
+        window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+        sequenceStatusResponses = [jsonResponse(initial)]
+        sequenceResponse = initial
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
+        fireEvent.change(screen.getByLabelText('Scene 2 prompt'), {
+          target: { value: 'Scene two regenerated' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 2' }))
+
+        await waitFor(() => expect(regenerateCalls).toHaveLength(1))
+        expect(regenerateCalls[0].sceneIndex).toBe(1)
+        expect(regenerateCalls[0].body.input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+        expect(regenerateCalls[0].body.input_videos).toEqual([])
+        expect(regenerateCalls[0].body.input_audios).toEqual([])
+      })
+
+      it('disables scene regeneration when its own override has no visual reference', async () => {
+        window.sessionStorage.setItem('oelala_h3_sequence_id', 'h3seq-test')
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one prompt', duration_seconds: 5 },
+          { prompt: 'Scene two prompt', duration_seconds: 5 },
+        ])
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
+
+        expect(screen.getByRole('button', { name: 'Regenerate scene 2' }).disabled).toBe(true)
+        expect(
+          screen.getByText(/Add a reference image or video to regenerate this scene/)
+        ).toBeTruthy()
+        expect(regenerateCalls).toHaveLength(0)
+      })
+
+      it('adds a creation picked from My Creations to the scene media override', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        pickerSelection.items = [
+          { filename: 'picked.png', url: '/media/picked.png', type: 'image' },
+        ]
+        fireEvent.click(screen.getByLabelText('Pick media for scene 2 from My Creations'))
+        expect(screen.getByText('Select reference media for scene 2')).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'mock-pick-selected' }))
+
+        await waitFor(() =>
+          expect(screen.getByLabelText('Remove image 1 from scene 2')).toBeTruthy()
+        )
+        expect(screen.getByText(/1\/9 img · 0\/3 vid · 0\/3 aud/)).toBeTruthy()
+        expect(screen.queryByText('Select reference media for scene 2')).toBeNull()
+
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        expect(postBodies[0].scenes[1].input_images).toEqual([
+          `data:image/png;base64,${btoa('picked')}`,
+        ])
+      })
+
+      it('re-resolves the target scene by id when scenes shift while picked media loads', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByRole('button', { name: /Add scene/i }))
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        pickerSelection.items = [
+          { filename: 'picked.png', url: '/media/picked.png', type: 'image' },
+        ]
+        let resolveMedia
+        mediaFetchGate = new Promise((resolve) => {
+          resolveMedia = resolve
+        })
+        fireEvent.click(screen.getByLabelText('Pick media for scene 2 from My Creations'))
+        fireEvent.click(screen.getByRole('button', { name: 'mock-pick-selected' }))
+
+        // Remove scene 1 while the picked creation loads: scene 2 (id 2) moves
+        // from index 1 to index 0 and the old index would now hit scene 3.
+        fireEvent.click(screen.getAllByTitle('Remove this scene')[0])
+        mediaFetchGate = null
+        resolveMedia({
+          ok: true,
+          status: 200,
+          blob: async () => new Blob(['picked'], { type: 'image/png' }),
+        })
+
+        await waitFor(() =>
+          expect(screen.getByLabelText('Remove image 1 from scene 1')).toBeTruthy()
+        )
+        expect(screen.queryByLabelText('Remove image 1 from scene 2')).toBeNull()
+        expect(screen.getAllByText('Media — using shared references')).toHaveLength(1)
+      })
+
+      it('reports picked media when its target scene is removed while the pick loads', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByRole('button', { name: /Add scene/i }))
+        fireEvent.click(screen.getByLabelText('Override media for scene 3'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 3'))
+        pickerSelection.items = [
+          { filename: 'picked.png', url: '/media/picked.png', type: 'image' },
+        ]
+        let resolveMedia
+        mediaFetchGate = new Promise((resolve) => {
+          resolveMedia = resolve
+        })
+        fireEvent.click(screen.getByLabelText('Pick media for scene 3 from My Creations'))
+        fireEvent.click(screen.getByRole('button', { name: 'mock-pick-selected' }))
+
+        fireEvent.click(screen.getAllByTitle('Remove this scene')[2])
+        mediaFetchGate = null
+        resolveMedia({
+          ok: true,
+          status: 200,
+          blob: async () => new Blob(['picked'], { type: 'image/png' }),
+        })
+
+        await waitFor(() =>
+          expect(
+            screen.getByText(
+              /The target scene was removed before its picked media finished loading/
+            )
+          ).toBeTruthy()
+        )
+        expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+        expect(screen.queryByLabelText(/Remove image 1 from scene/)).toBeNull()
+      })
+
+      it('reports picked media when the target scene resets to shared references while loading', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        pickerSelection.items = [
+          { filename: 'picked.png', url: '/media/picked.png', type: 'image' },
+        ]
+        let resolveMedia
+        mediaFetchGate = new Promise((resolve) => {
+          resolveMedia = resolve
+        })
+        fireEvent.click(screen.getByLabelText('Pick media for scene 2 from My Creations'))
+        fireEvent.click(screen.getByRole('button', { name: 'mock-pick-selected' }))
+
+        fireEvent.click(screen.getByLabelText('Use shared media for scene 2'))
+        mediaFetchGate = null
+        resolveMedia({
+          ok: true,
+          status: 200,
+          blob: async () => new Blob(['picked'], { type: 'image/png' }),
+        })
+
+        await waitFor(() =>
+          expect(
+            screen.getByText(
+              /Scene 2 is using shared references again; the picked media was not added/
+            )
+          ).toBeTruthy()
+        )
+        expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+      })
+
+      it('keeps a per-kind rejection message when a picked batch partially fits', async () => {
+        h3ConfigResponse = {
+          max_reference_images: 1,
+          max_reference_videos: 2,
+          max_reference_audios: 2,
+        }
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await waitFor(() => expect(screen.getByText('1/12 files')).toBeTruthy())
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        pickerSelection.items = [
+          { filename: 'picked.png', url: '/media/picked.png', type: 'image' },
+          { filename: 'picked.mp4', url: '/media/picked.mp4', type: 'video' },
+        ]
+        fireEvent.click(screen.getByLabelText('Pick media for scene 2 from My Creations'))
+        fireEvent.click(screen.getByRole('button', { name: 'mock-pick-selected' }))
+
+        await waitFor(() =>
+          expect(
+            screen.getByText(/Scene 2: maximum 1 reference images/)
+          ).toBeTruthy()
+        )
+        expect(screen.getByLabelText('Remove video 1 from scene 2')).toBeTruthy()
+        expect(screen.getByText(/1\/1 img · 1\/2 vid · 0\/2 aud/)).toBeTruthy()
+      })
+
+      it('keeps a submitted scene override mapped to its scene after the editor list is shortened', async () => {
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one', duration_seconds: 5 },
+          { prompt: 'Scene two', duration_seconds: 5 },
+          { prompt: 'Scene three', duration_seconds: 5 },
+        ])
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByRole('button', { name: /Add scene/i }))
+        fireEvent.click(screen.getByLabelText('Override media for scene 3'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 3'))
+        addSceneImage(container, 3, 'scene3.png')
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 3/), {
+          target: { value: 'Scene three' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+        expect(
+          screen.queryByText(/Restored sequence: reference media is not stored with the sequence/)
+        ).toBeNull()
+
+        // Remove scene 1 from the editor after the sequence completed: scene 3's
+        // override now sits at editor index 1 while its backend index is 2.
+        fireEvent.click(screen.getAllByTitle('Remove this scene')[0])
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 3' }))
+        fireEvent.change(screen.getByLabelText('Scene 3 prompt'), {
+          target: { value: 'Scene three regenerated' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 3' }))
+
+        await waitFor(() => expect(regenerateCalls).toHaveLength(1))
+        expect(regenerateCalls[0].sceneIndex).toBe(2)
+        expect(regenerateCalls[0].body.input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+      })
+
+      it('regenerates a removed editor scene with its submitted override snapshot', async () => {
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one', duration_seconds: 5 },
+          { prompt: 'Scene two', duration_seconds: 5 },
+          { prompt: 'Scene three', duration_seconds: 5 },
+        ])
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByRole('button', { name: /Add scene/i }))
+        fireEvent.click(screen.getByLabelText('Override media for scene 3'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 3'))
+        addSceneImage(container, 3, 'scene3.png')
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 3/), {
+          target: { value: 'Scene three' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+        // Remove scene 3 from the editor after the sequence completed; its
+        // submitted override must still drive regeneration instead of the
+        // shared references.
+        fireEvent.click(screen.getAllByTitle('Remove this scene')[2])
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 3' }))
+        fireEvent.change(screen.getByLabelText('Scene 3 prompt'), {
+          target: { value: 'Scene three regenerated' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 3' }))
+
+        await waitFor(() => expect(regenerateCalls).toHaveLength(1))
+        expect(regenerateCalls[0].sceneIndex).toBe(2)
+        expect(regenerateCalls[0].body.input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
       })
     })

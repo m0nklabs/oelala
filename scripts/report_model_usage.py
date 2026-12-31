@@ -94,7 +94,7 @@ def _warn_unreadable_target(path: Path, exc: Exception) -> None:
     )
 
 
-def _describe_weight(path: Path):
+def _describe_weight(path: Path, *, defer_symlink_sizes: bool = False):
     """``(path, size, allocated, is_symlink, target, dev, ino, nlink)`` for one weight, or ``None``.
 
     lstat() runs first: is_file() follows a link, so a weight-suffixed symlink whose target is
@@ -104,6 +104,9 @@ def _describe_weight(path: Path):
     be inspected now warns instead. Regular files carry their logical size (for listings),
     allocated disk blocks (for reclaim totals), and their filesystem identity and link count so
     hard-linked paths are not counted twice.
+
+    With ``defer_symlink_sizes`` a symlink entry carries size 0 and its target is not statted
+    here: the deferred sizing pass (``_linked_target_size``) owns that single stat and warning.
     """
     try:
         info = path.lstat()
@@ -120,14 +123,17 @@ def _describe_weight(path: Path):
         except (OSError, RuntimeError) as exc:
             _warn_unresolved_symlink(path, exc)
             return None
-        try:
-            size = target.stat().st_size
-        except (FileNotFoundError, NotADirectoryError):
-            # A dangling link is still listed; there is simply no size behind it.
+        if defer_symlink_sizes:
             size = 0
-        except OSError as exc:
-            _warn_unreadable_target(target, exc)
-            size = 0
+        else:
+            try:
+                size = target.stat().st_size
+            except (FileNotFoundError, NotADirectoryError):
+                # A dangling link is still listed; there is simply no size behind it.
+                size = 0
+            except OSError as exc:
+                _warn_unreadable_target(target, exc)
+                size = 0
         return path, size, 0, True, str(target), 0, 0, 0
     if not stat.S_ISREG(info.st_mode):
         return None
@@ -164,18 +170,29 @@ def _path_is_missing(path: Path) -> bool:
     return False
 
 
+def _file_key(dev: int, ino: int, resolved: str) -> tuple[int, int] | str:
+    """Dedupe key for regular-file bytes, mirroring ``classify``'s inode grouping.
+
+    Hard links to one weight share ``(st_dev, st_ino)`` but resolve to distinct paths, so keying
+    by path would count the same data once per link in the behind-the-links figure. A filesystem
+    that reports ``st_ino == 0`` has no inode identity to group by, so the resolved path is its
+    own key, exactly as in the regular inventory classification.
+    """
+    return (dev, ino) if ino else resolved
+
+
 def _tree_size(
     root: Path,
     seen_dirs: set[str] | None = None,
-    seen_files: set[str] | None = None,
+    seen_files: set[tuple[int, int] | str] | None = None,
 ) -> int:
-    """Total size of the regular files under ``root``, summing through linked directories once.
+    """Total size of regular files under ``root``, summing each inode through links once.
 
     Symlinked files are skipped: counting their target's size would double a weight that is also
     present in the tree, or include bytes already counted under the scanned model roots.
     ``seen_dirs``/``seen_files`` may be shared across calls so overlapping link targets (the same
-    directory, or a file link into a linked directory) count each real file only once; without
-    them this call keeps its own sets.
+    directory, or a file link into a linked directory) count each real file only once, and hard
+    links to one inode are counted once; without them this call keeps its own sets.
     """
     if seen_dirs is None:
         seen_dirs = set()
@@ -215,28 +232,43 @@ def _tree_size(
             except (OSError, RuntimeError) as exc:
                 _warn_unresolved_symlink(path, exc)
                 continue
-            if real_file in seen_files:
+            key = _file_key(info.st_dev, info.st_ino, real_file)
+            if key in seen_files:
                 continue
-            seen_files.add(real_file)
+            seen_files.add(key)
             total += info.st_size
     return total
 
 
-def _claim_symlink_size(described, seen_files: set[str]):
+def _claim_symlink_size(described, seen_files: set[tuple[int, int] | str]):
     """Zero the size of a symlink entry whose target was already counted by another entry."""
     path, size, allocated, is_link, target, dev, ino, nlink = described
     if is_link and target:
-        if target in seen_files:
+        try:
+            info = Path(target).stat()
+        except OSError:
+            info = None
+        if info is not None and stat.S_ISREG(info.st_mode):
+            real = target
+            if not info.st_ino:
+                try:
+                    real = str(Path(target).resolve())
+                except (OSError, RuntimeError):
+                    real = target
+            key = _file_key(info.st_dev, info.st_ino, real)
+        else:
+            key = target
+        if key in seen_files:
             size = 0
         else:
-            seen_files.add(target)
+            seen_files.add(key)
     return path, size, allocated, is_link, target, dev, ino, nlink
 
 
 def _linked_target_size(
     target: str | None,
     seen_dirs: set[str],
-    seen_files: set[str],
+    seen_files: set[tuple[int, int] | str],
 ) -> int:
     """Regular-file bytes behind one symlink target that were not already counted."""
     if not target:
@@ -254,9 +286,10 @@ def _linked_target_size(
             return _tree_size(path, seen_dirs, seen_files)
         if stat.S_ISREG(info.st_mode):
             real = str(path.resolve())
-            if real in seen_files:
+            key = _file_key(info.st_dev, info.st_ino, real)
+            if key in seen_files:
                 return 0
-            seen_files.add(real)
+            seen_files.add(key)
             return info.st_size
     except (OSError, RuntimeError) as exc:
         _warn_unreadable_target(path, exc)
@@ -267,7 +300,7 @@ def _linked_target_size(
 def _iter_weight_files(
     root: Path,
     seen_dirs: set[str] | None = None,
-    seen_files: set[str] | None = None,
+    seen_files: set[tuple[int, int] | str] | None = None,
     *,
     defer_symlink_sizes: bool = False,
 ):
@@ -316,7 +349,7 @@ def _iter_weight_files(
             )
             yield root, size, 0, True, str(target), 0, 0, 0
             return
-        described = _describe_weight(root)
+        described = _describe_weight(root, defer_symlink_sizes=defer_symlink_sizes)
         if described is not None:
             yield (
                 described
@@ -380,7 +413,7 @@ def _iter_weight_files(
             path = current / name
             if path.suffix.lower() not in WEIGHT_SUFFIXES:
                 continue
-            described = _describe_weight(path)
+            described = _describe_weight(path, defer_symlink_sizes=defer_symlink_sizes)
             if described is not None:
                 yield (
                     described
@@ -843,14 +876,15 @@ def _weight_inventory(
             seen.add(key)
             raw_entries.append(entry)
 
-    seen_linked_files: set[str] = set()
-    for path, _size, _allocated, is_link, _target, *_rest in raw_entries:
+    seen_linked_files: set[tuple[int, int] | str] = set()
+    for path, _size, _allocated, is_link, _target, dev, ino, _nlink in raw_entries:
         if is_link:
             continue
         try:
-            seen_linked_files.add(str(path.resolve()))
+            resolved = str(path.resolve())
         except (OSError, RuntimeError):
-            continue
+            resolved = str(path)
+        seen_linked_files.add(_file_key(dev, ino, resolved))
 
     seen_linked_dirs: set[str] = set()
     inventory: list[tuple[Path, int, int, bool, str | None, int, int, int]] = []

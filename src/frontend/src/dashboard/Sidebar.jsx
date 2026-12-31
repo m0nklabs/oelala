@@ -1,6 +1,11 @@
 import { NAV_GROUPS } from './nav'
-import { PanelLeftClose, PanelLeft } from 'lucide-react'
+import { PanelLeftClose, PanelLeft, PenLine } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+
+// Tools that render a Lucide icon instead of the emoji map.
+const LUCIDE_ICONS = {
+  'prompt-writer': PenLine,
+}
 
 // Emoji icons for reliable cross-browser display
 const ICONS = {
@@ -64,6 +69,7 @@ export default function Sidebar({ activeToolId, onSelectTool, collapsed, onToggl
               {group.items.map((item) => {
                 const isActive = activeToolId === item.id
                 const icon = ICONS[item.id] || '🔧'
+                const LucideIcon = LUCIDE_ICONS[item.id]
 
                 return (
                   <button
@@ -72,8 +78,8 @@ export default function Sidebar({ activeToolId, onSelectTool, collapsed, onToggl
                     onClick={() => onSelectTool(item.id)}
                     type="button"
                   >
-                    <span className="nav-icon" style={{ fontSize: '16px' }}>
-                      {icon}
+                    <span className="nav-icon" style={LucideIcon ? undefined : { fontSize: '16px' }}>
+                      {LucideIcon ? <LucideIcon size={16} aria-hidden="true" /> : icon}
                     </span>
                     <span className="nav-label">{item.label}</span>
                     {item.status === 'new' && <span className="nav-badge">new</span>}

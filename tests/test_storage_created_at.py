@@ -18,13 +18,17 @@ STAMP = datetime(2026, 12, 6, 19, 23, 24, tzinfo=timezone.utc)
 
 
 def test_metadata_created_wins_over_upload_time():
-    created = StorageClient._created_from({"X-Amz-Meta-Created": "2026-04-24T14:12:58+00:00"}, STAMP)
+    created = StorageClient._created_from(
+        {"X-Amz-Meta-Created": "2026-04-24T14:12:58+00:00"}, STAMP
+    )
     assert created == "2026-04-24T14:12:58+00:00"
 
 
 def test_lowercase_metadata_key_also_works():
     """S3 servers normalise the header differently; both spellings are accepted."""
-    created = StorageClient._created_from({"x-amz-meta-created": "2026-04-24T14:12:58+00:00"}, STAMP)
+    created = StorageClient._created_from(
+        {"x-amz-meta-created": "2026-04-24T14:12:58+00:00"}, STAMP
+    )
     assert created == "2026-04-24T14:12:58+00:00"
 
 
@@ -65,10 +69,13 @@ def _client(minio):
 
 def test_the_wrapper_reads_the_metadata_a_listing_cannot_see():
     client = _client(_FakeMinio({"X-Amz-Meta-Created": "2026-04-24T14:12:58+00:00"}))
-    assert client._object_created("b", _Obj(STAMP)) == "2026-04-24T14:12:58+00:00"
+    created, _content_type = client._object_meta("b", _Obj(STAMP))
+    assert created == "2026-04-24T14:12:58+00:00"
 
 
 def test_a_failing_head_falls_back_to_the_upload_time():
     """A HEAD that fails must not break the listing — it is a sort key, not a dependency."""
     client = _client(_FakeMinio(boom=True))
-    assert client._object_created("b", _Obj(STAMP)) == STAMP.isoformat()
+    created, content_type = client._object_meta("b", _Obj(STAMP))
+    assert created == STAMP.isoformat()
+    assert content_type == ""

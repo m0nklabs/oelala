@@ -22,7 +22,7 @@ triton==3.9.0
 # Transformers & ML core
 # GHSA-69w3-r845-3855 is patched in the first 5.0.0 release candidate.
 transformers==5.27.1
-accelerate==1.15.0
+accelerate==1.16.0
 safetensors==0.8.0
 sentencepiece==0.2.3
 
@@ -30,8 +30,8 @@ sentencepiece==0.2.3
 gguf==0.19.0
 llama-cpp-python==0.3.38
 
-# Video processing
-opencv-python==5.1.0.95
+# Video processing (headless only: opencv-python and opencv-python-headless
+# both install the same cv2 module, so pinning both makes the build order-dependent)
 opencv-python-headless==5.1.0.95
 
 # Dynamic prompts
@@ -53,4 +53,4 @@ pyyaml==6.0.3
 # Credits purchase flow: Stripe Checkout + webhook (credits_api.py imports it
 # lazily inside the endpoints, so a missing install only breaks at call time —
 # which is exactly how it went unnoticed until the behavioral tests ran it).
-stripe==17.1.0
+stripe==17.2.0

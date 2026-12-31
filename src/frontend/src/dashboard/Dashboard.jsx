@@ -13,6 +13,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { useCredits } from '../contexts/CreditsContext'
 import { TOOL_IDS, NAV_GROUPS } from './nav'
 import { describeHealth } from './status'
+import { useParametersPanelResize } from './useParametersPanelResize'
 
 // Lazy load all tool components for code splitting
 const TextToVideoTool = lazy(() => import('./tools/TextToVideoTool'))
@@ -28,6 +29,7 @@ const LoRATrainingTool = lazy(() => import('./tools/LoRATrainingTool'))
 const LoRABrowserTool = lazy(() => import('./tools/LoRABrowserTool'))
 const ImageToTextTool = lazy(() => import('./tools/ImageToTextTool'))
 const PromptGeneratorTool = lazy(() => import('./tools/PromptGeneratorTool'))
+const PromptWriterTool = lazy(() => import('./tools/PromptWriterTool'))
 const ImageToImageTool = lazy(() => import('./tools/ImageToImageTool'))
 const AudioGenerationTool = lazy(() => import('./tools/AudioGenerationTool'))
 const VoiceCloningTool = lazy(() => import('./tools/VoiceCloningTool'))
@@ -66,6 +68,15 @@ export default function Dashboard() {
   const [activeToolId, setActiveToolId] = useState(TOOL_IDS.IMAGE_TO_VIDEO)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [paramsCollapsed, setParamsCollapsed] = useState(false)
+  const {
+    panelWidth,
+    minPanelWidth,
+    maxPanelWidth,
+    isResizing,
+    startResize,
+    handleResizeKeyDown,
+    resetPanelWidth,
+  } = useParametersPanelResize()
 
   // Deep-link: ?openItem=<media_id> → switch to gallery
   useEffect(() => {
@@ -223,6 +234,8 @@ export default function Dashboard() {
         return 'Image to Text'
       case TOOL_IDS.PROMPT_GENERATOR:
         return 'Prompt Generator'
+      case TOOL_IDS.PROMPT_WRITER:
+        return 'H3 Prompt Writer'
       case TOOL_IDS.AUDIO_GENERATION:
         return 'Audio Generation'
       case TOOL_IDS.VOICE_CLONING:
@@ -325,6 +338,8 @@ export default function Dashboard() {
         return wrapWithSuspense(<ImageToTextTool onSendToTool={handleSendToTool} pendingImport={pendingImport} onImportConsumed={() => setPendingImport(null)} />)
       case TOOL_IDS.PROMPT_GENERATOR:
         return wrapWithSuspense(<PromptGeneratorTool />)
+      case TOOL_IDS.PROMPT_WRITER:
+        return wrapWithSuspense(<PromptWriterTool onSendToTool={handleSendToTool} />)
 
       case TOOL_IDS.IMAGE_TO_IMAGE:
         return wrapWithSuspense(<ImageToImageTool onOutput={setOutput} onJobSubmitted={onJobSubmitted} pendingImport={pendingImport} onImportConsumed={() => setPendingImport(null)} />)
@@ -581,7 +596,11 @@ export default function Dashboard() {
               <ChevronUp size={18} />
             </button>
 
-            <section className={`controls-panel ${mobileParamsOpen ? 'mobile-open' : 'mobile-collapsed'} ${paramsCollapsed ? 'collapsed' : ''}`}>
+            <section
+              id="parameters-panel"
+              className={`controls-panel ${mobileParamsOpen ? 'mobile-open' : 'mobile-collapsed'} ${paramsCollapsed ? 'collapsed' : ''} ${isResizing ? 'resizing' : ''}`}
+              style={{ '--parameters-panel-width': `${panelWidth}px` }}
+            >
               <div className="panel-header" style={{ marginBottom: paramsCollapsed ? '0' : '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div className="panel-title" style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   {!paramsCollapsed && 'Parameters'}
@@ -621,6 +640,24 @@ export default function Dashboard() {
                 </>
               )}
             </section>
+
+            {!paramsCollapsed && (
+              <div
+                className={`parameters-resize-handle ${isResizing ? 'resizing' : ''}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Parameters panel"
+                aria-controls="parameters-panel"
+                aria-valuenow={panelWidth}
+                aria-valuemin={minPanelWidth}
+                aria-valuemax={maxPanelWidth}
+                tabIndex={0}
+                title="Drag to resize. Arrow keys resize, Home/End jump, Enter or double-click resets."
+                onPointerDown={startResize}
+                onKeyDown={handleResizeKeyDown}
+                onDoubleClick={resetPanelWidth}
+              />
+            )}
 
             {/* Show OutputPanel only when there's active output, otherwise show MyMediaTool */}
             {output ? (

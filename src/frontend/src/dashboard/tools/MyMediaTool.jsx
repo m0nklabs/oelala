@@ -29,11 +29,67 @@ const fetchMediaWorkflow = async (apiFetch, item) => {
   return {}
 }
 
-import { listUnifiedMedia, deleteUserMedia, apiFetch } from '../../api'
+import { listUnifiedMedia, deleteUserMedia, apiFetch, uploadUserMedia } from '../../api'
 import { useAuth } from '../../contexts/AuthContext'
 import PublishModal from '../../components/PublishModal'
 import AutoPlayVideo from '../../components/AutoPlayVideo'
 import { getMediaType } from '../../utils/mediaUtils'
+
+const UPLOAD_IMAGE_ACCEPT =
+  'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.heic,.heif'
+const UPLOAD_VIDEO_ACCEPT = 'video/*,.mp4,.webm,.mov,.avi,.mkv,.m4v,.flv'
+const UPLOAD_AUDIO_ACCEPT = 'audio/*,.mp3,.wav,.ogg,.flac,.aac,.m4a,.opus'
+// Wildcards plus explicit extensions: a browser that maps heic/heif/opus to no MIME type
+// still offers those files in the native dialog, matching the extension fallback below.
+const UPLOAD_ACCEPT = {
+  image: UPLOAD_IMAGE_ACCEPT,
+  video: UPLOAD_VIDEO_ACCEPT,
+  audio: UPLOAD_AUDIO_ACCEPT,
+  all: `${UPLOAD_IMAGE_ACCEPT},${UPLOAD_VIDEO_ACCEPT},${UPLOAD_AUDIO_ACCEPT}`,
+}
+// Keep in step with the backend uploads classifier (_USER_MEDIA_KIND_EXTENSIONS in app.py):
+// a file whose browser MIME is empty (heic/tiff/opus often are) is classified by extension.
+const UPLOAD_KIND_BY_EXT = {
+  mp4: 'video', webm: 'video', mov: 'video', avi: 'video', mkv: 'video', m4v: 'video', flv: 'video',
+  mp3: 'audio', wav: 'audio', ogg: 'audio', flac: 'audio', aac: 'audio', m4a: 'audio', opus: 'audio',
+  jpg: 'image', jpeg: 'image', png: 'image', gif: 'image', webp: 'image', bmp: 'image',
+  tif: 'image', tiff: 'image', avif: 'image', heic: 'image', heif: 'image',
+}
+const UPLOAD_MEDIA_TYPE = { image: 'images', video: 'videos', audio: 'audio' }
+
+/** Stable media-row identity: the URL keeps same-named uploads/images rows apart. */
+const mediaKey = (item) => item?.url || item?.filename || ''
+
+/**
+ * The stored path behind an owner or admin media URL: `/<prefix>/<filename>`.
+ * `/user/media/images/a.png` and `/admin/user-media/<uid>/images/a.png` both yield
+ * `/images/a.png`, while `/uploads/a.png` stays distinct from `/images/a.png`.
+ */
+const mediaUrlIdentity = (url) => {
+  const path = String(url || '').split('#')[0].split('?')[0]
+  const admin = path.match(/\/admin\/user-media\/[^/]+(\/.+)$/)
+  if (admin) return admin[1]
+  const owner = path.match(/\/user\/media(\/.+)$/)
+  if (owner) return owner[1]
+  return ''
+}
+
+/** The owner id carried by an admin media URL (`/admin/user-media/<uid>/...`), else ''. */
+const mediaUrlAdminOwner = (url) => {
+  const match = String(url || '').match(/\/admin\/user-media\/([^/]+)\//)
+  return match ? match[1] : ''
+}
+
+/** Classify a picked file by MIME type first, then filename extension. */
+const uploadKindForFile = (file) => {
+  const mime = String(file?.type || '').toLowerCase()
+  if (mime.startsWith('video/')) return 'video'
+  if (mime.startsWith('audio/')) return 'audio'
+  if (mime.startsWith('image/')) return 'image'
+  const name = String(file?.name || '').toLowerCase()
+  const ext = name.includes('.') ? name.split('.').pop() : ''
+  return UPLOAD_KIND_BY_EXT[ext] || null
+}
 
 // Lazy loading media component - only loads when in viewport
 const LazyMedia = React.memo(({ item, getMediaUrl, videoDurations, setVideoDurations, mediaResolutions, setMediaResolutions }) => {
@@ -221,10 +277,14 @@ const saveFavorites = (favorites) => {
   }
 }
 
-export default function MyMediaTool({ filter: filterProp = 'all', selectionMode = false, multiSelect = false, onSelectItem = null, onSelectItems = null, onSendToTool = null, refreshToken = 0 }) {
+export default function MyMediaTool({ filter: filterProp, selectionMode = false, multiSelect = false, onSelectItem = null, onSelectItems = null, onSendToTool = null, refreshToken = 0 }) {
   const [mediaList, setMediaList] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
+  const [uploadError, setUploadError] = useState('')
+  const uploadInputRef = useRef(null)
   const [stats, setStats] = useState({ videos: 0, images: 0, audio: 0 })
   const [selectedIndex, setSelectedIndex] = useState(null)
   const [selectedItems, setSelectedItems] = useState(new Set())
@@ -242,9 +302,17 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
   const [hideStartImages, setHideStartImages] = useState(true)  // Hide start images by default
   const [profile, setProfile] = useState(loadProfile) // 'auto', '1280x1024', '1080p', '1440p', '4k'
   const [filter, setFilter] = useState(() => {
+    // An explicit filter prop always wins (pickers pass the media kind they
+    // accept); only an unfiltered media view restores the stored preference.
+    if (filterProp !== undefined) return filterProp
     const saved = localStorage.getItem('oelala_media_type_filter')
-    return saved && ['all', 'video', 'image', 'audio', 'prompts'].includes(saved) ? saved : filterProp
+    return saved && ['all', 'video', 'image', 'audio', 'prompts'].includes(saved) ? saved : 'all'
   }) // 'all', 'video', 'image', 'audio', 'prompts' — internal state from dropdown
+
+  // Keep a picker pinned to its prop when the parent switches the requested kind.
+  useEffect(() => {
+    if (selectionMode && filterProp !== undefined) setFilter(filterProp)
+  }, [selectionMode, filterProp])
 
   const [currentFolder, setCurrentFolder] = useState('/')
   const [showMoveModal, setShowMoveModal] = useState(false)
@@ -317,6 +385,14 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
 
   // Get auth context for user-scoped fetching (must be declared before use in other hooks)
   const { user, isAdmin: isAdminUser } = useAuth()
+  // Uploads always land in the current user's own library (visibility private), so an
+  // admin whose listing filters hide their user rows must clear them before uploading.
+  const uploadBlockedByAdminFilters = Boolean(
+    isAdminUser &&
+      ((filterUserId && filterUserId !== user?.id) ||
+        !['all', 'user'].includes(sourceFilter) ||
+        !['all', 'private'].includes(visibilityFilter))
+  )
 
   // Fetch user's published items to show published state correctly
   useEffect(() => {
@@ -470,8 +546,8 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
     setLoading(true)
     setError('')
     try {
-      // For prompts filter, fetch all media then filter client-side
-      const apiFilter = filter === 'prompts' ? 'all' : filter
+      // Only the three media types reach the API; prompts/all rows are filtered client-side.
+      const apiFilter = ['video', 'image', 'audio'].includes(filter) ? filter : 'all'
       console.log('🎬 MyMedia: Fetching unified media, user:', user?.id, 'isAdmin:', isAdminUser)
 
       if (!user) {
@@ -497,7 +573,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
 
       // Use unified API - backend handles admin visibility for generated/comfyui-local
       const response = await listUnifiedMedia(
-        apiFilter === 'video' ? 'video' : apiFilter === 'image' ? 'image' : 'all',
+        apiFilter,
         sourceFilter, // Use admin source filter if set
         adminFilters
       )
@@ -528,6 +604,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
       setSourceStats(response.source_stats || {})
       setSelectedItems(new Set()) // Clear selection on refresh
       setSelectedKeys(new Set())
+      return media
     } catch (err) {
       console.error('🎬 MyMedia: Fetch error:', err)
       setError(err.message)
@@ -544,6 +621,100 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
     return () => { mounted = false }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, user?.id, isAdminUser, sourceFilter, visibilityFilter, filterUserId, includeAllUsers, refreshToken])
+
+  // Add a new upload from the picker. Files go to the typed prefix
+  // (images/videos/audio) so they appear under the matching type filter.
+  const handleUploadFiles = async (event) => {
+    const input = event.target
+    const files = Array.from(input.files || [])
+    input.value = ''
+    if (files.length === 0) return
+    if (!user) {
+      setUploadError('Sign in to upload files')
+      return
+    }
+    if (uploadBlockedByAdminFilters) {
+      setUploadError(
+        'Clear the admin filters hiding your user media to upload to your own library'
+      )
+      return
+    }
+
+    const typedFilter = ['image', 'video', 'audio'].includes(filter) ? filter : null
+    const picks = files.map((file) => ({
+      file,
+      kind: uploadKindForFile(file),
+    }))
+    const unsupported = picks.find((pick) => !pick.kind)
+    if (unsupported) {
+      setUploadError(`Unsupported file type: ${unsupported.file.name}`)
+      return
+    }
+    if (typedFilter && picks.some((pick) => pick.kind !== typedFilter)) {
+      setUploadError(`Only ${typedFilter} files can be uploaded here`)
+      return
+    }
+
+    setUploading(true)
+    setUploadError('')
+    setUploadProgress(0)
+    const uploadedTargets = []
+    const refreshAndSelect = async () => {
+      if (uploadedTargets.length === 0) return
+      const refreshed = await fetchMedia()
+      const items = Array.isArray(refreshed) ? refreshed : []
+      // Match on the stored path behind the URL when the upload response carries one: a
+      // same-named file in another prefix (uploads/cat.jpg vs images/cat.jpg) must not be
+      // selected instead, and the admin listing's `/admin/user-media/<uid>/...` URLs must
+      // still match the owner URL the upload response returns. The uploader's own item is
+      // required: an admin viewing another user's media must not select that user's file.
+      const uploaderId = user?.id
+      const uploadedItems = uploadedTargets
+        .map((target) => {
+          const identity = mediaUrlIdentity(target.url)
+          return items.find((item) => {
+            if (identity && mediaUrlIdentity(item.url) !== identity) return false
+            if (!identity && item.filename !== target.filename) return false
+            const adminOwnerId = mediaUrlAdminOwner(item.url)
+            if (uploaderId && adminOwnerId && adminOwnerId !== uploaderId) return false
+            if (uploaderId && item.owner_id && item.owner_id !== uploaderId) return false
+            return true
+          })
+        })
+        .filter(Boolean)
+      if (uploadedItems.length === 0) return
+      if (multiPick) {
+        // Let the caller's "Add selected" apply its own limits to the new file(s).
+        setSelectedKeys(new Set(uploadedItems.map(mediaKey)))
+      } else if (selectionMode && onSelectItem) {
+        onSelectItem(uploadedItems[0])
+      }
+    }
+    try {
+      for (let i = 0; i < picks.length; i++) {
+        const { file, kind } = picks[i]
+        const result = await uploadUserMedia(UPLOAD_MEDIA_TYPE[kind], file, (pct) => {
+          setUploadProgress(Math.round(((i + pct / 100) / picks.length) * 100))
+        })
+        uploadedTargets.push({
+          url: result?.url || '',
+          filename: result?.filename || file.name,
+        })
+      }
+    } catch (err) {
+      setUploadError(err?.message || 'Upload failed')
+    }
+    try {
+      // Refresh/selection runs separately: a host onSelectItem throw must not be reported
+      // as an upload failure or retried. Earlier files of a failed batch still get selected.
+      if (uploadedTargets.length > 0) await refreshAndSelect()
+    } catch (err) {
+      console.error('🎬 MyMedia: post-upload refresh/select failed:', err)
+    } finally {
+      setUploading(false)
+      setUploadProgress(0)
+    }
+  }
 
   // Keyboard navigation
   useEffect(() => {
@@ -667,11 +838,12 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
 
   const toggleKeySelection = (item, e) => {
     e?.stopPropagation()
-    if (!item?.filename) return
+    const key = mediaKey(item)
+    if (!key) return
     setSelectedKeys(prev => {
       const next = new Set(prev)
-      if (next.has(item.filename)) next.delete(item.filename)
-      else next.add(item.filename)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
       return next
     })
   }
@@ -681,7 +853,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
   }
 
   const selectAllKeys = () => {
-    setSelectedKeys(new Set(sortedMediaList.map(item => item.filename)))
+    setSelectedKeys(new Set(sortedMediaList.map(mediaKey).filter(Boolean)))
   }
 
   const clearSelection = () => {
@@ -1570,6 +1742,51 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
             <option value="prompts">📝 Prompts</option>
           </select>
 
+          {/* Upload action - pickers only */}
+          {selectionMode && (
+            <>
+              <button
+                type="button"
+                className="sort-btn"
+                onClick={() => uploadInputRef.current?.click()}
+                disabled={uploading || !user || uploadBlockedByAdminFilters}
+                aria-label={uploading ? `Uploading ${uploadProgress}%` : 'Upload file'}
+                title={
+                  uploading
+                    ? `Uploading… ${uploadProgress}%`
+                    : uploadBlockedByAdminFilters
+                      ? 'Uploads go to your own library: clear the admin filters hiding your user media to upload'
+                      : `Upload ${filter === 'all' ? 'media' : filter} to your library`
+                }
+                style={{
+                  gap: '4px',
+                  padding: '4px 8px',
+                  opacity: uploading || !user || uploadBlockedByAdminFilters ? 0.6 : 1,
+                  cursor: uploading ? 'wait' : 'pointer',
+                }}
+              >
+                {uploading ? (
+                  <>
+                    <RefreshCw size={14} style={{ animation: 'spin 1s linear infinite' }} />
+                    <span>{uploadProgress}%</span>
+                  </>
+                ) : (
+                  <Upload size={14} />
+                )}
+              </button>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                aria-label="Choose file to upload"
+                accept={UPLOAD_ACCEPT[filter] || UPLOAD_ACCEPT.all}
+                multiple={multiPick}
+                style={{ display: 'none' }}
+                disabled={uploading || !user || uploadBlockedByAdminFilters}
+                onChange={handleUploadFiles}
+              />
+            </>
+          )}
+
           {/* Folder Dropdown */}
           {folders.length > 1 && (
             <select
@@ -1732,7 +1949,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
                 className="header-btn"
                 onClick={() => {
                   const items = Array.from(selectedKeys)
-                    .map(filename => mediaList.find(item => item.filename === filename))
+                    .map(key => mediaList.find(item => mediaKey(item) === key))
                     .filter(Boolean)
                   if (items.length > 0) onSelectItems(items)
                 }}
@@ -1836,6 +2053,15 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
             </button>
           )}
         </div>
+
+        {uploadError && (
+          <div
+            role="alert"
+            style={{ marginTop: '4px', fontSize: '0.72rem', color: '#ef4444' }}
+          >
+            {uploadError}
+          </div>
+        )}
       </div>
 
       {/* Admin Panel - only visible to admins when toggled */}
@@ -1857,6 +2083,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
             <select
               className="sort-select"
               value={sourceFilter}
+              aria-label="Admin source filter"
               onChange={(e) => setSourceFilter(e.target.value)}
               style={{ minWidth: '100px' }}
             >
@@ -1874,6 +2101,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
             <select
               className="sort-select"
               value={visibilityFilter}
+              aria-label="Admin visibility filter"
               onChange={(e) => setVisibilityFilter(e.target.value)}
               style={{ minWidth: '100px' }}
             >
@@ -2246,10 +2474,10 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
           }}
         >
           {sortedMediaList.slice(0, visibleCount).map((item, idx) => (
-            <div key={item.filename} className="media-card-wrapper">
+            <div key={mediaKey(item)} className="media-card-wrapper">
             <div
               className={`thumb-card ${
-                (multiPick ? selectedKeys.has(item.filename) : selectedItems.has(idx))
+                (multiPick ? selectedKeys.has(mediaKey(item)) : selectedItems.has(idx))
                   ? 'selected'
                   : ''
               }`}
@@ -2263,7 +2491,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
                   else toggleSelection(idx, e)
                 }}
               >
-                {(multiPick ? selectedKeys.has(item.filename) : selectedItems.has(idx)) && (
+                {(multiPick ? selectedKeys.has(mediaKey(item)) : selectedItems.has(idx)) && (
                   <Check size={14} color="#fff" />
                 )}
               </div>

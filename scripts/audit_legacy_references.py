@@ -877,6 +877,13 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
         # Last resort: a chain that passes *through* the tree and ends outside it. Neither the first
         # hop nor the final target contains the path, so only the intermediate stop shows it. This
         # runs after the direct checks so their more specific explanation keeps winning.
+        #
+        # An unchanged resolved path that is not itself a symlink cannot have traversed one: following
+        # a link moves the resolved path away from the lexical spelling unless it loops, and a loop
+        # keeps `target` set. A `..` component is the exception — the kernel follows an earlier link
+        # before applying `..` while `abspath()` collapses it first — so those paths keep the walk.
+        if real == lexical and not target and ".." not in path.parts:
+            return []
         try:
             chain, truncated = _link_chain(path)
         except (OSError, ValueError) as exc:
@@ -1249,6 +1256,7 @@ def scan_git_config_semantics(
     repository: Path,
     needle: str,
     seen_hook_dirs: set[str] | None = None,
+    seen_origins: set[str] | None = None,
 ) -> list[dict]:
     """Ask Git itself for the effective configuration, origins included.
 
@@ -1257,7 +1265,11 @@ def scan_git_config_semantics(
     dependency is found even when it lives in a file the audit never opened — and the origin path
     tells us when the configuration file itself sits in the tree. ``seen_hook_dirs`` lets
     ``scan_repos`` avoid scanning one shared ``core.hooksPath`` tree once per repository: a path
-    already scanned is skipped, while the first scan's hits remain in the result.
+    already scanned is skipped, while the first scan's hits remain in the result. ``seen_origins``
+    dedupes config findings across repositories: it holds origin-scoped finding fingerprints
+    already reported (in this scan or an earlier repository scan), so identical
+    origin/symlink/payload hits are kept once while every repository's own config and
+    repo-relative values are still resolved and inspected.
     """
     found: list[dict] = []
     gitdir = _git_dir(repository)
@@ -1315,7 +1327,32 @@ def scan_git_config_semantics(
         ]
     # `--null` alternates records: `origin`, then `key\nvalue`. Splitting on NUL therefore yields
     # an even-length list of origins and payloads, not self-contained records.
-    seen_origins: set[str] = set()
+    #
+    # Every repository's local config reports the same literal origin `file:.git/config`, while
+    # system/global origins are shared absolute paths. `seen_origins` holds origin-scoped finding
+    # fingerprints already reported by earlier repository scans: identical origin/symlink/payload
+    # hits are kept once, while every repository's per-record relative resolution still runs.
+    local_origins: set[str] = set()
+    already_seen = set(seen_origins) if seen_origins is not None else set()
+    call_signatures: set[str] = set()
+
+    def emit(origin_key: str, hits: list[dict]) -> None:
+        for hit in hits:
+            if seen_origins is not None:
+                signature = "\0".join(
+                    (
+                        origin_key,
+                        str(hit.get("file", "")),
+                        str(hit.get("line", "")),
+                        str(hit.get("text", "")),
+                        str(bool(hit.get("status"))),
+                    )
+                )
+                if signature in already_seen or signature in call_signatures:
+                    continue
+                call_signatures.add(signature)
+            found.append(hit)
+
     fields = stdout_text.split("\0")
     for index in range(0, len(fields) - 1, 2):
         origin = fields[index]
@@ -1332,19 +1369,23 @@ def scan_git_config_semantics(
             # repository, not to the audit process's cwd.
             if not origin_path.is_absolute():
                 origin_path = repository / origin_path
-        if origin not in seen_origins:
-            seen_origins.add(origin)
+        origin_key = os.path.abspath(origin_path) if origin_path is not None else origin
+        if origin_key not in local_origins:
+            local_origins.add(origin_key)
             if origin_path is not None:
-                found.extend(_link_hits(origin_path, needle))
+                emit(origin_key, _link_hits(origin_path, needle))
         # The configuration file itself can be the dependency: an origin inside the audited tree (a
         # global config reached through GIT_CONFIG_GLOBAL, for example) is removed with it, whatever
         # its values resolve to. Judged here so no later branch can skip it.
         origin_name = str(origin_path) if origin_path is not None else origin
         if _matches(origin, needle) or _matches(origin_name, needle):
-            found.append({"file": origin_name, "line": 0, "text": f"configuration file ({key})"})
+            emit(
+                origin_key,
+                [{"file": origin_name, "line": 0, "text": f"configuration file ({key})"}],
+            )
             continue
         if _matches(value, needle):
-            found.append({"file": origin, "line": 0, "text": f"{key} = {value}"})
+            emit(origin_key, [{"file": origin, "line": 0, "text": f"{key} = {value}"}])
             continue
         # A relative value can never contain an absolute needle as text, yet it can still point into
         # the tree. Git runs hooks from the worktree root (or $GIT_DIR for a bare repository), which
@@ -1357,8 +1398,9 @@ def scan_git_config_semantics(
             "",
         )
         if hit:
-            found.append(
-                {"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {hit})"}
+            emit(
+                origin_key,
+                [{"file": origin, "line": 0, "text": f"{key} = {value} (resolves to {hit})"}],
             )
             continue
         # Every base a relative value resolves against is inspected, not just the first: with two
@@ -1369,12 +1411,14 @@ def scan_git_config_semantics(
             # lexical comparison cannot see: `hooks -> /opt/alias/hooks`, `/opt/alias -> /srv/old`.
             linked = _link_hits(Path(resolved), needle)
             if linked:
+                record_hits: list[dict] = []
                 for linked_hit in linked:
-                    hit = dict(linked_hit)
-                    hit["text"] = (
+                    linked_record = dict(linked_hit)
+                    linked_record["text"] = (
                         f"{key} = {value} — {linked_hit.get('text', '')}"
                     )
-                    found.append(hit)
+                    record_hits.append(linked_record)
+                emit(origin_key, record_hits)
                 continue
             # A configured hooks directory outside the roots is still a dependency: a hook in it can
             # invoke a script inside the tree, and only its path was ever judged.
@@ -1382,16 +1426,19 @@ def scan_git_config_semantics(
                 hook_dir = Path(resolved)
                 hook_info, hook_error = _stat_or_none(hook_dir)
                 if hook_error is not None:
-                    found.append(
-                        {
-                            "file": str(hook_dir),
-                            "line": 0,
-                            "status": True,
-                            "text": (
-                                f"hooks path could not be examined "
-                                f"({hook_error.__class__.__name__}); NOT audited"
-                            ),
-                        }
+                    emit(
+                        origin_key,
+                        [
+                            {
+                                "file": str(hook_dir),
+                                "line": 0,
+                                "status": True,
+                                "text": (
+                                    f"hooks path could not be examined "
+                                    f"({hook_error.__class__.__name__}); NOT audited"
+                                ),
+                            }
+                        ],
                     )
                     continue
                 if hook_info is None or not stat.S_ISDIR(hook_info.st_mode):
@@ -1401,7 +1448,9 @@ def scan_git_config_semantics(
                     if hook_key in seen_hook_dirs:
                         continue
                     seen_hook_dirs.add(hook_key)
-                found.extend(_scan_directory(hook_dir, needle))
+                emit(origin_key, _scan_directory(hook_dir, needle))
+    if seen_origins is not None:
+        seen_origins.update(call_signatures)
     return found
 
 
@@ -5868,6 +5917,7 @@ def scan_repos(
         if resolved_exclude is not None and resolved_exclude != exclude:
             pointer_excludes.append(resolved_exclude)
     seen_hook_dirs: set[str] = set()
+    seen_origins: set[str] = set()
     for candidate in found:
         # A linked worktree or a submodule is a checkout whose Git metadata lives elsewhere. The
         # pointer is the only trace of that dependency, and git grep never reads it.
@@ -5877,7 +5927,12 @@ def scan_repos(
         # Configuration is a dependency too, and git never reports it as one.
         hits.extend(scan_git_config(candidate, needle))
         hits.extend(
-            scan_git_config_semantics(candidate, needle, seen_hook_dirs=seen_hook_dirs)
+            scan_git_config_semantics(
+                candidate,
+                needle,
+                seen_hook_dirs=seen_hook_dirs,
+                seen_origins=seen_origins,
+            )
         )
         hits.extend(scan_git_hooks(candidate, needle))
         hits.extend(scan_git_refs(candidate, needle))

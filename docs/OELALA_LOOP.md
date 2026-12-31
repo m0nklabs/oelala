@@ -116,7 +116,25 @@ handoffs and host restrictions.
 - open issues that describe verified defects or the next roadmap step;
 - close issues whose verdict is done, refuted or no longer reproducible, with the evidence
   comment on the issue (closing is allowed; deleting issues or branches is not);
+- merge §5.2-qualified pull requests and deploy merged main (§5.2, §5.3), documenting both on
+  the tracking issue and in the AAL;
 - comment the run report on the tracking issue.
+
+**The loop delegates by default and leads a subagent swarm (§3, §6):**
+
+- spawn subagents for scoped work, up to the host's subagent capacity (default 5) per parallel
+  block;
+- each issue subagent works in its own worktree and branch off `origin/main`, opens its own PR
+  (`Closes #N`), posts `/review` after its last commit and reports back with its evidence;
+- **keeping subagents continuously working on the PRs is the main focus**: a PR-owning subagent
+  works in its own worktree on its owned PR branches end to end — review-finding remediation (fix
+  or evidence-backed reply, thread reply + resolve, push, `/review` after the last commit),
+  review watching and merged-tree verification — and reports back with its evidence;
+- subagents may not merge, deploy, close issues, comment the run report or touch schedules — the
+  lead (the loop session) keeps coordination, final verification, merge gates, the 15-minute
+  waiting window, merges (§5.2) and the run report;
+- subagents follow the constraints of this procedure and the standard rules; the lead verifies
+  their evidence as its own.
 
 The standard rules (shared/user `AGENTS.md`, the repository `AGENTS.md`, and the run prompt)
 define approval, review, merge-readiness, human-gated areas, host and repository hard stops,
@@ -126,18 +144,44 @@ mechanics are in §5.2.
 
 ## 3. Budget per run
 
-Runs happen several times a day, so the budget is **per run** and deliberately small:
+Runs happen several times a day, so the budget is **per run**. The loop acts as the lead of a
+subagent swarm: it triages the whole queue every run and delegates as much executable issue
+work as possible in parallel.
 
-- **all** open-PR remediation (batched: one coherent tested push per PR head);
-- **at most one** new implementation (one issue or one roadmap step), from a branch
-  off `origin/main`;
+- **all** open-PR work, kept moving by PR-owning subagents on their owned branches: review-finding
+  remediation (batched: one coherent tested push per PR head), review watching and merged-tree
+  verification;
+- **triage every open issue every run** (§4.1, §6) and **delegate as much executable issue work
+  as possible in parallel**: spawn issue subagents in one block — up to the host's capacity (5)
+  minus the PR-owning subagents running in that block, and sized to the open-PR headroom below
+  — for the highest-value executable issues not already in a PR (§6), each opening its own PR
+  (`Closes #N`). There is no "one implementation" cap: the limits are the host's subagent
+  capacity (5), shared with the PR-owning subagents, and the open-PR cap below;
 - **at most one** pipeline-seeding action (§6) when PRs and issues are empty;
 - **issue work does not stop because pull requests are open.** A pull request with no open
   findings is not work the agent can advance; a pull request with open findings is. So:
-  remediate what has findings, and spend the remaining budget on one executable issue even
-  when several pull requests are parked;
-- **the loop's own open pull requests are capped at 6, and the cap bites at 6.** With six already
-  open it opens no seventh: it lands or closes one first, and says so in the report.
+  remediate what has findings, and delegate the executable issues in parallel even when several
+  pull requests are parked;
+- **the loop's own open pull requests are capped at 10, and the cap bites at 10** (raised from 6
+  on 2026-12-30 because up to five parallel subagents each open a PR). Subagent PRs count toward
+  the cap, and the **issue swarm** is sized to the remaining headroom (`min(5, 10 - open loop
+  PRs)`) at spawn time, counting spawned-but-not-yet-opened subagents toward the cap, so parallel
+  opening cannot exceed it; PR-owning subagents work existing PRs and open no new PR, so the
+  headroom does not bound them. The block never exceeds the host's subagent capacity (5):
+  PR-owning subagents are staffed first for PRs that have open findings or active review work
+  (one per such PR, up to the capacity; parked PRs with nothing to advance get no slot), and the
+  issue swarm takes the remaining slots — any actionable PR left over stays with the lead for
+  this run and is named in the report. With ten already open it opens no eleventh: it lands or
+  closes one first, and says so in the report;
+- **delegate by default.** Issue implementations, PR ownership of the open PR branches
+  (review-finding remediation — fix or evidence reply, thread reply + resolve, push, `/review` —
+  review watching and merged-tree verification), audits and independent verification passes go to
+  subagents; coordination, final verification, merge gates, the 15-minute waiting window and the
+  run report stay inline with the lead (§2). Use the host's subagent tooling with the Guardian
+  cloud route (provider `guardian`, model `openrouter/deepseek/deepseek-v4.1-flash-1214`,
+  reasoning effort `max`) — never a local-VRAM clone. Every delegate gets a standalone brief
+  (task, scope/file ownership, constraints, definition of done, return format) and uses a todo
+  list. The lead reviews the integrated diff and reruns the tests before claiming.
 
 A finished short run beats a long speculative one. "Nothing to do" is a valid,
 reportable outcome.
@@ -162,7 +206,12 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage comfyui
 ```
 
 - Dirty loop worktree → report and stop; never clean someone else's work.
-- A service down → report it; restarting is outside the loop.
+- A service down → report it; restarting is outside the loop, except the `oelala-backend` /
+  `oelala-frontend` restarts that belong to the deploy-after-merge flow (§5.3).
+- Read this procedure from `origin/main` (after the fetch above):
+  `git show origin/main:docs/OELALA_LOOP.md`. The `$HOME/oelala-loop` worktree may lag and its
+  copy is never authoritative; fall back to
+  `origin/docs/oelala-loop-procedure` only when `origin/main` lacks the file.
 - Read `docs/HANDOFF.md` (current state) and `docs/ROADMAP.md` (next product step)
   on demand — cold files, not by habit in full.
 
@@ -175,10 +224,11 @@ touching anything. Cheap and read-only; five commands, not an audit:
 # the *complete* backlog, oldest first. `gh issue list --limit N` returns the NEWEST N and asking
 # for createdAt does not reorder it, so a truncated call loses exactly the issues that have been
 # waiting longest — the ones this survey exists to find. Paginate instead.
-# Returns the *records*, not a count: the per-issue verdicts below need number, title and labels
-# for every issue, and `gh issue list` alone would show the newest 30 and hide the rest.
+# Returns the *records*, not a count: the per-issue verdicts below and the operator-fresh ranking
+# need number, created date, opener login, labels and title for every issue, and `gh issue list`
+# alone would show the newest 30 and hide the rest.
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
-  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.title)"' \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.user.login // "ghost")\t\([.labels[].name]|join(","))\t\(.title)"' \
   | sort -n
 # Same truncation trap as the backlog: `gh pr list` shows the newest 30 by default, so with a
 # busy repository the OLDEST pull request — the one whose findings have been waiting longest —
@@ -202,10 +252,23 @@ Write the result down as a table in the run report (§8). Two rules keep it hone
   including the ones the loop will not do itself. A ranked queue that stays identical for three
   runs is itself a finding: either the ranking is wrong or something is stuck.
 
-Then the run's own plan follows from that table: PR remediation first (it is highest value when
-findings exist), then one executable issue (§6).
+Then the run's own plan follows from that table: keep the PR-owning subagents working the open
+PRs first — review-finding remediation, review watching and merged-tree verification (highest
+value when findings exist) — then the executable issue swarm (§6), ordered by priority as
+specified there.
 
 ## 5. Phase 1 — Open PRs (highest priority)
+
+**PR-owning subagents do the hands-on PR work; the lead keeps the gates.** Each open PR with open
+findings or active review work is owned by a subagent (staffed up to the host capacity, §3;
+parked PRs get no slot) that works in its own worktree on that PR's branch end to end:
+review-finding remediation (fix or evidence-backed reply, thread reply + resolve, push,
+`/review` after the last commit), review watching and merged-tree verification, reporting back
+with evidence. The lead
+coordinates the assignments, does the final verification, keeps the 15-minute waiting window and
+the merge gates, merges (§5.2) and writes the run report; a subagent's report never substitutes
+for the lead's own verification. The PR-owning subagent follows the review and verification
+mechanics below on the PR head; the merge steps in §5.2 and the merge itself stay with the lead.
 
 For each open PR, oldest-updated first:
 
@@ -374,6 +437,8 @@ gh pr merge <N> -R m0nklabs/oelala --merge --delete-branch=false \
 Loop-specific merge practice:
 
 - Merge oldest PR first; each PR gets its own verification above. A pass may land more than one.
+- The PR-owning subagent runs the merged-tree verification above and reports the result; the
+  lead confirms it as final verification before the window and the merge.
 - Record the anchor in the merge comment: the merge time and the answered-review link (or the
   auto-merge result with its re-verification).
 - Refresh the base with a merge commit **only when the dry run conflicts**; that push is new
@@ -382,13 +447,93 @@ Loop-specific merge practice:
 - If a merge fails verification or the run cannot give the PR the attention above, leave it for
   the next run and say so in the report.
 
+### 5.3 Deploy after merge
+
+A §5.2-qualified pull request that touches no human-gated area is merged by the loop directly:
+never ask the operator whether to merge — the rules decide, and the loop acts. A pull request
+that touches a human-gated area is not auto-merged: it needs the operator's approval before
+merge and deploy. Merging is not the end of the pass: once `origin/main` CI is green on the head
+commit being deployed after the merge, deploy merged main as the normal flow. If main CI was
+still running when the previous run ended, deploy the pending merged main at the start of the
+next run before any new merge:
+
+```bash
+set -euo pipefail
+git -C "$HOME/oelala-hq/oelala-prd" fetch origin
+MAIN=$(git -C "$HOME/oelala-hq/oelala-prd" rev-parse origin/main)
+# CI gate: the fetched origin/main head must have green check runs before any pull.
+# Fails closed: a non-zero gh exit, an empty check-run set (CI never ran), or any listed
+# check (pending, failed or any other non-success conclusion; completed skipped/neutral
+# checks are allowed) stops the deploy. --paginate inspects every page of check runs.
+if ! gate=$(gh api --paginate "repos/m0nklabs/oelala/commits/$MAIN/check-runs" \
+  --jq 'if .total_count == 0 then "no check runs for commit" else (.check_runs[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")) | "\(.name): \(.status)/\(.conclusion // "pending")") end'); then
+  echo "CI gate could not read check runs for $MAIN; not deploying." >&2
+  exit 1
+fi
+if [ -n "$gate" ]; then
+  printf '%s\n' "$gate"
+  echo "CI is not green on $MAIN; not deploying." >&2
+  exit 1
+fi
+# merge the checked SHA itself, not the mutable origin/main ref
+git -C "$HOME/oelala-hq/oelala-prd" merge --ff-only "$MAIN"
+# when frontend sources changed:
+(cd "$HOME/oelala-hq/oelala-prd/src/frontend" && npm run build)
+# when runtime code changed (with the §4 XDG_RUNTIME_DIR exported):
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+systemctl --user restart oelala-backend oelala-frontend
+# bounded readiness wait: up to 30 probes, 1 s apart, 5 s per request
+for _ in $(seq 1 30); do
+  curl -fsS --max-time 5 https://api.oelala.xyz/health >/dev/null && break
+  sleep 1
+done
+curl -fsS --max-time 5 https://api.oelala.xyz/health    # version, degraded
+# multi-argument is-active exits 0 when ANY unit is active; check each unit separately
+for unit in oelala-backend oelala-frontend oelala-storage; do
+  systemctl --user is-active "$unit"
+done
+```
+
+- The CI gate sits between the fetch and the pull in the block above: the fetched `origin/main`
+  head commit (not an earlier merge commit — main can advance before the deploy) must have green
+  check runs on every page (`--paginate`, so a failing run past the first page is still seen).
+  The gate streams one line per non-green check (pending, failed or any other non-success
+  conclusion; completed `skipped`/`neutral` checks are allowed) and fails closed: non-empty
+  output, a commit with no registered check runs (`total_count: 0`, e.g. just after a merge or
+  when Actions has not created its runs), or a non-zero `gh` exit (rate limit, bad `$MAIN`,
+  network error) stops the deploy before the pull, build or restart. If it is red, report it and
+  do not deploy. If CI is still running when the run ends, report the deploy as pending and
+  deploy the merged main at the start of the next run before any new merge.
+- The block starts with `set -euo pipefail`, so a failed fetch, pull, build, restart or final
+  health probe exits the block non-zero instead of being masked by later commands exiting 0;
+  the `if ! gate=$(...)` condition and the `curl -fsS ... && break` readiness probe stay exempt
+  from errexit by shell semantics.
+- The pull merges the checked `$MAIN` SHA directly (`merge --ff-only "$MAIN"`), not the mutable
+  `origin/main` ref, so a fetch in the shared deploy clone between the gate and the merge cannot
+  slip a commit with unevaluated check runs into the deploy.
+- The final status check runs `systemctl --user is-active "$unit"` once per unit in a loop: the
+  multi-argument form exits 0 when any one unit is active, while the per-unit loop with
+  `set -e` stops the block when any of `oelala-backend`, `oelala-frontend` or `oelala-storage`
+  is inactive.
+- Rebuild the frontend when frontend sources changed; restart `oelala-backend` and
+  `oelala-frontend` when runtime code changed. Restart only those units — never restart
+  unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
+- Verify https://api.oelala.xyz/health (version and `degraded`), the service states and the
+  served frontend bundle after the bounded readiness wait above (30 probes, 1 s apart, 5 s per
+  request). If the ff-only pull, the build, a restart or any verification fails, stop, report it
+  as blocked with the failing command and output, and leave recovery to the operator.
+- Document every merge and deploy on tracking issue #210 and in the Agent Activity Log (AAL).
+- Worker-image rebuilds (RunPod Docker images) and unusual restarts stay outside the loop, with
+  the operator. Human-gated areas stay human-gated: auth changes, migrations, secrets and
+  dependency majors need the operator before merge/deploy.
+
 ## 6. Phase 2 — Open issues, then pipeline seeding
 
 ```bash
 # Complete records, not the newest 30 — a triage over a truncated backlog silently skips the issues
 # that have waited longest, which are the ones most likely to be stale or already fixed.
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
-  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.title)"' \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.user.login // "ghost")\t\([.labels[].name]|join(","))\t\(.title)"' \
   | sort -n
 ```
 
@@ -397,9 +542,28 @@ gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&directio
   (`completed` when the work landed or the issue is obsolete; `not planned` when the finding is
   refuted or no longer reproducible). Leave it open when it still reproduces, needs a decision,
   or is covered only by an unmerged PR.
-- Pick the highest-value *executable* issue that is not already in a PR; implement on
-  `feat/<slug>-<issue>` or `fix/<slug>-<issue>` off `origin/main`, add tests that pin
-  the changed contract, open the PR (`Closes #N`), then post `/review`.
+- **Order executable issues** (not already in a PR) by priority label: `priority:critical` >
+  `priority:high` > `priority:medium` > `priority:low` > unlabeled. Within a tier,
+  operator-fresh or operator-mentioned issues come first (opened or commented on by the
+  operator, or named in the operator's direction for the run), then the existing preference
+  below. The operator account is `m0nk111`: the opener is the survey query's `.user.login`
+  column; for an issue you are ranking, check its comments for that login with
+  `gh api --paginate "repos/m0nklabs/oelala/issues/<N>/comments?per_page=100" --jq '.[] | select(.user.login == "m0nk111") | "\(.created_at) \(.body[0:80])"'`
+  — any result marks it operator-commented. An issue carrying several priority labels takes its
+  highest.
+- **Delegate instead of implementing inline.** Spawn a parallel subagent swarm — up to five
+  subagents in one block, sized to the remaining open-PR headroom (§3) — for the highest-value
+  executable issues, one issue per subagent.
+  Each receives a standalone brief (task, scope/file ownership, constraints, definition of done,
+  return format) and works in its own worktree/branch (`feat/<slug>-<issue>` or
+  `fix/<slug>-<issue>` off `origin/main`), adds tests that pin the changed contract, opens its
+  own PR (`Closes #N`), posts `/review` after its last commit and reports back.
+- While the swarm works, the lead continues triage, coordination, final verification and merge
+  preparation (§5), and PR-owning subagents keep working the open PRs on their owned branches
+  (review-finding remediation, review watching, merged-tree verification). The lead collects the
+  subagents' PRs and verifies their evidence itself. If a subagent's result is weak or unverified,
+  the lead fixes or rejects it and says so in the report — never accept a delegate's claims
+  unverified.
 
 **Triage is mandatory every run, even when the pull-request queue is full.** The §4.1 table goes
 into the report; "no executable issue" is a verdict that needs a reason per issue, not a sentence.
@@ -407,9 +571,12 @@ The failure this rule exists to prevent is recent and real: between 2026-11-19 a
 run reported "no new implementation — the PR queue is the queue", ten issues sat untouched, and one
 of them (#226) turned out to be a four-line fix.
 
-When several issues are actionable, prefer the one that is (a) a hard rule violation, (b) blocks
-another issue, or (c) has a testable contract. Never open an issue implementation in the same files
-as an open pull request's pending findings — merge that first or wait.
+Within the priority ordering, prefer the issue that is (a) a hard rule violation, (b) blocks
+another issue, or (c) has a testable contract. Never open an issue implementation in the same
+files as an open pull request's pending findings — skip that issue in this run (do not hand it
+to a subagent) until the PR merges — or in the same files as another subagent in the current
+swarm (keep the swarm's file ownership disjoint); the swarm works the other executable issues
+meanwhile.
 
 **If no open PR or executable issue exists**, seed the pipeline from the unmerged
 remote branches (state 2026-10-25, ahead/behind vs `origin/main`):
@@ -458,13 +625,17 @@ otherwise the log becomes unreadable:
 - survey: <base SHA> · <open PRs> · <open issues> · <CI> · <services> — one line
 - queue: 1) <the most valuable next thing> 2) … 3) … (unchanged for three runs is itself a finding)
 - PRs: #<n> <one line: what changed / settled / blocked> (or "none open")
+- swarm: <subagents spawned → issue PRs and PR-owning branches, verdict: verified / lead-fixed / rejected>
 - issues: every open issue gets a verdict line — actionable / needs a decision / blocked by #N /
   covered by PR #N / done with an evidence link
 - pipeline: <branch decisions from §6, or "not needed">
 - evidence: <commit SHAs, PR links, test counts, CI state>
 - next intended action: <one line>
 - blockers / operator decisions needed: <one line or "none">
-- restarts needed: <what must be restarted and why — never performed here>
+- deploy: <merged PR(s) + §5.3 deploy result (ff-only pull, frontend rebuild, service restarts,
+  health/service/bundle verification), or "none this run" / "blocked: main CI red" /
+  "blocked: <failed deploy step>" / "pending: main CI running">
+- operator follow-ups: <worker-image rebuilds, unusual restarts or other work left to the operator, or "none">
 ```
 
 Report facts, not intentions: failed or unrun checks are named as such.
@@ -482,7 +653,10 @@ Report facts, not intentions: failed or unrun checks are named as such.
 
 The reminder is a durable DSH Schedule task bound to the loop Session. Resolve the live task
 (title `Oelala loop — development run`) with `schedule_list` for its cadence, next run and
-prompt; the reminder triggers the run and this file holds its procedure. Verify with
+prompt; the reminder triggers the run and this file holds its procedure. The reminder prompt must
+load the procedure from `origin/main` first (`git fetch origin` then
+`git show origin/main:docs/OELALA_LOOP.md`); if the live prompt still points at a worktree copy,
+update the schedule task. Verify with
 `schedule_list`, then prove delivery once
 with a short `after_seconds` test reminder before trusting a new schedule. The Host restores a
 cold Session when delivery is due, so the loop survives restarts and missed runs.
@@ -496,13 +670,13 @@ check `systemctl --user is-active dsh-web-next` when runs look silent.
 
 The guardian loop keeps its own schedule and procedure; this document does not govern it.
 
-The reminder prompt resolves this file in order, and **only** from permitted sources:
+The procedure is read from `origin/main` (`git fetch origin` then
+`git show origin/main:docs/OELALA_LOOP.md`), and **only** from permitted sources:
 
-1. `$WT/docs/OELALA_LOOP.md` — the loop worktree, which tracks `origin/main` once this
-   branch is merged;
-2. `git show origin/main:docs/OELALA_LOOP.md` — the merged copy on `origin`;
-3. `git show origin/docs/oelala-loop-procedure:docs/OELALA_LOOP.md` — this branch on
-   `origin` while the PR is still open.
+1. `git show origin/main:docs/OELALA_LOOP.md` — the merged copy on `origin`;
+2. `git show origin/docs/oelala-loop-procedure:docs/OELALA_LOOP.md` — this branch on `origin`
+   while the PR is still open (fallback only when `origin/main` lacks the file).
 
-The operator clone `$HOME/oelala` is never consulted; if none of the three resolve, report
-blocked (§9).
+The `$HOME/oelala-loop` worktree may lag and its copy is never authoritative when it differs:
+refresh the worktree or ignore its copy. The operator clone `$HOME/oelala` is never consulted.
+If neither source resolves, report blocked (§9).

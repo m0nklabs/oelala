@@ -15,12 +15,12 @@
 # `pytest tests/test_app_security_helpers.py` -> 40 passed, no torch installed.
 
 # Web framework + ASGI server + multipart form/file uploads
-fastapi==0.168.4
+fastapi==0.169.1
 uvicorn==0.54.0
 python-multipart==0.0.33
 
 # Configuration (.env loading) and error reporting
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 sentry-sdk==2.75.0
 
 # Auth: auth.py decodes Supabase JWTs via JWKS, i.e. asymmetric RS/ES algorithms.
@@ -54,4 +54,4 @@ supabase==2.34.1
 # Credits purchase flow: Stripe Checkout + webhook. credits_api.py imports it
 # lazily inside the endpoints, so the app imports without it but the purchase
 # and webhook endpoints 500 at call time — the production bug found 2026-11-23.
-stripe==17.1.0
+stripe==17.2.0

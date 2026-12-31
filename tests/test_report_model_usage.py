@@ -34,6 +34,31 @@ def _allocated(path: Path) -> int:
     return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
 
 
+def _count_script_stats(target: Path, monkeypatch):
+    """A getter counting ``Path.stat`` calls on *target* issued by the report script itself.
+
+    CPython 3.12's ``Path.resolve()`` calls ``p.stat()`` internally while 3.14 does not, so
+    counting raw ``Path.stat`` hits depends on the interpreter; restricting the count to frames
+    inside ``report_model_usage.py`` measures only the script's own sizing stats. Both paths are
+    compared canonically: a tmp_path reached through a symlink (macOS ``/var``) is statted by
+    its resolved name, which would never equal the unresolved ``target`` argument.
+    """
+    calls = 0
+    real_stat = Path.stat
+    script = os.path.realpath(report.__file__)
+    resolved_target = os.path.realpath(target)
+
+    def counting_stat(self, *args, **kwargs):
+        nonlocal calls
+        caller = sys._getframe(1).f_code.co_filename
+        if os.path.realpath(self) == resolved_target and os.path.realpath(caller) == script:
+            calls += 1
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", counting_stat)
+    return lambda: calls
+
+
 def test_a_known_filename_is_found_in_any_file_type(tmp_path):
     """The real path: known filenames are substring-tested against the file text."""
     candidates = {"wan_q6.gguf", "krea2_turbo_int8_convrot.safetensors"}
@@ -421,6 +446,163 @@ def test_a_directory_symlink_to_a_scanned_directory_claims_no_behind_link_bytes(
         "weight.safetensors"
     ]
     assert result["total_bytes"] == _allocated(weight)
+
+
+def test_a_linked_directory_counts_hardlinked_weights_once(tmp_path):
+    """Hard links behind a linked dir are one inode: the behind-links figure counts it once."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    os.link(weight, elsewhere / "alias.safetensors")
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked"]
+    assert result["symlinked"][0]["size"] == 100
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+    # Same accounting as regular classification of that directory: one inode, logical size once.
+    regular = report.classify([elsewhere], set(), set())
+    assert regular["total_logical_bytes"] == 100
+    assert result["symlinked"][0]["size"] == regular["total_logical_bytes"]
+
+
+def test_a_file_symlink_to_a_hardlink_alias_behind_a_linked_dir_adds_nothing(tmp_path):
+    """The inode was already counted through the linked directory, whatever alias names it."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    alias = elsewhere / "alias.safetensors"
+    os.link(weight, alias)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    (models / "alias.safetensors").symlink_to(alias)
+
+    result = report.classify([models], set(), set())
+
+    assert sorted(Path(e["path"]).name for e in result["symlinked"]) == [
+        "alias.safetensors",
+        "linked",
+    ]
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+
+
+def test_a_hardlink_to_a_scanned_weight_behind_a_linked_dir_adds_no_bytes(tmp_path):
+    """Bytes already counted as regular inventory do not reappear behind the links."""
+    models = tmp_path / "models"
+    used = _write(models / "used.safetensors", "x" * 100)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.link(used, elsewhere / "alias.safetensors")
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked"]
+    assert result["symlinked"][0]["size"] == 0
+    assert result["total_bytes"] == _allocated(used)
+
+
+def test_a_file_symlink_enumerated_before_a_linked_dir_leaves_the_total_intact(
+    tmp_path,
+):
+    """Sizing order must not zero the behind-links total: one inode, still 100 bytes once."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    alias = elsewhere / "alias.safetensors"
+    os.link(weight, alias)
+    (models / "alias.safetensors").symlink_to(alias)
+    (models / "sub").mkdir()
+    (models / "sub" / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert sorted(Path(e["path"]).name for e in result["symlinked"]) == [
+        "alias.safetensors",
+        "linked",
+    ]
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+
+
+def test_zero_inode_linked_weights_fall_back_to_resolved_paths(tmp_path, monkeypatch):
+    """st_ino == 0 keeps one key per resolved path, matching regular classification."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    _write(elsewhere / "second.safetensors", "y" * 200)
+    (models / "alias.safetensors").symlink_to(weight)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    real_stat = Path.stat
+    real_lstat = Path.lstat
+
+    class ZeroInodeStat:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            if name == "st_ino":
+                return 0
+            return getattr(self._real, name)
+
+    def zero_inode_stat(self, *args, **kwargs):
+        return ZeroInodeStat(real_stat(self, *args, **kwargs))
+
+    def zero_inode_lstat(self, *args, **kwargs):
+        return ZeroInodeStat(real_lstat(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "stat", zero_inode_stat)
+    monkeypatch.setattr(Path, "lstat", zero_inode_lstat)
+
+    result = report.classify([models], set(), set())
+    regular = report.classify([elsewhere], set(), set())
+
+    assert regular["total_logical_bytes"] == 300
+    assert sum(e["size"] for e in result["symlinked"]) == 300
+    assert result["total_bytes"] == 0
+
+
+def test_claim_symlink_size_resolves_target_when_inode_is_zero(tmp_path, monkeypatch):
+    """The no-inode fallback uses the canonical path, like _tree_size and _linked_target_size."""
+    real = tmp_path / "real"
+    target = _write(real / "weight.safetensors", "x" * 100)
+    alias_dir = tmp_path / "alias-dir"
+    alias_dir.symlink_to(real, target_is_directory=True)
+    real_stat = Path.stat
+
+    class ZeroInodeStat:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            if name == "st_ino":
+                return 0
+            return getattr(self._inner, name)
+
+    def zero_inode_stat(self, *args, **kwargs):
+        return ZeroInodeStat(real_stat(self, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "stat", zero_inode_stat)
+    described = (
+        tmp_path / "link.safetensors",
+        100,
+        0,
+        True,
+        str(alias_dir / target.name),
+        0,
+        0,
+        0,
+    )
+
+    claimed = report._claim_symlink_size(described, {str(target.resolve())})
+
+    assert claimed[1] == 0
 
 
 def test_the_no_flag_invocation_resolves_the_defaults():
@@ -1700,6 +1882,77 @@ def test_linked_target_size_warns_when_target_is_unreadable(
     assert size == 0
     assert "cannot read symlink target" in captured.err
     assert str(target) in captured.err
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses permissions"
+)
+def test_a_deferred_symlink_with_unreadable_target_warns_exactly_once(tmp_path, capsys):
+    """The deferred inventory sizes a symlink once; it must not warn once per sizing pass.
+
+    _describe_weight used to stat the target eagerly even when defer_symlink_sizes was set,
+    and _linked_target_size then statted it again, emitting the same warning twice for one
+    unreadable symlink target.
+    """
+    models = tmp_path / "models"
+    models.mkdir()
+    private = tmp_path / "private"
+    private.mkdir()
+    target = private / "model.safetensors"
+    target.write_bytes(b"x" * 16)
+    (models / "linked.safetensors").symlink_to(target)
+    private.chmod(0)
+    try:
+        result = report.classify([models], set(), set())
+    finally:
+        private.chmod(0o755)
+    captured = capsys.readouterr()
+
+    warnings = [
+        line
+        for line in captured.err.splitlines()
+        if "cannot read symlink target" in line
+    ]
+    assert len(warnings) == 1, captured.err
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked.safetensors"]
+    assert result["symlinked"][0]["size"] == 0
+
+
+@pytest.mark.parametrize("as_root", [False, True])
+def test_a_deferred_symlink_stays_in_one_sizing_stat(tmp_path, monkeypatch, as_root):
+    """Deferred sizing must stat a symlink target once, not once eagerly and once deferred."""
+    target = _write(tmp_path / "private" / "model.safetensors", "x" * 16)
+    models = tmp_path / "models"
+    models.mkdir()
+    link = models / "linked.safetensors"
+    link.symlink_to(target)
+    count_calls = _count_script_stats(target, monkeypatch)
+    inventory = report._weight_inventory([link] if as_root else [models])
+
+    assert count_calls() == 1
+    assert [(Path(e[0]).name, e[3], e[1]) for e in inventory] == [
+        ("linked.safetensors", True, 16)
+    ]
+
+
+def test_describe_weight_defers_the_symlink_target_stat(tmp_path, monkeypatch):
+    """Deferred descriptions carry size 0; the eager default still reports the target size."""
+    target = _write(tmp_path / "elsewhere" / "model.safetensors", "x" * 16)
+    models = tmp_path / "models"
+    models.mkdir()
+    link = models / "linked.safetensors"
+    link.symlink_to(target)
+    count_calls = _count_script_stats(target, monkeypatch)
+
+    deferred = report._describe_weight(link, defer_symlink_sizes=True)
+    assert deferred is not None
+    assert deferred[1] == 0
+    assert count_calls() == 0
+
+    eager = report._describe_weight(link)
+    assert eager is not None
+    assert eager[1] == 16
+    assert count_calls() == 1
 
 
 @pytest.mark.skipif(

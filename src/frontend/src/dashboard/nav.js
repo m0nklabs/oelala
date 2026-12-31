@@ -14,6 +14,7 @@ export const TOOL_IDS = {
   FACE_SWAP: 'face-swap',
   // Prompt Tools
   PROMPT_GENERATOR: 'prompt-generator',
+  PROMPT_WRITER: 'prompt-writer',
   IMAGE_TO_TEXT: 'image-to-text',
   VIDEO_TO_TEXT: 'video-to-text',
   // Audio Tools
@@ -65,6 +66,7 @@ export const NAV_GROUPS = [
     title: 'Prompt Tools',
     items: [
       { id: TOOL_IDS.PROMPT_GENERATOR, label: 'Prompt Generator', status: 'new' },
+      { id: TOOL_IDS.PROMPT_WRITER, label: 'H3 Prompt Writer', status: 'new' },
       { id: TOOL_IDS.IMAGE_TO_TEXT, label: 'Image to Text', status: 'new' },
       { id: TOOL_IDS.VIDEO_TO_TEXT, label: 'Video to Text', status: 'new' },
     ],

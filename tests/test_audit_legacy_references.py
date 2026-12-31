@@ -2932,6 +2932,166 @@ def test_a_link_chain_beyond_the_bound_is_not_certified_clean(tmp_path, monkeypa
     assert any("traversal bound" in hit["text"] for hit in hits), hits
 
 
+def test_a_canonical_path_skips_the_link_chain_walk(tmp_path, monkeypatch):
+    """A path whose resolved form equals its lexical form has no link to chase.
+
+    `_link_hits()` walked every component with lstat for each regular file in the scan, although
+    `resolve()` had already returned the path unchanged and `_link_chain()` could only report
+    nothing for it. Spy on the walk and assert canonical paths never enter it.
+    """
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    regular = _write(old / "notes.txt", f"old tree at {old}/src\n")
+    directory = tmp_path / "plain" / "nested"
+    directory.mkdir(parents=True)
+    missing = tmp_path / "plain" / "absent" / "leaf"
+
+    calls: list[Path] = []
+    real_chain = audit._link_chain
+
+    def spy(path, limit=None):
+        calls.append(path)
+        return real_chain(path, limit)
+
+    monkeypatch.setattr(audit, "_link_chain", spy)
+
+    for path in (regular, old, directory, missing):
+        assert audit._link_hits(path, str(old)) == []
+    assert calls == [], calls
+
+    home = tmp_path / "home"
+    home.mkdir()
+    scanned = _write(home / "notes.md", f"uses {old}/src\n")
+    hits = audit.scan_tree(home, str(old))
+
+    assert any(
+        not hit.get("status") and hit.get("file") == str(scanned) for hit in hits
+    ), hits
+    assert calls == [], calls
+
+
+def test_links_loops_and_broken_links_keep_their_link_hits(tmp_path):
+    """The canonical-path shortcut must not hide links, loops or dangling targets."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    target = _write(old / "app.service", "[Unit]\n")
+
+    symlink = tmp_path / "unit.service"
+    symlink.symlink_to(target)
+    dangling = tmp_path / "dangling.service"
+    dangling.symlink_to(old / "removed.service")
+    linked_dir = tmp_path / "appdata"
+    linked_dir.symlink_to(old, target_is_directory=True)
+    self_loop = tmp_path / "loop"
+    self_loop.symlink_to(self_loop)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    outside = tmp_path / "outside"
+    outside.symlink_to(tmp_path / "gone")
+
+    for link in (symlink, dangling, linked_dir):
+        hits = audit._link_hits(link, str(old))
+        assert len(hits) == 1 and not hits[0].get("status"), hits
+        assert "symlink ->" in hits[0]["text"], hits
+
+    for loop in (self_loop, first):
+        hits = audit._link_hits(loop, str(old))
+        # Both Python behaviours are honest NOT-audited results: 3.12's resolve() raises on
+        # the loop (the `could not be resolved` hit) while newer pathlib returns the looped
+        # path and _link_chain() walks to the traversal bound.
+        assert len(hits) == 1 and hits[0].get("status"), hits
+        assert (
+            "traversal bound" in hits[0]["text"]
+            or "could not be resolved" in hits[0]["text"]
+        ), hits
+
+    assert audit._link_hits(outside, str(old)) == []
+
+
+def test_a_loop_that_resolves_to_its_lexical_path_still_walks_the_chain(
+    tmp_path, monkeypatch
+):
+    """3.13+ returns the looped path from resolve(); `not target` must skip the shortcut.
+
+    On 3.12 resolve() raises on a loop before the shortcut is reached, so CI would stay
+    green if `not target` were dropped. Force the 3.13+ resolve result and assert the
+    chain walk still runs and reports the traversal bound.
+    """
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    self_loop = tmp_path / "loop"
+    self_loop.symlink_to(self_loop)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.symlink_to(second)
+    second.symlink_to(first)
+
+    calls: list[Path] = []
+    real_chain = audit._link_chain
+
+    def spy(path, limit=None):
+        calls.append(path)
+        return real_chain(path, limit)
+
+    monkeypatch.setattr(audit, "_link_chain", spy)
+    monkeypatch.setattr(
+        Path, "resolve", lambda self, strict=False: Path(os.path.abspath(self))
+    )
+
+    for loop in (self_loop, first):
+        hits = audit._link_hits(loop, str(old))
+        assert any(
+            hit.get("status") and "traversal bound" in hit["text"] for hit in hits
+        ), hits
+        assert loop in calls, calls
+
+
+def test_a_dotdot_after_a_traversed_link_still_walks_the_chain(tmp_path):
+    """`alias/../file` agrees lexically even though the kernel follows `alias` first.
+
+    resolve() and abspath() agree on the final path, so the canonical-path shortcut must not
+    apply: the intermediate hop is the only evidence that the path traverses the tree.
+    """
+    old = tmp_path / "old-checkout"
+    (old / "other").mkdir(parents=True)
+    (old / "alias").symlink_to(old / "other", target_is_directory=True)
+    traversing = old / "alias" / ".." / "app.service"
+    _write(traversing, "[Unit]\n")
+
+    assert os.path.abspath(traversing) == str(traversing.resolve())
+
+    hits = audit._link_hits(traversing, str(old))
+
+    assert any(
+        not hit.get("status") and "traverses" in hit["text"] and "alias" in hit["text"]
+        for hit in hits
+    ), hits
+
+
+def test_a_chain_through_the_tree_ending_outside_still_walks_the_chain(tmp_path):
+    """real != lexical with `target` unset and no `..`: only the chain walk sees the hop.
+
+    `entry -> old/inner`, `old/inner/out -> tmp_path`, path `entry/out/landing` ends at
+    an ordinary file outside the tree. Dropping the `real == lexical` guard would
+    short-circuit this path to clean.
+    """
+    old = tmp_path / "old-checkout"
+    inner = old / "inner"
+    inner.mkdir(parents=True)
+    landing = _write(tmp_path / "landing", "keep\n")
+    (inner / "out").symlink_to(tmp_path, target_is_directory=True)
+    entry = tmp_path / "entry"
+    entry.symlink_to(inner, target_is_directory=True)
+
+    under = audit._link_hits(entry / "out" / "landing", str(old))
+
+    assert under and not under[0].get("status"), under
+    assert "traverses" in under[0]["text"] and str(entry) in under[0]["text"], under
+    assert landing.exists()
+
+
 def test_a_relative_core_worktree_is_resolved_against_the_git_dir(tmp_path):
     """`core.worktree` is relative to the git directory, which git confirms with rev-parse."""
     root = tmp_path / "workspace"
@@ -5489,6 +5649,188 @@ def test_a_shared_configured_hooks_path_is_scanned_once_across_repositories(
 
     assert len(marker_hits) == 1, hits
     assert scanned.count(str(hooks)) == 1, scanned
+
+
+def test_a_shared_global_config_origin_is_reported_once_across_repositories(
+    tmp_path, monkeypatch
+):
+    """A global origin naming the audited tree is one dependency, not one per checkout.
+
+    `git config --list --show-origin` includes system and global config for every repository,
+    so the same origin produced the same hit once per checkout. The second repository's own
+    local config keeps the literal `file:.git/config` origin of every repo, so the shared
+    dedupe must not swallow it.
+    """
+    old = tmp_path / "old-checkout"
+    (old / "hooks").mkdir(parents=True)
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text(f"[core]\n\thooksPath = {old / 'hooks'}\n")
+    root = tmp_path / "repos"
+    first = _repo_with_commit(root / "one")
+    second = _repo_with_commit(root / "two")
+    _git(first, "config", "core.excludesFile", str(old / "ignore"))
+    _git(second, "config", "core.excludesFile", str(old / "ignore"))
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    hits = audit.scan_repos(root, str(old))
+
+    shared = [
+        hit
+        for hit in hits
+        if hit.get("file") == f"file:{global_config}"
+        and str(old / "hooks") in str(hit.get("text", ""))
+    ]
+    local = [
+        hit
+        for hit in hits
+        if hit.get("file") == "file:.git/config"
+        and str(old / "ignore") in str(hit.get("text", ""))
+    ]
+    assert len(shared) == 1, hits
+    # Both repositories' own local configs are distinct files, even though Git prints the
+    # same literal origin `file:.git/config` for each; the shared dedupe must keep both hits.
+    assert len(local) == 2, hits
+
+
+def test_a_shared_global_config_symlink_origin_is_reported_once_across_repositories(
+    tmp_path, monkeypatch
+):
+    """A global config that is itself a symlink into the tree keeps one hit across repos."""
+    old = tmp_path / "old-checkout"
+    target = _write(old / "gitconfig", "[core]\n\tquiet = true\n")
+    global_link = tmp_path / "global.gitconfig"
+    global_link.symlink_to(target)
+    root = tmp_path / "repos"
+    for name in ("one", "two"):
+        _repo_with_commit(root / name)
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_link))
+
+    hits = audit.scan_repos(root, str(old))
+    origin_hits = [hit for hit in hits if hit.get("file") == str(global_link)]
+
+    assert len(origin_hits) == 1, hits
+    assert "symlink ->" in origin_hits[0].get("text", ""), origin_hits
+
+
+def test_a_clean_shared_origin_does_not_suppress_a_later_repositorys_hit(
+    tmp_path, monkeypatch
+):
+    """A clean shared origin records no findings, so a later repository's value is still judged.
+
+    A shared global `core.hooksPath = relative-hooks` resolves against each checkout. The clean
+    repository reports nothing for it, so a later repository's hooks directory must still be
+    scanned.
+    """
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text("[core]\n\thooksPath = relative-hooks\n")
+    clean = _repo_with_commit(tmp_path / "repos" / "clean")
+    (clean / "relative-hooks").mkdir()
+    dirty = _repo_with_commit(tmp_path / "repos" / "dirty")
+    marker = _write(
+        dirty / "relative-hooks" / "pre-commit",
+        f"#!/bin/sh\necho {old}/bin/notify\n",
+    )
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    seen_origins: set[str] = set()
+
+    first = audit.scan_git_config_semantics(clean, str(old), seen_origins=seen_origins)
+    second = audit.scan_git_config_semantics(dirty, str(old), seen_origins=seen_origins)
+
+    assert not any(hit.get("file") == str(marker) for hit in first), first
+    assert any(hit.get("file") == str(marker) for hit in second), second
+
+
+def test_a_shared_origin_reports_each_repositories_own_relative_hooks_hit(
+    tmp_path, monkeypatch
+):
+    """Both repositories' hooks under their own relative hook dir are reported.
+
+    A shared global `core.hooksPath = relative-hooks` resolves to a different directory in each
+    checkout. Once the first repository's hit is reported, deduping the whole shared origin would
+    drop the second repository's hook, letting the gate certify a tree still referenced by it.
+    """
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text("[core]\n\thooksPath = relative-hooks\n")
+    root = tmp_path / "repos"
+    markers: list[Path] = []
+    repos: list[Path] = []
+    for name in ("one", "two"):
+        repo = _repo_with_commit(root / name)
+        repos.append(repo)
+        markers.append(
+            _write(
+                repo / "relative-hooks" / "pre-commit",
+                f"#!/bin/sh\necho {old}/bin/notify\n",
+            )
+        )
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    seen_origins: set[str] = set()
+
+    for repo, marker in zip(repos, markers):
+        hits = audit.scan_git_config_semantics(
+            repo, str(old), seen_origins=seen_origins
+        )
+        marker_hits = [hit for hit in hits if hit.get("file") == str(marker)]
+        assert len(marker_hits) == 1, (repo, hits)
+
+
+def test_duplicate_records_from_one_shared_origin_are_reported_once(
+    tmp_path, monkeypatch
+):
+    """One scan that lists the same shared finding twice still reports it once."""
+    old = tmp_path / "old-checkout"
+    (old / "hooks").mkdir(parents=True)
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text(
+        f"[core]\n\thooksPath = {old / 'hooks'}\n\thooksPath = {old / 'hooks'}\n"
+    )
+    root = tmp_path / "repos"
+    _repo_with_commit(root / "one")
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    hits = audit.scan_repos(root, str(old))
+    shared = [
+        hit
+        for hit in hits
+        if hit.get("file") == f"file:{global_config}"
+        and str(old / "hooks") in str(hit.get("text", ""))
+    ]
+
+    assert len(shared) == 1, hits
+
+
+def test_two_identical_references_on_different_lines_are_both_reported(
+    tmp_path, monkeypatch
+):
+    """Dedupe must keep distinct lines of one scanned hook, not collapse them."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    hooks = tmp_path / "shared-hooks"
+    hooks.mkdir()
+    hook = _write(
+        hooks / "pre-commit",
+        f"#!/bin/sh\necho {old}/bin/notify\necho {old}/bin/notify\n",
+    )
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text(f"[core]\n\thooksPath = {hooks}\n")
+    root = tmp_path / "repos"
+    _repo_with_commit(root / "one")
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    hits = audit.scan_repos(root, str(old))
+    lines = sorted(hit.get("line") for hit in hits if hit.get("file") == str(hook))
+
+    assert lines == [2, 3], hits
 
 
 def test_a_tilde_dotfile_reference_is_reported(tmp_path, capsys):

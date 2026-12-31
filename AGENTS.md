@@ -263,11 +263,95 @@ When touching an area, read its detail-skill:
   in `new_sequence_state` for legacy-safe regeneration.
   Evidence: PR #391, 2026-12-30.
 
+- **H3 per-scene reference media**: a scene's `input_images`/`input_videos`/`input_audios` are
+  tri-state per field — `None` inherits the sequence-level list, a list overrides that kind for
+  the scene (`[]` explicitly uses none). Resolve the effective set with
+  `resolve_h3_sequence_scene_references` (normalizes and enforces the R2V limits and visual
+  requirement on the effective set); validate it per scene in `validate_h3_sequence_request`
+  (the shared set is limit-checked with `require_visual=False`, so all-override sequences without
+  shared media are valid), and resolve it again in `_run_h3_sequence` and
+  `_h3_sequence_estimate_credits`. The combined request payload (shared set plus all per-scene
+  supplied media) is capped at `H3_REFERENCE_MAX_TOTAL_BYTES`. Never persist references in
+  sequence state: regeneration still takes the client's resupplied effective references. The
+  frontend omits per-scene fields for inheriting scenes, copies the shared media on override,
+  snapshots submitted overrides for regeneration after editor rows are removed, sends a
+  per-scene kind only when its list differs from the shared list (sending shared kinds only
+  when a scene inherits them), pre-checks the combined encoded reference budget, and guards
+  submit and regeneration with the scene's effective references. MyMediaTool lets an explicit
+  `filter` prop win over the stored media-type preference; only an unfiltered view restores it.
+  Evidence: PR #404, 2026-12-30.
+- **Parameters panel resize**: the Dashboard Parameters panel width is applied through the
+  `--parameters-panel-width` CSS custom property on `.controls-panel`, never an inline `width`,
+  so the collapsed 48px rail and the mobile `width: 100%` overlay keep precedence; the tablet
+  breakpoint must also read the variable. Resizing is a desktop/tablet ARIA separator clamped to
+  320–720px and at most 60vw, persisted in `localStorage` under `oelala_parameters_panel_width`;
+  pointer-drag listeners live on `window` and the raw preference is kept when the viewport
+  reclamps the effective width. Evidence: issue #397, PR #398, 2026-12-30.
+
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
   `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a
   `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
   mid-iteration failing iterator. Evidence: issue #354.
+
+- **Link-chain shortcut**: `_link_hits()` in `scripts/audit_legacy_references.py` skips the
+  `_link_chain()` walk only when the path resolves to its lexical spelling, is not itself a
+  symlink (a loop keeps `target` set) and has no `..` component — the kernel follows an earlier
+  link before `..` while `abspath()` collapses it, so `alias/../file` can still traverse the
+  tree. Evidence: issue #364. CI's Backend job runs Python 3.12 while the local backend venv is
+  3.14: 3.12 `resolve()` raises on a symlink loop and `_link_hits()` reports "could not be
+  resolved; NOT audited", whereas 3.14 returns the looped path and the chain walk hits the
+  traversal bound — tests pinning loop notes must accept both NOT-audited explanations.
+- **Duplicate OpenCV distributions**: `opencv-python` and `opencv-python-headless` (and the
+  contrib variants) all install the same `cv2` module, so pinning two in one requirements file
+  makes the effective build depend on installation order. `requirements.txt` keeps only
+  `opencv-python-headless`; `tests/test_requirements_opencv.py` guards the contract. Evidence:
+  issue #385.
+- **Deferred symlink sizing has one stat owner**: `report_model_usage._describe_weight(...,
+  defer_symlink_sizes=True)` must not stat a symlink target (the entry carries size 0); the
+  single target stat and unreadable-target warning belong to `_linked_target_size`. Statting
+  eagerly and again in the deferred pass double-counts stats and emits duplicate warnings.
+  Tests counting `Path.stat` must count only script frames: CPython 3.12's `Path.resolve()`
+  calls `p.stat()` internally (3.14 does not), which made a raw count 3 instead of 1 in CI;
+  compare canonical paths too (a symlinked tmp dir resolves elsewhere).
+  Evidence: issue #342.
+- **Behind-the-links sizes dedupe hard links by inode**: `report_model_usage._tree_size` and the
+  symlink-target claim helpers must key counted regular files by `(st_dev, st_ino)` (resolved
+  path only when `st_ino == 0`), the same identity `classify` uses for reclaim totals. Hard
+  links behind a linked directory resolve to distinct paths and otherwise double the
+  informational behind-the-links figure; keep the shared seen-set keys consistent across
+  `_tree_size`, `_linked_target_size` and `_claim_symlink_size`. Evidence: issue #341.
+- **Shared git-config origins**: `scan_git_config_semantics()` sees system/global config for
+  every repository, and its local config origin is the literal `file:.git/config` in every
+  checkout. `scan_repos()` shares `seen_origins` as origin-scoped finding fingerprints (origin
+  path + hit file, line, text and status), so identical hits are reported once while every
+  repository's local config and repo-relative resolutions (e.g. relative `core.hooksPath`)
+  still run and report their own hits; repeated matching lines in one hook stay distinct.
+  Evidence: issue #333.
+- **Unified media uploads invariant**: the mixed `uploads/` library must stay visible in
+  `GET /api/media/unified` typed (`image`/`video`/`audio`) listings, not only `type=all`:
+  merge `storage.list_user_media(user_id, "uploads")` into typed views, classifying each
+  object via stored `media_type` → `content_type` → extension (skip non-media uploads) and
+  merging only uploads whose kind matches the typed view, plural `type=images`/`videos`/`audio`
+  aliases included; `StorageClient.list` fills `content_type` from the same per-object HEAD
+  that supplies `modified_at`, so the content-type branch works for extension-less uploads.
+  Uploads keep `url: /user/media/uploads/<filename>` so picker fetch paths work unchanged.
+  `MyMediaTool` selection-mode pickers must pin `filter` to their prop (a saved gallery
+  filter must not override), pass `audio` through to `listUnifiedMedia`, and upload new
+  picker files to the typed `images`/`videos`/`audio` prefix so they appear under the
+  active filter. Keep the picker's extension allowlist in step with the backend classifier
+  (a file with an empty browser MIME falls back to its extension);
+  `test_picker_extension_allowlist_matches_backend_classifier` pins the two lists equal.
+  Multi-select picker keys
+  are `item.url || item.filename` so same-named `uploads/` and typed rows stay distinct;
+  post-upload matching compares the stored `<prefix>/<filename>` path so admin
+  `/admin/user-media/<uid>/...` rows match the owner URL the upload response returns, and
+  requires the uploader's own item (`owner_id` or the admin URL uid) so another user's
+  same-named file is never selected. Uploads stay disabled while the admin filters hide
+  the uploader's own user rows (User ID pointing at another user, Source, Visibility);
+  the file always lands in the uploader's own library. `svg` stays out of both allowlists:
+  `/user/media` serves it inline without `nosniff`.
+  Evidence: issue #401, PR #405, 2026-12-30.
 
 ## Maintenance
 
@@ -328,3 +412,10 @@ jobs:
 - **Do not add per-project runners** — always use the org pool.
 - **No GPU work without `gpu-run.sh`** — otherwise 2 jobs compete for the same cards.
 - **Never commit secrets** in workflows.
+- **Workflow concurrency (#407):** every PR-triggered workflow needs a `concurrency` block with
+  `group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}`
+  and `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`. GitHub cancels a previously
+  pending run in the same concurrency group even when `cancel-in-progress` is false, so non-PR
+  events (push main, schedule, workflow_dispatch, pull_request_review) get a per-run group and
+  never cancel each other; PR pushes share the ref group and cancel the superseded run.
+  `tests/test_workflow_concurrency.py` enforces this; GPU Integration Tests is exempt (GPU lock).
