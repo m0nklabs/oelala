@@ -8644,6 +8644,25 @@ def test_default_unit_dirs_without_run_user_root_add_no_runtime_dirs(
         assert all(not entry.startswith(str(root)) for entry in directories)
 
 
+def test_default_unit_dirs_skip_unreadable_run_user_entries(tmp_path, monkeypatch):
+    """Another user's 0700 /run/user/<uid> raises PermissionError on stat; never abort."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    run_user = tmp_path / "run-user"
+    blocked = run_user / "1002"
+    (blocked / "systemd" / "user").mkdir(parents=True)
+    readable = run_user / "1000" / "systemd" / "user"
+    readable.mkdir(parents=True)
+    blocked.chmod(0o000)
+    try:
+        directories = audit.default_unit_dirs(runtime_root=str(run_user))
+    finally:
+        blocked.chmod(0o755)
+
+    assert str(readable) in directories
+    assert str(blocked / "systemd" / "user") not in directories
+    assert str(blocked / "systemd" / "user.control") not in directories
+
+
 def test_cli_scans_run_user_runtime_units_when_xdg_runtime_dir_is_unset(
     tmp_path, monkeypatch, capsys
 ):

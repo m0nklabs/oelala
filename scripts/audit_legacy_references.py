@@ -152,12 +152,19 @@ def _existing_user_runtime_dirs(runtime_root=None) -> list[str]:
         return []
     directories: list[str] = []
     for child in children:
-        if not child.is_dir():
+        try:
+            if not child.is_dir():
+                continue
+        except OSError:
+            # Another user's 0700 runtime dir is unreadable to this audit; skip it.
             continue
         for suffix in USER_RUNTIME_UNIT_SUFFIXES:
             candidate = child / suffix
-            if candidate.is_dir():
-                directories.append(str(candidate))
+            try:
+                if candidate.is_dir():
+                    directories.append(str(candidate))
+            except OSError:
+                continue
     return directories
 
 
