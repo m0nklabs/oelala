@@ -212,6 +212,22 @@ def test_modes_endpoint_falls_back_when_no_guardian_models_are_listed(
             "kind",
         ),
         ({"mode": "music3", "brief": "x" * 2001}, "2,000"),
+        (
+            {
+                "mode": "h3_video_reference",
+                "brief": "x",
+                "references": [],
+            },
+            "at least one",
+        ),
+        (
+            {
+                "mode": "h3_video_t2va",
+                "brief": "x",
+                "base_prompt": "An existing prompt.",
+            },
+            "base_prompt",
+        ),
         ({"mode": "h3_video_t2va", "brief": "x" * 20001}, "20,000"),
         (
             {

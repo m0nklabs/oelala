@@ -59,6 +59,7 @@ DEFAULT_SEQUENCE_INSTRUCTIONS = (
     "Honor the Chunk Direction for each interval and the shared brief as the overall intent."
 )
 BASE_VIDEO_MODES = {"T2VA", "I2VA", "L2VA", "FL2VA"}
+REFERENCE_ANALYSIS_CONCURRENCY = 3
 SECTION_NAMES = (
     "subject_definitions",
     "summary",
@@ -133,6 +134,7 @@ async def prepare_reference_assets(
     tag_prefix = {"image": "Picture", "video": "Video", "audio": "Audio"}
     prepared: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
     analyses: list[dict[str, Any]] = []
+    analysis_specs: list[dict[str, Any]] = []
 
     for index, reference in enumerate(references):
         kind = reference["kind"]
@@ -192,23 +194,16 @@ async def prepare_reference_assets(
             entry["prepared_width"] = image["width"]
             entry["prepared_height"] = image["height"]
             entry["mime"] = image["mime"]
-            try:
-                analysis = await deps.analyze_image(
-                    base64.b64encode(image["bytes"]).decode("ascii"),
-                    image_analysis_prompt(tag, reference.get("role")),
-                    system_message=REFERENCE_ANALYSIS_SYSTEM_MESSAGE,
-                )
-            except PromptWriterError:
-                raise
-            except Exception as error:  # noqa: BLE001 - vision failures are reported per reference
-                raise PromptWriterError(
-                    "REFERENCE_ANALYSIS_FAILED",
-                    f"{tag}: Guardian vision could not analyse the image reference ({error}).",
-                    {"reference": tag},
-                ) from error
-            analysis = normalize_unicode_text(str(analysis or "")).strip()
-            entry["analysis"] = analysis
-            analysis_record.update(analyzed=True, analysis=analysis)
+            analysis_specs.append(
+                {
+                    "entry": entry,
+                    "record": analysis_record,
+                    "tag": tag,
+                    "kind": kind,
+                    "payload": base64.b64encode(image["bytes"]).decode("ascii"),
+                    "prompt": image_analysis_prompt(tag, reference.get("role")),
+                }
+            )
         else:
             try:
                 video = await asyncio.to_thread(extract_video_frames, bytes(data))
@@ -227,30 +222,66 @@ async def prepare_reference_assets(
             ]
             entry["contact_sheet_width"] = video["contact_sheet_width"]
             entry["contact_sheet_height"] = video["contact_sheet_height"]
-            try:
-                analysis = await deps.analyze_image(
-                    base64.b64encode(video["contact_sheet_bytes"]).decode("ascii"),
-                    video_analysis_prompt(
+            analysis_specs.append(
+                {
+                    "entry": entry,
+                    "record": analysis_record,
+                    "tag": tag,
+                    "kind": kind,
+                    "payload": base64.b64encode(video["contact_sheet_bytes"]).decode(
+                        "ascii"
+                    ),
+                    "prompt": video_analysis_prompt(
                         tag,
                         timestamps,
                         role=reference.get("role"),
                         duration=video["duration"],
                     ),
-                    system_message=REFERENCE_ANALYSIS_SYSTEM_MESSAGE,
-                )
-            except PromptWriterError:
-                raise
-            except Exception as error:  # noqa: BLE001 - vision failures are reported per reference
-                raise PromptWriterError(
-                    "REFERENCE_ANALYSIS_FAILED",
-                    f"{tag}: Guardian vision could not analyse the video contact sheet ({error}).",
-                    {"reference": tag},
-                ) from error
-            analysis = normalize_unicode_text(str(analysis or "")).strip()
-            entry["analysis"] = analysis
-            entry["cell_timestamps"] = timestamps
-            analysis_record.update(analyzed=True, analysis=analysis, frames=timestamps)
+                    "timestamps": timestamps,
+                }
+            )
         prepared.append((kind, entry, analysis_record))
+
+    if analysis_specs:
+        semaphore = asyncio.Semaphore(REFERENCE_ANALYSIS_CONCURRENCY)
+
+        async def run_analysis(spec: dict[str, Any]) -> None:
+            async with semaphore:
+                try:
+                    analysis = await deps.analyze_image(
+                        spec["payload"],
+                        spec["prompt"],
+                        system_message=REFERENCE_ANALYSIS_SYSTEM_MESSAGE,
+                    )
+                except PromptWriterError:
+                    raise
+                except Exception as error:  # noqa: BLE001 - vision failures are reported per reference
+                    target = (
+                        "image reference"
+                        if spec["kind"] == "image"
+                        else "video contact sheet"
+                    )
+                    raise PromptWriterError(
+                        "REFERENCE_ANALYSIS_FAILED",
+                        f"{spec['tag']}: Guardian vision could not analyse the "
+                        f"{target} ({error}).",
+                        {"reference": spec["tag"]},
+                    ) from error
+            analysis = normalize_unicode_text(str(analysis or "")).strip()
+            spec["entry"]["analysis"] = analysis
+            spec["record"].update(analyzed=True, analysis=analysis)
+            if spec["kind"] == "video":
+                spec["entry"]["cell_timestamps"] = spec["timestamps"]
+                spec["record"]["frames"] = spec["timestamps"]
+
+        tasks = [asyncio.create_task(run_analysis(spec)) for spec in analysis_specs]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
     order = {"image": 0, "video": 1, "audio": 2}
     prepared.sort(key=lambda item: order[item[0]])

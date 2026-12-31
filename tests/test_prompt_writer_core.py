@@ -865,6 +865,41 @@ def test_reference_role_and_name_are_length_bounded():
     assert accepted["references"][0]["name"] == "x" * 255
 
 
+def test_h3_video_reference_requires_at_least_one_reference():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "h3_video_reference",
+                "brief": "A baker opens his shop.",
+                "duration_s": 5,
+                "aspect_ratio": "16:9",
+                "references": [],
+            }
+        )
+    assert "at least one" in raised.value.message.lower()
+
+
+def test_base_prompt_requires_refine_instruction():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "h3_video_t2va",
+                "brief": "A baker opens his shop.",
+                "base_prompt": "An existing prompt.",
+            }
+        )
+    assert "base_prompt" in raised.value.message
+    accepted = validate_writer_request(
+        {
+            "mode": "h3_video_t2va",
+            "brief": "A baker opens his shop.",
+            "base_prompt": "An existing prompt.",
+            "refine_instruction": "Make it slower.",
+        }
+    )
+    assert accepted["base_prompt"] == "An existing prompt."
+
+
 @pytest.mark.parametrize(
     ("body", "fragment"),
     [
@@ -1637,6 +1672,46 @@ def test_image_analysis_and_reference_byte_resolution():
         assert prepared.format == "JPEG"
     assert result["reference_analyses"][0]["name"] == "Square"
     assert result["reference_analyses"][0]["analyzed"] is True
+
+
+def test_reference_analyses_use_bounded_concurrency():
+    active = 0
+    peak = 0
+
+    async def analyze(image_base64, prompt, *, system_message=None):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return "An analysis."
+
+    deps, _fake = _deps(
+        media={"images": {f"i{index}.png": _png_bytes() for index in range(5)}}
+    )
+    deps.analyze_image = analyze
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_video_reference",
+            "brief": "Five pictures.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+            "references": [
+                {"kind": "image", "url": f"/user/media/images/i{index}.png"}
+                for index in range(5)
+            ],
+        }
+    )
+    assets, analyses = asyncio.run(
+        prepare_reference_assets(normalized["references"], "user-1", deps)
+    )
+    assert len(assets) == 5
+    assert len(analyses) == 5
+    assert 2 <= peak <= pipeline.REFERENCE_ANALYSIS_CONCURRENCY
+    assert [record["reference"] for record in analyses] == [
+        f"<Picture {index}>" for index in range(1, 6)
+    ]
+    assert all(record["analyzed"] for record in analyses)
 
 
 def test_missing_reference_media_is_a_job_error():

@@ -408,6 +408,11 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
         raise _invalid(
             "base_prompt is required when refine_instruction is given.", "base_prompt"
         )
+    if base_prompt and not refine_instruction and mode != "music3_lyrics":
+        raise _invalid(
+            "base_prompt cannot be supplied without refine_instruction.",
+            "base_prompt",
+        )
     if len(refine_instruction) > 2_000:
         raise _invalid(
             "refine_instruction cannot exceed 2,000 characters.", "refine_instruction"
@@ -491,6 +496,11 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     if len(normalized_references) > spec.max_total:
         raise _invalid(
             f"{spec.label} accepts at most {spec.max_total} reference(s) in total.",
+            "references",
+        )
+    if mode == "h3_video_reference" and not normalized_references:
+        raise _invalid(
+            f"{spec.label} requires at least one image, video or audio reference.",
             "references",
         )
     text_only_image_revision = (
