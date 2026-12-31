@@ -158,26 +158,25 @@ Both broken links are resolved by deleting them rather than by recreating the pa
 Measured 2026-11-28, and the numbers reconcile as follows — read this before trusting the table:
 
 ```
-64   keys read through a literal os.getenv("KEY") call      138 call sites
+66   keys read through a literal os.getenv("KEY") call      135 call sites
  1   key read through a module constant   (ADMIN_DISK_ROOTS, see below)
+ 3   Guardian model keys read through ai_settings._env_model(name)
+     (GUARDIAN_MODEL also has one literal read; H3_PROMPT_MODEL and VISION_MODEL are dynamic only)
  5   calls whose key comes from a variable (RunPod endpoint vars in runpod_defaults.py)
- 3   keys that appear only inside another read's default
-     (GUARDIAN_BASE, OLLAMA_BASE, OLLAMA_MODEL)
  n   the COMPUTE_NODE_{index}_* schema — open-ended by design (compute_backends.py builds the
      name from a counter), so it cannot be enumerated and is documented as a schema, not rows
 ```
 
-So `os.getenv` appears 138 + 1 + 5 = **144 times**, over **64 + 1 = 65 named keys** plus one
-open-ended schema. The table below is generated from the source. The three `GUARDIAN_BASE` / `OLLAMA_BASE` /
-`OLLAMA_MODEL` rows are keys that only ever appear *inside another read's default*
-(`os.getenv("A", os.getenv("B", ...))`), which is why their `sites` counts overlap with the key
-that consumes them:
+Literal `os.getenv("KEY")` reads appear 135 times over 66 keys; the table also includes the two
+Guardian model keys read through `ai_settings._env_model(name)` and one module-constant key
+(`ADMIN_DISK_ROOTS`, below), for 69 named keys plus the open-ended schema. `GUARDIAN_BASE` is a
+fallback read paired with `GUARDIAN_BASE_URL`:
 
 > Guardian-only cleanup: the deprecated `/ollama/status` alias and the `OLLAMA_BASE` /
 > `OLLAMA_MODEL` fallback reads have been removed (no deployment set them). `GUARDIAN_BASE_URL`,
 > `GUARDIAN_BASE`, `GUARDIAN_API_KEY`, `GUARDIAN_MODEL`, `H3_PROMPT_MODEL` and `VISION_MODEL`
-> are the remaining Guardian-related variables; see `docs/PROMPT_WRITER_PROVENANCE.md` for the
-> H3 Prompt Writer model defaults.
+> are the remaining Guardian-related variables; H3 Prompt Writer model ids are
+> configuration-driven (no committed default), see `docs/PROMPT_WRITER_PROVENANCE.md`.
 
 | variable | sites | default in code |
 |---|---|---|
@@ -186,20 +185,24 @@ that consumes them:
 | `CIVITAI_API_TOKEN` | 1 | — |
 | `CLOUD_JOB_MAX_AGE` | 1 | "7200" |
 | `CLOUD_POLL_INTERVAL` | 1 | "10" |
+| `CLOUD_REFUND_RECONCILE_BATCH` | 1 | "25" |
+| `CLOUD_REFUND_RETRY_BASE_SECONDS` | 1 | "30" |
+| `CLOUD_REFUND_RETRY_MAX_SECONDS` | 1 | "3600" |
 | `COMFYUI_BASE_URL` | 4 | "http://localhost:8188" |
 | `COMPUTE_BACKENDS_JSON` | 1 | `str(_BACKENDS_FILE)` — `compute_backends.json` beside the module |
 | `CREDITS_ENABLED` | 1 | "1" |
 | `DEBUG` | 4 | "" / "0" |
 | `EMAIL_FROM` | 1 | "Oelala <noreply@oelala.xyz>" |
 | `FACE_LORA_BASE_MODEL` | 2 | "stabilityai/stable-diffusion-xl-base-1.0" / DEFAULT_BASE_MODEL_REF |
+| `FFMPEG_BINARY` | 2 | — |
+| `FFMPEG_PATH` | 2 | — |
 | `FRONTEND_URL` | 1 | "http://localhost:5174" |
 | `GUARDIAN_API_KEY` | 3 | "" |
-| `GUARDIAN_BASE` | 3 | fallback source for `GUARDIAN_BASE_URL` / the Guardian client base |
-| `OLLAMA_BASE` | 3 | fallback source for the Guardian base URL |
-| `OLLAMA_MODEL` | 4 | fallback model name for the Guardian client |
+| `GUARDIAN_BASE` | 4 | fallback source for `GUARDIAN_BASE_URL` / the Guardian client base |
 | `GUARDIAN_BASE_URL` | 4 | required, no default; falls back to `GUARDIAN_BASE` |
-| `GUARDIAN_MODEL` | 4 | falls back through `OLLAMA_MODEL`, then `""` |
-| `H3_PROMPT_MODEL` | 1 | "Huihui-Qwen3.5-9B-abliterated" |
+| `GUARDIAN_MODEL` | 1 | "" |
+| `H3_DEFAULT_PROMPT` | 1 | "" / DEFAULT_H3_DEFAULT_PROMPT |
+| `H3_PROMPT_MODEL` | 1 | "" (ai_settings._env_model; no committed default) |
 | `HF_LORA_TOKEN` | 2 | "" |
 | `HF_TOKEN` | 2 | — |
 | `HUGGINGFACE_TOKEN` | 2 | — |
@@ -242,7 +245,7 @@ that consumes them:
 | `SUPABASE_JWT_SECRET` | 1 | "" |
 | `SUPABASE_SERVICE_KEY` | 10 | "" / — |
 | `SUPABASE_URL` | 12 | a literal Supabase project URL is hardcoded as the fallback (`admin_api.py`); the deployment's own URL belongs in its environment |
-| `VISION_MODEL` | 1 | "Huihui-gemma-4-26B-A4B-it-abliterated" |
+| `VISION_MODEL` | 1 | "" (ai_settings._env_model; no committed default) |
 | `WEBHOOK_DEBUG` | 1 | "false" |
 | `YT_DLP_PATH` | 1 | — |
 
@@ -266,8 +269,9 @@ Three observations the inventory makes obvious:
 - only a handful carry a documented default in `.env.example`; the rest are discovered by grep;
 - several pairs mean the same thing and should be reconciled in [#282]
   (`HF_TOKEN` / `HUGGINGFACE_TOKEN` / `HF_LORA_TOKEN`, `DEBUG` / `OELALA_DEBUG`);
-- no key is *required*: an unset value silently falls back, which is how a misconfigured deployment
-  starts successfully and fails on first use.
+- almost no key is *required*: an unset value silently falls back, which is how a misconfigured
+  deployment starts successfully and fails on first use. `GUARDIAN_BASE_URL` is the exception —
+  unset, it returns an actionable configuration error rather than a localhost default.
 
 ## Service wiring
 

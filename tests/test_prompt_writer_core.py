@@ -584,6 +584,54 @@ def test_audit_distinguishes_camera_direction_from_requested_structure():
     assert allowed["unsupported_camera_directions"] == []
 
 
+def test_refine_audit_scans_constraints_from_the_revision_instruction():
+    current = _reference_prompt(120)
+    revised = (
+        "subject_definitions:\n<Subject 1> comes from <Picture 1>.\n\n"
+        "summary:\n[reference generation] A restrained shot.\n\n"
+        "retention_analysis:\n<Subject 1>: fully_preserved.\n\n"
+        "detailed_description:\n"
+        "[Shot 1] A subject from <Picture 1> rests in a quiet room while the camera holds steady.\n\n"
+        "[Shot 2] At 00:03.000 the shot cuts to a close-up of the subject's face.\n\n"
+        "overall_soundscape:\nQuiet room tone.\n\n"
+        "non_diegetic_music:\nN/A"
+    )
+    assets = [
+        {
+            "id": "asset-1",
+            "type": "image",
+            "filename": "a.png",
+            "reference": "<Picture 1>",
+            "content_url": "/user/media/images/a.png",
+            "frames": [],
+        }
+    ]
+    refine_input = {
+        "mode": "Reference",
+        "duration_seconds": 10,
+        "creative_brief": "one continuous shot of a quiet room",
+        "current_prompt": current,
+        "instruction": "add a cut to a close-up at 00:03.000",
+        "media_manifest": {"mode": "Reference", "assets": assets, "valid": True},
+    }
+    audit, _policy = pipeline._audit_generated(
+        revised, {"input": refine_input, "messages": []}
+    )
+    assert audit["explicit_constraint_violations"] == []
+    assert audit["repair_required"] is False
+
+    generation_input = dict(refine_input)
+    generation_input.pop("current_prompt")
+    generation_input.pop("instruction")
+    generation_audit, _policy = pipeline._audit_generated(
+        revised, {"input": generation_input, "messages": []}
+    )
+    assert generation_audit["explicit_constraint_violations"] == [
+        "the user explicitly requested one continuous shot without cuts"
+    ]
+    assert generation_audit["repair_required"] is True
+
+
 # ── Modes, limits and catalogue ──────────────────────────────────────────────
 
 

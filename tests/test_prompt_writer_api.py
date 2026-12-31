@@ -982,6 +982,55 @@ def test_guardian_status_reports_the_saved_llm_model(client, monkeypatch):
     assert data["model_available"] is True
 
 
+def test_generate_prompt_legacy_refine_uses_settings(client, monkeypatch):
+    class _RefineResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"prompt": "A refined prompt.", "negative_prompt": "", "motion_prompt": ""}'
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {},
+            }
+
+    class _RefineClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None):
+            return _RefineResponse()
+
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", _RefineClient)
+    result = asyncio.run(
+        app_module.generate_prompt_with_llm(
+            "A baker opens his shop.",
+            None,
+            "refine",
+            False,
+            refine_instruction="Make it slower.",
+            duration_s=5.0,
+        )
+    )
+    assert result is not None
+    assert result["prompt"] == "A refined prompt."
+    assert result["llm_used"] is True
+
+
 def test_guardian_chat_completion_includes_guardian_error_body(monkeypatch):
     class _ErrorResponse:
         status_code = 404

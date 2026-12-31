@@ -27,6 +27,7 @@ export default function AdminSystemTab() {
   // AI Settings
   const [aiSettings, setAiSettings] = useState(null)
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false)
+  const [aiSettingsError, setAiSettingsError] = useState(null)
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false)
   const [editedPromptSystem, setEditedPromptSystem] = useState('')
   const [editedLlmModel, setEditedLlmModel] = useState('')
@@ -82,6 +83,7 @@ export default function AdminSystemTab() {
   const fetchAiSettings = useCallback(async () => {
     if (!isAdmin || !session) return
     setAiSettingsLoading(true)
+    setAiSettingsError(null)
 
     try {
       const res = await apiFetch('/api/admin/ai-settings')
@@ -92,9 +94,15 @@ export default function AdminSystemTab() {
         setEditedLlmModel(data.llm_model || data.default_llm_model || '')
         setEditedH3PromptModel(data.h3_prompt_model || data.default_h3_prompt_model || '')
         setEditedVisionModel(data.vision_model || data.default_vision_model || '')
+      } else {
+        const body = await res.json().catch(() => ({}))
+        const detail = typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`
+        setAiSettings(null)
+        setAiSettingsError(detail)
       }
     } catch (err) {
       console.error('Failed to fetch AI settings:', err)
+      setAiSettingsError('Failed to fetch AI settings')
     } finally {
       setAiSettingsLoading(false)
     }
@@ -277,6 +285,7 @@ export default function AdminSystemTab() {
             <AISettingsTab
               aiSettings={aiSettings}
               aiSettingsLoading={aiSettingsLoading}
+              aiSettingsError={aiSettingsError}
               aiSettingsSaving={aiSettingsSaving}
               editedPromptSystem={editedPromptSystem}
               editedLlmModel={editedLlmModel}
@@ -688,6 +697,7 @@ function LogsTab({ logsData, selectedService, onServiceChange, onRefresh: _onRef
 function AISettingsTab({
   aiSettings,
   aiSettingsLoading,
+  aiSettingsError,
   aiSettingsSaving,
   editedPromptSystem,
   editedLlmModel,
@@ -704,6 +714,28 @@ function AISettingsTab({
     return (
       <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
         Loading AI settings...
+      </div>
+    )
+  }
+
+  if (aiSettingsError) {
+    return (
+      <div
+        style={{
+          padding: '1.5rem',
+          background: 'var(--bg-card)',
+          borderRadius: '8px',
+          color: '#ef4444',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: '0.6rem',
+        }}
+      >
+        <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '0.1rem' }} />
+        <div>
+          <strong>AI settings unavailable</strong>
+          <p style={{ margin: '0.35rem 0 0', color: 'var(--text-secondary)' }}>{aiSettingsError}</p>
+        </div>
       </div>
     )
   }

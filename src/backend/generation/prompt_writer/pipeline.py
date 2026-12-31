@@ -409,6 +409,10 @@ def _audit_generated(
         for key in ("creative_brief", "current_prompt", "instruction")
         if input_data.get(key)
     )
+    instruction_text = str(input_data.get("instruction") or "").strip()
+    # A revision instruction governs the refined prompt; the original brief and
+    # current prompt may state constraints the revision intentionally overrides.
+    constraint_text = instruction_text or intent_text
     camera_allowed = camera_structure_requested(intent_text)
     result = audit_prompt(
         prompt,
@@ -424,7 +428,7 @@ def _audit_generated(
         has_unexpected_audio = unexpected_audio_task(
             result.get("task_label"), actual_tags
         )
-        constraint_violations = explicit_constraint_violations(intent_text, prompt)
+        constraint_violations = explicit_constraint_violations(constraint_text, prompt)
         result.update(
             missing_reference_tags=missing,
             unexpected_reference_tags=unexpected,
