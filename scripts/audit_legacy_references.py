@@ -6396,6 +6396,9 @@ def scan_repos(
                     "--color=never",
                     "-I",
                     "--line-number",
+                    # NUL-separate the fields (`path\0lineno\0match`): plain `path:lineno:match`
+                    # splits a tracked path containing ':' (notes:old.md) at the wrong colon.
+                    "-z",
                     # --untracked alone still skips .gitignore'd files; a gitignored .env can
                     # hold the only reference.
                     "--untracked",
@@ -6542,14 +6545,12 @@ def scan_repos(
                 }
             )
             continue
-        for line in out_text.splitlines():
-            # git grep --line-number emits "path:lineno:match"; the number is worth keeping.
-            parts = line.split(":", 2)
-            if len(parts) == 3:
-                location, lineno, text = parts
-                number = int(lineno) if lineno.isdigit() else 0
-            else:
-                location, number, text = parts[0], 0, ""
+        # `git grep --line-number -z` emits `path\0lineno\0match\n` per hit, with the path
+        # verbatim: colons and even newlines in it stay part of the path instead of colliding
+        # with the line-number field.
+        for record in re.finditer(r"([^\0]+)\0([^\0]*)\0([^\n]*)\n?", out_text):
+            location, lineno, text = record.groups()
+            number = int(lineno) if lineno.isdigit() else 0
             # `git grep --fixed-strings` is a plain substring match, so a needle of /srv/old
             # also hits /srv/old-loop. The boundary test is what makes the finding real.
             if not _matches(text, needle):
