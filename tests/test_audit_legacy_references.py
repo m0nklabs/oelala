@@ -336,6 +336,19 @@ def test_scan_repos_reports_a_non_utf8_path_verbatim(tmp_path):
     ], found
 
 
+def test_scan_repos_strips_cr_from_a_crlf_match(tmp_path):
+    """A CRLF file's match text must not keep the trailing CR that splitlines() dropped."""
+    repo = _repo_with_commit(tmp_path / "repo")
+    crlf = repo / "crlf.md"
+    crlf.write_bytes(f"first\r\nsee {NEEDLE}\r\n".encode())
+    _git(repo, "add", ".")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    found = [hit for hit in hits if not hit.get("status")]
+    assert found == [{"file": str(crlf), "line": 2, "text": f"see {NEEDLE}"}], found
+
+
 def test_repository_hits_name_the_full_checkout_path(tmp_path):
     """Two checkouts with the same basename must be tellable apart in the report."""
     repos = tmp_path / "repos"

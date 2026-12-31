@@ -6554,6 +6554,8 @@ def scan_repos(
         # with the line-number field.
         for record in re.finditer(r"([^\0]+)\0([^\0]*)\0([^\n]*)\n?", out_text):
             location, lineno, text = record.groups()
+            # CRLF files keep the CR before ``\n``; splitlines() used to drop it with the break.
+            text = text.rstrip("\r")
             number = int(lineno) if lineno.isdigit() else 0
             # `git grep --fixed-strings` is a plain substring match, so a needle of /srv/old
             # also hits /srv/old-loop. The boundary test is what makes the finding real.
