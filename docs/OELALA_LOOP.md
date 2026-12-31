@@ -127,7 +127,7 @@ handoffs and host restrictions.
 - each issue subagent works in its own worktree and branch off `origin/main`, opens its own PR
   (`Closes #N`), posts `/review` after its last commit and reports back with its evidence;
 - **keeping subagents continuously working on the PRs is the main focus**: a PR-owning subagent
-  does the hands-on PR work on its owned branches end to end — review-finding remediation (fix
+  works in its own worktree on its owned PR branches end to end — review-finding remediation (fix
   or evidence-backed reply, thread reply + resolve, push, `/review` after the last commit),
   review watching and merged-tree verification — and reports back with its evidence;
 - subagents may not merge, deploy, close issues, comment the run report or touch schedules — the
@@ -253,13 +253,13 @@ specified there.
 ## 5. Phase 1 — Open PRs (highest priority)
 
 **PR-owning subagents do the hands-on PR work; the lead keeps the gates.** Each open PR is owned
-by a subagent that works its branches end to end on the PR head: review-finding remediation (fix
-or evidence-backed reply, thread reply + resolve, push, `/review` after the last commit), review
-watching and merged-tree verification, reporting back with evidence. The lead coordinates the
-assignments, does the final verification, keeps the 15-minute waiting window and the merge gates,
-merges (§5.2) and writes the run report; a subagent's report never substitutes for the lead's
-own verification. The mechanics below are the procedure the PR-owning subagent follows on the
-PR head, and the lead reads when it verifies.
+by a subagent that works in its own worktree on that PR's branch end to end: review-finding
+remediation (fix or evidence-backed reply, thread reply + resolve, push, `/review` after the last
+commit), review watching and merged-tree verification, reporting back with evidence. The lead
+coordinates the assignments, does the final verification, keeps the 15-minute waiting window and
+the merge gates, merges (§5.2) and writes the run report; a subagent's report never substitutes
+for the lead's own verification. The PR-owning subagent follows the review and verification
+mechanics below on the PR head; the merge steps in §5.2 and the merge itself stay with the lead.
 
 For each open PR, oldest-updated first:
 
@@ -462,7 +462,9 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage
   `oelala-frontend` when runtime code changed. Restart only those units — never restart
   unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
 - Verify https://api.oelala.xyz/health (version and `degraded`), the service states and the
-  served frontend bundle.
+  served frontend bundle. If the ff-only pull, the build, a restart or any verification fails,
+  stop, report it as blocked with the failing command and output, and leave recovery to the
+  operator.
 - Document every merge and deploy on tracking issue #210 and in the Agent Activity Log (AAL).
 - Worker-image rebuilds (RunPod Docker images) and unusual restarts stay outside the loop, with
   the operator. Human-gated areas stay human-gated: auth changes, migrations, secrets and
@@ -570,7 +572,9 @@ otherwise the log becomes unreadable:
 - next intended action: <one line>
 - blockers / operator decisions needed: <one line or "none">
 - deploy: <merged PR(s) + §5.3 deploy result (ff-only pull, frontend rebuild, service restarts,
-  health/service/bundle verification), or "none this run" / "blocked: main CI red">
+  health/service/bundle verification), or "none this run" / "blocked: main CI red" /
+  "blocked: <failed deploy step>">
+- operator follow-ups: <worker-image rebuilds, unusual restarts or other work left to the operator, or "none">
 ```
 
 Report facts, not intentions: failed or unrun checks are named as such.
@@ -588,7 +592,10 @@ Report facts, not intentions: failed or unrun checks are named as such.
 
 The reminder is a durable DSH Schedule task bound to the loop Session. Resolve the live task
 (title `Oelala loop — development run`) with `schedule_list` for its cadence, next run and
-prompt; the reminder triggers the run and this file holds its procedure. Verify with
+prompt; the reminder triggers the run and this file holds its procedure. The reminder prompt must
+load the procedure from `origin/main` first (`git fetch origin` then
+`git show origin/main:docs/OELALA_LOOP.md`); if the live prompt still points at a worktree copy,
+update the schedule task. Verify with
 `schedule_list`, then prove delivery once
 with a short `after_seconds` test reminder before trusting a new schedule. The Host restores a
 cold Session when delivery is due, so the loop survives restarts and missed runs.
