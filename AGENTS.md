@@ -394,6 +394,20 @@ When touching an area, read its detail-skill:
     `comfyui_client.py`; keep the legacy registry entries so in-flight jobs and older backends
     still resolve the old files. Name backend variants by registry filename, not by version
     history; the catalog then only needs the new `used_by model_variant` line. Evidence: PR #438.
+  - **RunPod deploy env-file resolution**: RunPod deploy scripts
+    (`deploy/runpod-minimax-h3/deploy.sh` and `scripts/apply_runpod_endpoint_defaults.py`) must
+    resolve their env file with backend precedence: `OELALA_ENV_FILE` when set (expanduser, so
+    `~user` works; a missing override fails clearly), otherwise the checkout-root `.env`. Export
+    the resolved `RUNPOD_API_KEY` and the resolved `OELALA_ENV_FILE` to the Step 6
+    endpoint-defaults subprocess so one deploy run completes template update + endpoint defaults;
+    tests must scrub ambient `RUNPOD_*` variables and guard passwd lookups. Evidence: issue #440,
+    PR #443.
+  - **Interpreter-dependent JSON recursion markers**: `_direct_url_path_values()` returns
+    `"RecursionError"` when `json.loads()` trips its recursion guard first and
+    `"nesting depth exceeded"` when the parser accepts the document and the iterative walk crosses
+    `MAX_DIRECT_URL_DEPTH`; the deep `direct_url.json` recursion regression must accept both
+    markers and add a deterministic test for the parser-accepted branch (monkeypatched
+    `json.loads`) so it never depends on the CPython build. Evidence: issue #359, PR #444.
 
 ## Maintenance
 
