@@ -134,6 +134,33 @@ def test_explicit_cron_dir_regular_file_stays_valid(tmp_path, capsys):
     assert payload["notes"] == [], payload
 
 
+def test_explicit_cron_dir_follows_a_symlinked_directory(tmp_path, capsys):
+    real = tmp_path / "real-cron.d"
+    real.mkdir()
+    (real / "job").write_text(f"* * * * * cd {NEEDLE} && run\n")
+    link = tmp_path / "cron-link"
+    link.symlink_to(real, target_is_directory=True)
+
+    code, payload = _audit_with_cron_root(tmp_path, link, capsys)
+
+    assert code == 1, payload
+    assert payload["notes"] == [], payload
+    assert any(Path(hit["file"]).name == "job" for hit in payload["cron"]), payload
+
+
+def test_explicit_cron_dir_follows_a_symlinked_regular_file(tmp_path, capsys):
+    real = tmp_path / "real-crontab"
+    real.write_text(f"0 4 * * * cd {NEEDLE} && run\n")
+    link = tmp_path / "crontab-link"
+    link.symlink_to(real)
+
+    code, payload = _audit_with_cron_root(tmp_path, link, capsys)
+
+    assert code == 1, payload
+    assert payload["notes"] == [], payload
+    assert payload["cron"], payload
+
+
 def test_explicit_cron_dir_missing_is_not_a_clean_audit(tmp_path, capsys):
     missing = tmp_path / "missing-cron"
 
