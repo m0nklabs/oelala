@@ -18,14 +18,17 @@ import httpx
 
 try:  # normal path: `src/backend` is on sys.path (the app imports siblings directly)
     import project_paths as paths
+    import ai_settings
+    from auth import get_current_user, User
+    from storage_client import get_client as get_storage_client
 except (
     ImportError
 ):  # package import: `src.backend.<module>` with only the repo root on path
     from . import project_paths as paths
+    from . import ai_settings
+    from .auth import get_current_user, User
+    from .storage_client import get_client as get_storage_client
 from minio.error import S3Error
-
-from auth import get_current_user, User
-from storage_client import get_client as get_storage_client
 
 logger = logging.getLogger(__name__)
 
@@ -1199,6 +1202,8 @@ class AISettingsUpdate(BaseModel):
     prompt_system: Optional[str] = None
     llm_model: Optional[str] = None
     ollama_model: Optional[str] = None  # Deprecated alias, use llm_model
+    h3_prompt_model: Optional[str] = None  # MiniMax H3 Prompt Writer model
+    vision_model: Optional[str] = None  # Guardian vision/image-analysis model
 
 
 @router.get("/ai-settings")
@@ -1207,28 +1212,22 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
     if not ADMIN_BYPASS and not user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
 
-    import json
-
-    _guardian_base = os.getenv(
-        "GUARDIAN_BASE_URL",
-        os.getenv("GUARDIAN_BASE", os.getenv("OLLAMA_BASE", "http://localhost:11434")),
+    _guardian_base = (
+        (os.getenv("GUARDIAN_BASE_URL") or "").strip()
+        or (os.getenv("GUARDIAN_BASE") or "").strip()
     ).rstrip("/")
-    _default_model = os.getenv("GUARDIAN_MODEL", os.getenv("OLLAMA_MODEL", ""))
-    settings = {
-        "prompt_system": DEFAULT_PROMPT_SYSTEM,
-        "llm_model": _default_model,
-    }
-
-    if AI_SETTINGS_FILE.exists():
-        try:
-            with open(AI_SETTINGS_FILE, "r") as f:
-                saved = json.load(f)
-                # Migrate legacy key
-                if "ollama_model" in saved and "llm_model" not in saved:
-                    saved["llm_model"] = saved.pop("ollama_model")
-                settings.update(saved)
-        except Exception as e:
-            logger.warning(f"Failed to load AI settings: {e}")
+    if not _guardian_base:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Guardian is not configured. Set GUARDIAN_BASE_URL (or "
+                "GUARDIAN_BASE) to the Guardian base URL."
+            ),
+        )
+    defaults = ai_settings.model_defaults()
+    settings = ai_settings.merged_settings(
+        AI_SETTINGS_FILE, prompt_system_default=DEFAULT_PROMPT_SYSTEM
+    )
 
     # Fetch available Guardian models via OpenAI /v1/models (Bearer token auth)
     _guardian_api_key = os.getenv("GUARDIAN_API_KEY", "")
@@ -1236,18 +1235,71 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
         {"Authorization": f"Bearer {_guardian_api_key}"} if _guardian_api_key else {}
     )
     available_models = []
+    models_error = None
     try:
         async with httpx.AsyncClient(timeout=5.0, headers=_auth_headers) as client:
             res = await client.get(f"{_guardian_base}/v1/models")
             if res.status_code == 200:
-                models = res.json().get("data", [])
-                available_models = [m.get("id", "") for m in models]
+                try:
+                    payload = res.json()
+                    models = (
+                        payload.get("data", []) if isinstance(payload, dict) else None
+                    )
+                except (TypeError, ValueError):
+                    models = None
+                if not isinstance(models, list):
+                    models_error = "Guardian returned an invalid model list."
+                else:
+                    available_models = [
+                        model["id"]
+                        for model in models
+                        if isinstance(model, dict)
+                        and isinstance(model.get("id"), str)
+                        and model["id"]
+                    ]
+            else:
+                models_error = (
+                    f"Guardian model listing failed (HTTP {res.status_code})."
+                )
     except Exception:
-        pass
+        models_error = "Guardian model listing is unavailable."
+
+    try:
+        from generation.prompt_writer.catalog import (
+            select_llm_models,
+            select_vision_models,
+            select_writer_models,
+        )
+    except ImportError:
+        from .generation.prompt_writer.catalog import (
+            select_llm_models,
+            select_vision_models,
+            select_writer_models,
+        )
+
+    llm_models = [
+        item["id"]
+        for item in select_llm_models(available_models, settings["llm_model"])
+    ]
+    prompt_models = [
+        item["id"]
+        for item in select_writer_models(available_models, settings["h3_prompt_model"])
+    ]
+    vision_models = [
+        item["id"]
+        for item in select_vision_models(available_models, settings["vision_model"])
+    ]
 
     return {
         **settings,
+        "models_error": models_error,
         "available_models": available_models,
+        "available_llm_models": llm_models,
+        "available_prompt_models": prompt_models,
+        "available_vision_models": vision_models,
+        "default_llm_model": defaults["llm_model"],
+        "default_h3_prompt_model": defaults["h3_prompt_model"],
+        "default_vision_model": defaults["vision_model"],
         "default_prompt_system": DEFAULT_PROMPT_SYSTEM,
     }
 
@@ -1260,45 +1312,38 @@ async def update_ai_settings(
     if not ADMIN_BYPASS and not user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
 
-    import json
+    settings = ai_settings.read_saved_settings(AI_SETTINGS_FILE)
+    defaults = ai_settings.model_defaults()
 
-    # Load existing settings
-    _default_model = os.getenv("GUARDIAN_MODEL", os.getenv("OLLAMA_MODEL", ""))
-    settings = {
-        "prompt_system": DEFAULT_PROMPT_SYSTEM,
-        "llm_model": _default_model,
-    }
-
-    if AI_SETTINGS_FILE.exists():
-        try:
-            with open(AI_SETTINGS_FILE, "r") as f:
-                saved = json.load(f)
-                # Migrate legacy key
-                if "ollama_model" in saved and "llm_model" not in saved:
-                    saved["llm_model"] = saved.pop("ollama_model")
-                settings.update(saved)
-        except Exception:
-            pass
+    def _set_model(key: str, value: Optional[str]) -> None:
+        if value is None:
+            return
+        value = value.strip()
+        if value and value != defaults.get(key):
+            settings[key] = value
+        else:
+            settings.pop(key, None)
 
     # Update with new values
     if update.prompt_system is not None:
         settings["prompt_system"] = update.prompt_system
     # Support both new llm_model and deprecated ollama_model
-    new_model = update.llm_model or update.ollama_model
+    new_model = (
+        update.llm_model if update.llm_model is not None else update.ollama_model
+    )
     if new_model is not None:
-        settings["llm_model"] = new_model
+        _set_model("llm_model", new_model)
+    _set_model("h3_prompt_model", update.h3_prompt_model)
+    _set_model("vision_model", update.vision_model)
 
     # Save
-    try:
-        AI_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(AI_SETTINGS_FILE, "w") as f:
-            json.dump(settings, f, indent=2)
-
-        logger.info(f"AI settings updated by admin {user.id}")
-        return {"success": True, "settings": settings}
-    except Exception as e:
-        logger.error(f"Failed to save AI settings: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to save settings: {e}")
+    if not ai_settings.write_settings(AI_SETTINGS_FILE, settings):
+        raise HTTPException(status_code=500, detail="Failed to save settings")
+    logger.info(f"AI settings updated by admin {user.id}")
+    effective = ai_settings.merged_settings(
+        AI_SETTINGS_FILE, prompt_system_default=DEFAULT_PROMPT_SYSTEM
+    )
+    return {"success": True, "settings": effective}
 
 
 @router.post("/ai-settings/reset")
@@ -1311,13 +1356,13 @@ async def reset_ai_settings(user: User = Depends(get_current_user)):
         if AI_SETTINGS_FILE.exists():
             AI_SETTINGS_FILE.unlink()
 
+        settings = ai_settings.merged_settings(
+            AI_SETTINGS_FILE, prompt_system_default=DEFAULT_PROMPT_SYSTEM
+        )
         logger.info(f"AI settings reset to defaults by admin {user.id}")
         return {
             "success": True,
-            "settings": {
-                "prompt_system": DEFAULT_PROMPT_SYSTEM,
-                "llm_model": os.getenv("GUARDIAN_MODEL", os.getenv("OLLAMA_MODEL", "")),
-            },
+            "settings": settings,
         }
     except Exception as e:
         logger.error(f"Failed to reset AI settings: {e}")

@@ -183,15 +183,33 @@ def create_registry(
         logger.info("👤 face_service not available — skipping face swap adapters")
 
     # ── Caption adapters (Guardian LLM) ─────────────────────────
-    guardian_url = guardian_base_url or os.getenv(
-        "GUARDIAN_BASE_URL",
-        os.getenv("GUARDIAN_BASE", os.getenv("OLLAMA_BASE", "http://localhost:11434")),
-    )
+    guardian_url = (
+        (guardian_base_url or "").strip()
+        or (os.getenv("GUARDIAN_BASE_URL") or "").strip()
+        or (os.getenv("GUARDIAN_BASE") or "").strip()
+    ).rstrip("/")
     from .adapters.local.caption_image import ImageCaptionAdapter
     from .adapters.local.caption_video import VideoCaptionAdapter
 
-    _register(ImageCaptionAdapter, guardian_client_fn=guardian_url)
-    _register(VideoCaptionAdapter, guardian_client_fn=guardian_url)
+    if not guardian_url:
+        logger.warning(
+            "⚠️ Guardian base URL not configured (GUARDIAN_BASE_URL); "
+            "caption adapters will fail with a configuration error at call time"
+        )
+
+    def guardian_client_fn():
+        if not guardian_url:
+            raise RuntimeError(
+                "Guardian is not configured. Set GUARDIAN_BASE_URL (or "
+                "GUARDIAN_BASE) to the Guardian base URL."
+            )
+        raise RuntimeError(
+            "Caption adapters are not wired to a Guardian caption client; "
+            "no Guardian caption client implementation is available."
+        )
+
+    _register(ImageCaptionAdapter, guardian_client_fn=guardian_client_fn)
+    _register(VideoCaptionAdapter, guardian_client_fn=guardian_client_fn)
 
     logger.info(
         f"🏭 Adapter factory complete: {registered} registered, {skipped} skipped"

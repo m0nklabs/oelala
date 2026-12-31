@@ -27,9 +27,12 @@ export default function AdminSystemTab() {
   // AI Settings
   const [aiSettings, setAiSettings] = useState(null)
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false)
+  const [aiSettingsError, setAiSettingsError] = useState(null)
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false)
   const [editedPromptSystem, setEditedPromptSystem] = useState('')
-  const [editedOllamaModel, setEditedOllamaModel] = useState('')
+  const [editedLlmModel, setEditedLlmModel] = useState('')
+  const [editedH3PromptModel, setEditedH3PromptModel] = useState('')
+  const [editedVisionModel, setEditedVisionModel] = useState('')
 
   const [refreshing, setRefreshing] = useState(false)
   const [, setError] = useState(null)
@@ -80,6 +83,7 @@ export default function AdminSystemTab() {
   const fetchAiSettings = useCallback(async () => {
     if (!isAdmin || !session) return
     setAiSettingsLoading(true)
+    setAiSettingsError(null)
 
     try {
       const res = await apiFetch('/api/admin/ai-settings')
@@ -87,10 +91,18 @@ export default function AdminSystemTab() {
         const data = await res.json()
         setAiSettings(data)
         setEditedPromptSystem(data.prompt_system || '')
-        setEditedOllamaModel(data.ollama_model || '')
+        setEditedLlmModel(data.llm_model || data.default_llm_model || data.available_llm_models?.[0] || '')
+        setEditedH3PromptModel(data.h3_prompt_model || data.default_h3_prompt_model || data.available_prompt_models?.[0] || '')
+        setEditedVisionModel(data.vision_model || data.default_vision_model || data.available_vision_models?.[0] || '')
+      } else {
+        const body = await res.json().catch(() => ({}))
+        const detail = typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`
+        setAiSettings(null)
+        setAiSettingsError(detail)
       }
     } catch (err) {
       console.error('Failed to fetch AI settings:', err)
+      setAiSettingsError('Failed to fetch AI settings')
     } finally {
       setAiSettingsLoading(false)
     }
@@ -102,16 +114,18 @@ export default function AdminSystemTab() {
     setAiSettingsSaving(true)
 
     try {
+      const payload = {}
+      if (editedPromptSystem !== (aiSettings?.prompt_system || '')) payload.prompt_system = editedPromptSystem
+      if (editedLlmModel !== (aiSettings?.llm_model || '')) payload.llm_model = editedLlmModel
+      if (editedH3PromptModel !== (aiSettings?.h3_prompt_model || '')) payload.h3_prompt_model = editedH3PromptModel
+      if (editedVisionModel !== (aiSettings?.vision_model || '')) payload.vision_model = editedVisionModel
       const res = await apiFetch('/api/admin/ai-settings', {
         method: 'POST',
-        body: JSON.stringify({
-          prompt_system: editedPromptSystem,
-          ollama_model: editedOllamaModel,
-        })
+        body: JSON.stringify(payload)
       })
       if (res.ok) {
         const data = await res.json()
-        setAiSettings(data.settings)
+        setAiSettings((prev) => ({ ...(prev || {}), ...data.settings }))
         alert('AI settings saved!')
       } else {
         const err = await res.json()
@@ -136,9 +150,14 @@ export default function AdminSystemTab() {
       })
       if (res.ok) {
         const data = await res.json()
-        setAiSettings(data.settings)
         setEditedPromptSystem(data.settings.prompt_system)
-        setEditedOllamaModel(data.settings.ollama_model)
+        setEditedLlmModel(data.settings.llm_model || data.settings.default_llm_model || aiSettings?.available_llm_models?.[0] || '')
+        setEditedH3PromptModel(data.settings.h3_prompt_model || data.settings.default_h3_prompt_model || aiSettings?.available_prompt_models?.[0] || '')
+        setEditedVisionModel(data.settings.vision_model || data.settings.default_vision_model || aiSettings?.available_vision_models?.[0] || '')
+        setAiSettings((prev) => ({
+          ...(prev || {}),
+          ...data.settings,
+        }))
         alert('AI settings reset to defaults!')
       }
     } catch (err) {
@@ -266,11 +285,16 @@ export default function AdminSystemTab() {
             <AISettingsTab
               aiSettings={aiSettings}
               aiSettingsLoading={aiSettingsLoading}
+              aiSettingsError={aiSettingsError}
               aiSettingsSaving={aiSettingsSaving}
               editedPromptSystem={editedPromptSystem}
-              editedOllamaModel={editedOllamaModel}
+              editedLlmModel={editedLlmModel}
+              editedH3PromptModel={editedH3PromptModel}
+              editedVisionModel={editedVisionModel}
               onPromptSystemChange={setEditedPromptSystem}
-              onOllamaModelChange={setEditedOllamaModel}
+              onLlmModelChange={setEditedLlmModel}
+              onH3PromptModelChange={setEditedH3PromptModel}
+              onVisionModelChange={setEditedVisionModel}
               onSave={saveAiSettings}
               onReset={resetAiSettings}
             />
@@ -673,11 +697,16 @@ function LogsTab({ logsData, selectedService, onServiceChange, onRefresh: _onRef
 function AISettingsTab({
   aiSettings,
   aiSettingsLoading,
+  aiSettingsError,
   aiSettingsSaving,
   editedPromptSystem,
-  editedOllamaModel,
+  editedLlmModel,
+  editedH3PromptModel,
+  editedVisionModel,
   onPromptSystemChange,
-  onOllamaModelChange,
+  onLlmModelChange,
+  onH3PromptModelChange,
+  onVisionModelChange,
   onSave,
   onReset,
 }) {
@@ -689,39 +718,130 @@ function AISettingsTab({
     )
   }
 
+  if (aiSettingsError) {
+    return (
+      <div
+        style={{
+          padding: '1.5rem',
+          background: 'var(--bg-card)',
+          borderRadius: '8px',
+          color: '#ef4444',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: '0.6rem',
+        }}
+      >
+        <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '0.1rem' }} />
+        <div>
+          <strong>AI settings unavailable</strong>
+          <p style={{ margin: '0.35rem 0 0', color: 'var(--text-secondary)' }}>{aiSettingsError}</p>
+        </div>
+      </div>
+    )
+  }
+
   const hasChanges = aiSettings && (
     editedPromptSystem !== aiSettings.prompt_system ||
-    editedOllamaModel !== aiSettings.ollama_model
+    editedLlmModel !== (aiSettings.llm_model || '') ||
+    editedH3PromptModel !== (aiSettings.h3_prompt_model || '') ||
+    editedVisionModel !== (aiSettings.vision_model || '')
+  )
+
+  const modelSelectStyle = {
+    width: '100%',
+    padding: '0.75rem',
+    background: 'var(--bg-input)',
+    border: '1px solid var(--border-color)',
+    borderRadius: '6px',
+    color: 'var(--text-primary)',
+    fontSize: '0.9rem',
+  }
+
+  const allModels = aiSettings?.available_models || []
+  const llmModels = aiSettings?.available_llm_models || allModels
+  const h3PromptModels = aiSettings?.available_prompt_models || allModels
+  const visionModels = aiSettings?.available_vision_models || allModels
+  const withCurrent = (list, current) => (
+    current && !list.includes(current) ? [current, ...list] : list
   )
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      {/* Ollama Model Selection */}
+      {/* Per-purpose Guardian model selection */}
       <section style={{ background: 'var(--bg-card)', borderRadius: '8px', padding: '1.5rem' }}>
         <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          🤖 Ollama Model
+          🤖 Guardian Models
         </h3>
-        <div style={{ marginBottom: '0.5rem' }}>
-          <select
-            value={editedOllamaModel}
-            onChange={(e) => onOllamaModelChange(e.target.value)}
+        {aiSettings?.models_error && (
+          <div
+            role="alert"
             style={{
-              width: '100%',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '0.5rem',
               padding: '0.75rem',
-              background: 'var(--bg-input)',
-              border: '1px solid var(--border-color)',
+              marginBottom: '1rem',
+              background: '#f59e0b18',
+              border: '1px solid #f59e0b55',
               borderRadius: '6px',
-              color: 'var(--text-primary)',
-              fontSize: '0.9rem',
+              color: '#f59e0b',
+              fontSize: '0.85rem',
             }}
           >
-            {aiSettings?.available_models?.map((model) => (
+            <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '0.15rem' }} />
+            <span>{aiSettings.models_error}</span>
+          </div>
+        )}
+        <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+          H3 Prompt Writer model (MiniMax H3 prompts)
+        </label>
+        <div style={{ marginBottom: '1rem' }}>
+          <select
+            value={editedH3PromptModel}
+            onChange={(e) => onH3PromptModelChange(e.target.value)}
+            style={modelSelectStyle}
+          >
+            {withCurrent(h3PromptModels, editedH3PromptModel).map((model) => (
+              <option key={model} value={model}>{model}</option>
+            ))}
+          </select>
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
+            Default: {aiSettings?.default_h3_prompt_model || '—'}
+          </p>
+        </div>
+        <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+          Vision / image-analysis model
+        </label>
+        <div style={{ marginBottom: '1rem' }}>
+          <select
+            value={editedVisionModel}
+            onChange={(e) => onVisionModelChange(e.target.value)}
+            style={modelSelectStyle}
+          >
+            {withCurrent(visionModels, editedVisionModel).map((model) => (
+              <option key={model} value={model}>{model}</option>
+            ))}
+          </select>
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
+            Default: {aiSettings?.default_vision_model || '—'}
+          </p>
+        </div>
+        <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+          Enhancement model (non-H3 prompt enhancement)
+        </label>
+        <div style={{ marginBottom: '0.5rem' }}>
+          <select
+            value={editedLlmModel}
+            onChange={(e) => onLlmModelChange(e.target.value)}
+            style={modelSelectStyle}
+          >
+            {withCurrent(llmModels, editedLlmModel).map((model) => (
               <option key={model} value={model}>{model}</option>
             ))}
           </select>
         </div>
         <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Current: {aiSettings?.ollama_model || 'gemma2:9b'}
+          Model lists come from Guardian /v1/models (non-chat routes filtered), with the configured defaults as fallback.
         </p>
       </section>
 

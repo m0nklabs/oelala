@@ -85,6 +85,10 @@ When touching an area, read its detail-skill:
   regenerate with `scripts/build_model_catalog.py`, verify drift with `--check`.
 - H3 prompt scene roll: `src/backend/generation/prompt_scene.py` + `h3_scene_vocab.json`
   (vocabulary and stage/foley guards; re-extract with `scripts/extract_h3_scene_vocab.py`).
+- H3 Prompt Writer: vendored under `src/backend/generation/prompt_writer/` from
+  `m0nklabs/ComfyUI-MiniMaxH3-Prompt-Writer` (Writer core 0.5.2, MIT; guides from
+  `MiniMaxAI/MiniMax-H3`). Oelala owns it: update by re-vendoring and verifying the
+  guide hashes, never by a runtime fetch/import — see `docs/PROMPT_WRITER_PROVENANCE.md`.
 - Compute backends inventory: `src/backend/generation/compute_backends.py` + `compute_backends.json`; admin UI under the Admin panel → "Compute".
 - Todo list: `docs/TODO_LIST.md`.
 

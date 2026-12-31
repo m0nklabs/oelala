@@ -4,7 +4,7 @@ import { DEBUG } from '../../config'
 import { apiFetch } from '../../api'
 import useLLMEnhance from '../../hooks/useLLMEnhance'
 import LLMQueueIndicator from '../../components/LLMQueueIndicator'
-import { PROMPT_LLM_MODELS, NSFW_LLM_MODELS, DEFAULT_PROMPT_LLM, DEFAULT_NSFW_LLM, MINIMAX_H3_PROMPT_LLM, MINIMAX_H3_TARGET } from '../../constants/llmModels'
+import { PROMPT_LLM_MODELS, NSFW_LLM_MODELS, DEFAULT_PROMPT_LLM, DEFAULT_NSFW_LLM, MINIMAX_H3_TARGET } from '../../constants/llmModels'
 import { useNSFW } from '../../contexts/NSFWContext'
 import { useAuth } from '../../contexts/AuthContext'
 import { useToolSettings } from '../../hooks/useToolSettings'
@@ -76,6 +76,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [enhanceModel, setEnhanceModel] = useState(initial.enhanceModel)
+  const [guardianModels, setGuardianModels] = useState(null)
 
   // ── Auto-save settings ──────────────────────────────────────────
   const settingsSnapshot = useMemo(() => ({
@@ -85,35 +86,107 @@ export default function PromptGeneratorTool({ onSendToTool }) {
     nsfwMode, nsfwIntensity, enhanceModel, targetModel, h3I2v, sceneMode, temperature])
   useEffect(() => { saveSettings(settingsSnapshot) }, [settingsSnapshot, saveSettings])
 
+  useEffect(() => {
+    if (!user) return undefined
+    let active = true
+    apiFetch('/guardian/models')
+      .then(async (res) => {
+        if (!res.ok) return
+        const data = await res.json()
+        if (active) setGuardianModels(data)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [user])
+
+  const llmModels = useMemo(
+    () => guardianModels?.llm?.models || [],
+    [guardianModels]
+  )
+  const llmDefaultModel = guardianModels?.llm?.default || llmModels[0]?.id || ''
+
   const handleResetDefaults = useCallback(() => {
     const d = resetDefaults()
     setInput(d.input); setStyle(d.style); setEnhanceMode(d.enhanceMode)
     setIncludeNegative(d.includeNegative); setIncludeMotion(d.includeMotion)
     setCameraMotion(d.cameraMotion || '')
-    setNsfwMode(d.nsfwMode); setNsfwIntensity(d.nsfwIntensity); setEnhanceModel(d.enhanceModel)
+    setNsfwMode(d.nsfwMode); setNsfwIntensity(d.nsfwIntensity); setEnhanceModel(llmDefaultModel || d.enhanceModel)
     setTargetModel(d.targetModel || ''); setH3I2v(d.h3I2v || false)
     setSceneMode(d.sceneMode || 'off'); setTemperature(d.temperature ?? 1.2)
-  }, [resetDefaults])
+  }, [resetDefaults, llmDefaultModel])
+
+  const h3Models = useMemo(
+    () => guardianModels?.prompt?.models || [],
+    [guardianModels]
+  )
+  const h3DefaultModel = guardianModels?.prompt?.default || h3Models[0]?.id || ''
+
+  useEffect(() => {
+    if (!targetIsH3 || !h3Models.length) return
+    if (!h3Models.some((m) => m.id === enhanceModel)) {
+      setEnhanceModel(h3DefaultModel)
+    }
+  }, [targetIsH3, h3Models, h3DefaultModel, enhanceModel])
+
+  useEffect(() => {
+    if (targetIsH3 || !llmModels.length) return
+    if (!llmModels.some((m) => m.id === enhanceModel)) {
+      setEnhanceModel(llmDefaultModel)
+    }
+  }, [targetIsH3, llmModels, llmDefaultModel, enhanceModel])
 
   // Auto-switch model list when toggling NSFW
-  const activeModels = nsfwMode ? NSFW_LLM_MODELS : PROMPT_LLM_MODELS
+  const legacyModels = useMemo(
+    () => (llmModels.length ? llmModels : (nsfwMode ? NSFW_LLM_MODELS : PROMPT_LLM_MODELS)),
+    [llmModels, nsfwMode]
+  )
+  const activeModels = useMemo(
+    () => (targetIsH3 ? h3Models : legacyModels),
+    [targetIsH3, h3Models, legacyModels]
+  )
+  // All distinct selectable models, current choice first. The three-model cap
+  // is enforced when the selection changes and again in handleCompare.
+  const compareCandidates = useMemo(() => {
+    const ids = activeModels.map((model) => model.id).filter(Boolean)
+    const ordered = ids.includes(enhanceModel)
+      ? [enhanceModel, ...ids.filter((id) => id !== enhanceModel)]
+      : ids
+    return [...new Set(ordered)]
+  }, [activeModels, enhanceModel])
+  const compareSeed = useMemo(() => compareCandidates.slice(0, 2), [compareCandidates])
+
+  useEffect(() => {
+    if (!compareMode) return
+    if (compareCandidates.length < 2) {
+      setCompareMode(false)
+      setCompareModels([])
+      return
+    }
+    setCompareModels((prev) => {
+      const selected = prev.filter((id) => compareCandidates.includes(id)).slice(0, 3)
+      if (selected.length >= 2) return selected
+      const seeded = compareSeed.slice()
+      if (seeded.length === prev.length && seeded.every((id, index) => id === prev[index])) return prev
+      return seeded
+    })
+  }, [compareMode, compareCandidates, compareSeed])
+
   const activeStyles = nsfwMode ? NSFW_STYLE_PRESETS : STYLE_PRESETS
 
   const handleNsfwToggle = (enabled) => {
     setNsfwMode(enabled)
     setStyle('') // reset style when switching
     // Keep the H3 skill model when an H3 target is selected
-    setEnhanceModel(
-      targetIsH3 ? MINIMAX_H3_PROMPT_LLM : (enabled ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM)
-    )
+    if (targetIsH3) return
+    setEnhanceModel(llmDefaultModel || (enabled ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM))
   }
 
   const handleTargetModelChange = (value) => {
     setTargetModel(value)
     if (value === MINIMAX_H3_TARGET) {
-      // The H3 prompt-writing skill pairs with the Huihui Qwen3.5 9B model
-      // (via the Guardian 14700K route); still user-overridable below.
-      setEnhanceModel(MINIMAX_H3_PROMPT_LLM)
+      if (h3DefaultModel) setEnhanceModel(h3DefaultModel)
+    } else if (targetIsH3) {
+      setEnhanceModel(llmDefaultModel || (nsfwMode ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM))
     }
   }
 
@@ -157,7 +230,11 @@ export default function PromptGeneratorTool({ onSendToTool }) {
   const handleCompare = async () => {
     if (!user) { requestLogin('Log in om prompts te vergelijken'); return }
     if (!input.trim()) return
-    const models = compareModels.length >= 2 ? compareModels : [enhanceModel, MINIMAX_H3_PROMPT_LLM]
+    const models = compareModels.filter((id) => compareCandidates.includes(id)).slice(0, 3)
+    if (models.length < 2) {
+      setError('Select at least two available models to compare')
+      return
+    }
     setLoading(true); setError(null); setCompareResults(null)
     try {
       const res = await apiFetch('/generate-prompt/compare', {
@@ -418,6 +495,9 @@ export default function PromptGeneratorTool({ onSendToTool }) {
           onChange={(e) => setEnhanceModel(e.target.value)}
           className="form-select"
         >
+          {activeModels.length === 0 && (
+            <option value="">No prompt models configured</option>
+          )}
           {activeModels.map((m) => (
             <option key={m.id} value={m.id}>{m.label}</option>
           ))}
@@ -451,10 +531,15 @@ export default function PromptGeneratorTool({ onSendToTool }) {
           <input
             type="checkbox"
             checked={compareMode}
+            disabled={compareCandidates.length < 2}
+            title={compareCandidates.length < 2 ? 'At least two available models are required to compare' : undefined}
             onChange={(e) => {
               setCompareMode(e.target.checked)
               setCompareResults(null)
-              if (e.target.checked && compareModels.length === 0) setCompareModels([enhanceModel, MINIMAX_H3_PROMPT_LLM])
+              if (e.target.checked) {
+                const selected = compareModels.filter((id) => compareCandidates.includes(id)).slice(0, 3)
+                setCompareModels(selected.length >= 2 ? selected : compareSeed)
+              }
             }}
           />
           ⚖️ Compare models (2–3 side by side)
@@ -467,11 +552,12 @@ export default function PromptGeneratorTool({ onSendToTool }) {
                   type="checkbox"
                   checked={compareModels.includes(m.id)}
                   onChange={(e) => {
-                    setCompareModels((prev) => (
-                      e.target.checked
-                        ? (prev.length >= 3 ? prev : [...prev, m.id])
-                        : prev.filter((id) => id !== m.id)
-                    ))
+                    setCompareModels((prev) => {
+                      const current = prev.filter((id) => compareCandidates.includes(id)).slice(0, 3)
+                      if (!e.target.checked) return current.filter((id) => id !== m.id)
+                      if (current.length >= 3 || current.includes(m.id)) return current
+                      return [...current, m.id]
+                    })
                   }}
                 />
                 {m.label}
@@ -487,7 +573,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
             type="button"
             className="btn-primary"
             onClick={handleCompare}
-            disabled={loading || !input.trim()}
+            disabled={loading || !input.trim() || compareCandidates.length < 2 || compareModels.length < 2}
           >
             ⚖️ Compare {compareModels.length >= 2 ? compareModels.length : 2} models
           </button>
