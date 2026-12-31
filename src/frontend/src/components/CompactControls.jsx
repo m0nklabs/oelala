@@ -15,7 +15,7 @@ export function CompactIconButton({
   tooltip,
   onClick,
   disabled = false,
-  active = false,
+  active,
   danger = false,
   size = 14,
   className = '',
@@ -39,7 +39,7 @@ export function CompactIconButton({
       title={rest.title ?? tooltip ?? label}
       disabled={disabled}
       onClick={onClick}
-      aria-pressed={active || undefined}
+      aria-pressed={active === undefined ? undefined : active}
     >
       <Icon size={size} aria-hidden="true" />
     </button>

@@ -24,6 +24,7 @@ describe('CompactIconButton', () => {
     expect(button.querySelector('svg').getAttribute('aria-hidden')).toBe('true')
     expect(button.className).toContain('compact-icon-btn')
     expect(button.className).toContain('danger')
+    expect(button.getAttribute('aria-pressed')).toBeNull()
 
     fireEvent.click(button)
     expect(onClick).toHaveBeenCalledTimes(1)
@@ -36,6 +37,14 @@ describe('CompactIconButton', () => {
     expect(button.title).toBe('Clear stack')
     expect(button.getAttribute('aria-pressed')).toBe('true')
     expect(button.disabled).toBe(true)
+  })
+
+  it('keeps an explicit off-state toggle distinct from a plain button', () => {
+    render(<CompactIconButton icon={Trash2} label="Toggle stack" active={false} />)
+    const button = screen.getByRole('button', { name: 'Toggle stack' })
+
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(button.className).not.toContain('active')
   })
 
   it('resolves a call-site title without letting rest props override button semantics', () => {

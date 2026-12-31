@@ -115,7 +115,11 @@ export default function InfoTooltip({
         if (!pointerFocusRef.current) setVisible(true)
         pointerFocusRef.current = false
       }}
-      onBlur={hide}
+      onBlur={(event) => {
+        if (!event.relatedTarget || !wrapRef.current?.contains(event.relatedTarget)) {
+          hide()
+        }
+      }}
       onClick={(event) => {
         if (tipRef.current?.contains(event.target)) return
         event.preventDefault()

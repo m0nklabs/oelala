@@ -113,4 +113,24 @@ describe('InfoTooltip', () => {
     expect(notCancelled).toBe(true)
     expect(tooltip.style.visibility).toBe('visible')
   })
+
+  it('stays open when blur moves focus to a child inside the popup', () => {
+    render(
+      <InfoTooltip text="Helpful detail">
+        <button type="button">Child action</button>
+      </InfoTooltip>
+    )
+    const trigger = screen.getByRole('button', { name: 'More information' })
+    const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
+
+    fireEvent.click(trigger)
+    expect(tooltip.style.visibility).toBe('visible')
+    const child = screen.getByRole('button', { name: 'Child action' })
+
+    fireEvent.blur(trigger, { relatedTarget: child })
+    expect(tooltip.style.visibility).toBe('visible')
+
+    fireEvent.blur(trigger, { relatedTarget: document.body })
+    expect(tooltip.style.visibility).toBe('hidden')
+  })
 })
