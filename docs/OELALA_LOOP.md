@@ -167,9 +167,11 @@ work as possible in parallel.
   the cap, and the swarm is sized to the remaining headroom (`min(5, 10 - open loop PRs)`) at
   spawn time, counting spawned-but-not-yet-opened subagents toward the cap, so parallel opening
   cannot exceed it. The block never exceeds the host's subagent capacity (5): PR-owning
-  subagents are staffed first, one per open PR, and the issue swarm takes the remaining slots.
-  With ten already open it opens no eleventh: it lands or closes one first, and says so in the
-  report;
+  subagents are staffed first for PRs that have open findings or active review work (one per
+  such PR, up to the capacity; parked PRs with nothing to advance get no slot), and the issue
+  swarm takes the remaining slots — any actionable PR left over stays with the lead for this
+  run and is named in the report. With ten already open it opens no eleventh: it lands or
+  closes one first, and says so in the report;
 - **delegate by default.** Issue implementations, PR ownership of the open PR branches
   (review-finding remediation — fix or evidence reply, thread reply + resolve, push, `/review` —
   review watching and merged-tree verification), audits and independent verification passes go to
@@ -256,10 +258,12 @@ specified there.
 
 ## 5. Phase 1 — Open PRs (highest priority)
 
-**PR-owning subagents do the hands-on PR work; the lead keeps the gates.** Each open PR is owned
-by a subagent that works in its own worktree on that PR's branch end to end: review-finding
-remediation (fix or evidence-backed reply, thread reply + resolve, push, `/review` after the last
-commit), review watching and merged-tree verification, reporting back with evidence. The lead
+**PR-owning subagents do the hands-on PR work; the lead keeps the gates.** Each open PR with open
+findings or active review work is owned by a subagent (staffed up to the host capacity, §3;
+parked PRs get no slot) that works in its own worktree on that PR's branch end to end:
+review-finding remediation (fix or evidence-backed reply, thread reply + resolve, push,
+`/review` after the last commit), review watching and merged-tree verification, reporting back
+with evidence. The lead
 coordinates the assignments, does the final verification, keeps the 15-minute waiting window and
 the merge gates, merges (§5.2) and writes the run report; a subagent's report never substitutes
 for the lead's own verification. The PR-owning subagent follows the review and verification
