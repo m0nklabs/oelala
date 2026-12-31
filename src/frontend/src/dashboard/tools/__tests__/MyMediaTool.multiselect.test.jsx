@@ -53,6 +53,7 @@ class FakeIntersectionObserver {
 describe('MyMediaTool multi-select picker', () => {
   beforeEach(() => {
     globalThis.IntersectionObserver = FakeIntersectionObserver
+    window.localStorage.removeItem('oelala_media_type_filter')
     listUnifiedMediaMock.mockReset()
     listUnifiedMediaMock.mockResolvedValue({
       media,
@@ -88,6 +89,49 @@ describe('MyMediaTool multi-select picker', () => {
       'one.png',
       'two.png',
     ])
+  })
+
+  it('lists all media kinds when the scene picker opens with filter="all"', async () => {
+    listUnifiedMediaMock.mockResolvedValue({
+      media: [
+        ...media,
+        {
+          filename: 'clip.mp4',
+          name: 'clip.mp4',
+          type: 'video',
+          size: 300,
+          mtime: 3,
+          url: '/media/clip.mp4',
+          source: 'storage',
+        },
+        {
+          filename: 'sound.mp3',
+          name: 'sound.mp3',
+          type: 'audio',
+          size: 400,
+          mtime: 4,
+          url: '/media/sound.mp3',
+          source: 'storage',
+        },
+      ],
+      stats: { videos: 1, images: 2, audio: 1 },
+      source_stats: {},
+    })
+    const onSelectItems = vi.fn()
+    const { container } = render(
+      <MyMediaTool
+        filter="all"
+        selectionMode
+        multiSelect
+        onSelectItems={onSelectItems}
+      />
+    )
+
+    await screen.findByText('one.png')
+    expect(listUnifiedMediaMock.mock.calls[0][0]).toBe('all')
+    expect(container.querySelectorAll('.thumb-card')).toHaveLength(4)
+    expect(screen.getByText('clip.mp4')).toBeTruthy()
+    expect(screen.getByText('sound.mp3')).toBeTruthy()
   })
 
   it('keeps single-select pickers calling onSelectItem immediately', async () => {

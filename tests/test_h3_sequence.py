@@ -219,6 +219,64 @@ def test_resolve_scene_references_inherits_overrides_and_explicit_empty():
         singular, shared_images, shared_videos, shared_audios
     ) == (shared_images, ["data:video/mp4;base64,BBBB"], shared_audios)
 
+    # A singular-only alias is a per-scene override for that kind: it replaces
+    # the shared list instead of inheriting and appending to it.
+    singular_video_only = H3SequenceSceneInput(
+        prompt="Scene two",
+        duration_seconds=5,
+        input_video="data:video/mp4;base64,BBBB",
+    )
+    assert resolve_h3_sequence_scene_references(
+        singular_video_only, shared_images, shared_videos, shared_audios
+    ) == (shared_images, ["data:video/mp4;base64,BBBB"], shared_audios)
+
+    singular_audio_only = H3SequenceSceneInput(
+        prompt="Scene two",
+        duration_seconds=5,
+        input_audio="data:audio/wav;base64,BBBB",
+    )
+    assert resolve_h3_sequence_scene_references(
+        singular_audio_only, shared_images, shared_videos, shared_audios
+    ) == (shared_images, shared_videos, ["data:audio/wav;base64,BBBB"])
+
+    # An explicit plural list still merges the singular alias first.
+    plural_and_singular = H3SequenceSceneInput(
+        prompt="Scene two",
+        duration_seconds=5,
+        input_videos=["data:video/mp4;base64,CCCC"],
+        input_video="data:video/mp4;base64,BBBB",
+    )
+    assert resolve_h3_sequence_scene_references(
+        plural_and_singular, shared_images, shared_videos, shared_audios
+    ) == (
+        shared_images,
+        ["data:video/mp4;base64,BBBB", "data:video/mp4;base64,CCCC"],
+        shared_audios,
+    )
+
+
+def test_validate_sequence_request_singular_scene_alias_overrides_shared_kind():
+    shared_videos = [
+        "data:video/mp4;base64,AAAA",
+        "data:video/mp4;base64,AAAB",
+        "data:video/mp4;base64,AAAC",
+    ]
+    scene_video = "data:video/mp4;base64,BBBB"
+    req = _request(
+        input_videos=shared_videos,
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two", duration_seconds=5, input_video=scene_video
+            ),
+        ],
+    )
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    assert videos == shared_videos
+    assert resolve_h3_sequence_scene_references(
+        req.scenes[1], images, videos, audios
+    ) == ([_image(0)], [scene_video], [])
+
 
 def test_validate_sequence_request_accepts_per_scene_reference_media():
     req = _request(

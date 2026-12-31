@@ -185,10 +185,16 @@ def resolve_h3_sequence_scene_references(
         and scene.input_audio is None
     ):
         return images, videos, audios
+    # A legacy singular alias is a per-scene override for that kind too: the
+    # sequence-level list is inherited only when neither the plural list nor the
+    # singular alias was supplied. Otherwise a singular-only video/audio field
+    # would inherit the shared list and append to it.
+    inherit_videos = scene.input_videos is None and not scene.input_video
+    inherit_audios = scene.input_audios is None and not scene.input_audio
     return _normalize_sequence_references(
         input_images=images if scene.input_images is None else scene.input_images,
-        input_videos=videos if scene.input_videos is None else scene.input_videos,
-        input_audios=audios if scene.input_audios is None else scene.input_audios,
+        input_videos=videos if inherit_videos else (scene.input_videos or []),
+        input_audios=audios if inherit_audios else (scene.input_audios or []),
         input_video=scene.input_video,
         input_audio=scene.input_audio,
     )

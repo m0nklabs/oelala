@@ -13,3 +13,5 @@
 
 - My Creations picks for a scene's media override re-resolve the target scene by id after the download wait: removing scenes or resetting the target to shared references while a creation loads no longer attaches the media to another scene, and the pick reports when it was not added.
 - Sequence per-scene media lookups map submitted editor scenes by id, so shortening the editor list cannot shift another scene's override, and the sequence result card shows a restored-sequence notice to re-add shared or per-scene references before regenerating after a page refresh.
+- A batch of My Creations picks for one scene accumulates per-kind limit/format messages so a later kind that fits cannot clear an earlier rejection, and download warnings are appended without clobbering them.
+- Legacy singular `input_video` / `input_audio` aliases on a sequence scene now override that reference kind for the scene instead of being appended to the inherited shared list.

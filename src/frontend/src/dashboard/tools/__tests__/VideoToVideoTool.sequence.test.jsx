@@ -207,10 +207,20 @@ const addGlobalLora = async (loraPath) => {
       }
         if (url.startsWith('/media/')) {
           if (mediaFetchGate) return mediaFetchGate
+          const mediaType = url.endsWith('.mp4')
+            ? 'video/mp4'
+            : url.endsWith('.mp3')
+              ? 'audio/mpeg'
+              : 'image/png'
+          const mediaBody = url.endsWith('.mp4')
+            ? 'picked-video'
+            : url.endsWith('.mp3')
+              ? 'picked-audio'
+              : 'picked'
           return {
             ok: true,
             status: 200,
-            blob: async () => new Blob(['picked'], { type: 'image/png' }),
+            blob: async () => new Blob([mediaBody], { type: mediaType }),
           }
         }
         const regenerateMatch = url.match(
@@ -1346,6 +1356,33 @@ const addGlobalLora = async (loraPath) => {
           ).toBeTruthy()
         )
         expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+      })
+
+      it('keeps a per-kind rejection message when a picked batch partially fits', async () => {
+        h3ConfigResponse = {
+          max_reference_images: 1,
+          max_reference_videos: 2,
+          max_reference_audios: 2,
+        }
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        await waitFor(() => expect(screen.getByText('1/12 files')).toBeTruthy())
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        pickerSelection.items = [
+          { filename: 'picked.png', url: '/media/picked.png', type: 'image' },
+          { filename: 'picked.mp4', url: '/media/picked.mp4', type: 'video' },
+        ]
+        fireEvent.click(screen.getByLabelText('Pick media for scene 2 from My Creations'))
+        fireEvent.click(screen.getByRole('button', { name: 'mock-pick-selected' }))
+
+        await waitFor(() =>
+          expect(
+            screen.getByText(/Scene 2: maximum 1 reference images/)
+          ).toBeTruthy()
+        )
+        expect(screen.getByLabelText('Remove video 1 from scene 2')).toBeTruthy()
+        expect(screen.getByText(/1\/1 img · 1\/2 vid · 0\/2 aud/)).toBeTruthy()
       })
 
       it('keeps a submitted scene override mapped to its scene after the editor list is shortened', async () => {

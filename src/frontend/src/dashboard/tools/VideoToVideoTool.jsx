@@ -1097,35 +1097,32 @@ export default function VideoToVideoTool({
     setQueued(null)
   }
 
-  const addSceneReferences = (idx, kind, fileList) => {
+  // Add files to a scene override and return the message to show ('' when
+  // everything was accepted, null when nothing was attempted). Callers that
+  // add several kinds in one batch accumulate messages before setting the
+  // error once, so a succeeding kind cannot clobber a rejected one.
+  const applySceneReferences = (idx, kind, fileList) => {
     const files = Array.from(fileList || [])
-    if (!files.length) return
+    if (!files.length) return null
     const scene = scenesRef.current[idx]
-    if (!scene?.references) return
+    if (!scene?.references) return null
     const config = referenceKinds[kind]
     const validFiles = files.filter(config.isSupported)
     if (!validFiles.length) {
-      setError(`Scene ${idx + 1}: ${config.formatError}`)
-      return
+      return `Scene ${idx + 1}: ${config.formatError}`
     }
     const prev = scene.references
     if (kind === 'audios' && prev.images.length + prev.videos.length === 0) {
-      setError(
-        `Scene ${idx + 1}: reference audio requires at least one reference image or video`
-      )
-      return
+      return `Scene ${idx + 1}: reference audio requires at least one reference image or video`
     }
     const total = prev.images.length + prev.videos.length + prev.audios.length
     const roomByType = config.max - prev[kind].length
     const roomByTotal = h3Config.max_reference_total - total
     const room = Math.max(0, Math.min(roomByType, roomByTotal))
     if (room <= 0) {
-      setError(
-        roomByType <= 0
-          ? `Scene ${idx + 1}: maximum ${config.max} ${config.label}`
-          : `Scene ${idx + 1}: maximum ${h3Config.max_reference_total} reference files in total`
-      )
-      return
+      return roomByType <= 0
+        ? `Scene ${idx + 1}: maximum ${config.max} ${config.label}`
+        : `Scene ${idx + 1}: maximum ${h3Config.max_reference_total} reference files in total`
     }
     const incoming = validFiles.slice(0, room)
     const existingBytes = [...prev.images, ...prev.videos, ...prev.audios].reduce(
@@ -1134,10 +1131,7 @@ export default function VideoToVideoTool({
     )
     const incomingBytes = incoming.reduce((sum, file) => sum + (file.size || 0), 0)
     if (existingBytes + incomingBytes > h3Config.max_reference_raw_bytes) {
-      setError(
-        `Scene ${idx + 1}: reference media is too large (limit ${h3Config.max_reference_raw_bytes / (1024 * 1024)} MB total)`
-      )
-      return
+      return `Scene ${idx + 1}: reference media is too large (limit ${h3Config.max_reference_raw_bytes / (1024 * 1024)} MB total)`
     }
     const accepted = incoming.map((file) => ({
       file,
@@ -1151,19 +1145,20 @@ export default function VideoToVideoTool({
     )
     setQueued(null)
     const skipped = files.length - accepted.length
-    if (skipped > 0) {
-      const reason =
-        validFiles.length > accepted.length
-          ? roomByTotal < validFiles.length
-            ? `maximum ${h3Config.max_reference_total} files total`
-            : `maximum ${config.max} ${config.label}`
-          : 'unsupported format'
-      setError(
-        `Scene ${idx + 1}: ${skipped} file${skipped === 1 ? '' : 's'} ignored (${reason})`
-      )
-    } else {
-      setError('')
-    }
+    if (skipped === 0) return ''
+    const reason =
+      validFiles.length > accepted.length
+        ? roomByTotal < validFiles.length
+          ? `maximum ${h3Config.max_reference_total} files total`
+          : `maximum ${config.max} ${config.label}`
+        : 'unsupported format'
+    return `Scene ${idx + 1}: ${skipped} file${skipped === 1 ? '' : 's'} ignored (${reason})`
+  }
+
+  const addSceneReferences = (idx, kind, fileList) => {
+    const message = applySceneReferences(idx, kind, fileList)
+    if (message !== null) setError(message)
+    return message
   }
 
   const removeSceneReference = (idx, kind, refIdx) => {
@@ -1252,21 +1247,23 @@ export default function VideoToVideoTool({
       )
       return
     }
+    const messages = []
     for (const [itemKind, files] of Object.entries(filesByKind)) {
-      if (files.length > 0) addSceneReferences(sceneIdx, itemKind, files)
+      if (files.length === 0) continue
+      const message = applySceneReferences(sceneIdx, itemKind, files)
+      if (message) messages.push(message)
     }
-    const warnings = []
     if (failed > 0) {
-      warnings.push(
+      messages.push(
         `${failed} creation${failed === 1 ? '' : 's'} could not be loaded`
       )
     }
     if (unsupported > 0) {
-      warnings.push(
+      messages.push(
         `${unsupported} creation${unsupported === 1 ? '' : 's'} ignored (unsupported format)`
       )
     }
-    if (warnings.length > 0) setError(warnings.join('; '))
+    setError(messages.join('; '))
   }
 
   const effectiveSceneReferences = useCallback(
