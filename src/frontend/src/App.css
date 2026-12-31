@@ -439,7 +439,7 @@ body {
 }
 
 .controls-panel {
-  width: 480px;
+  width: var(--parameters-panel-width, 480px);
   min-width: 0;
   border-right: 1px solid var(--border-color);
   background-color: var(--bg-root);
@@ -459,6 +459,56 @@ body {
 .controls-panel.collapsed .panel-body,
 .controls-panel.collapsed .mobile-close-params {
   display: none;
+}
+
+.controls-panel.resizing {
+  transition: none;
+}
+
+/* Drag handle between the Parameters panel and the output panel */
+.parameters-resize-handle {
+  flex: 0 0 8px;
+  position: relative;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+  background-color: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.parameters-resize-handle::before {
+  content: '';
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background-color: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.parameters-resize-handle:hover,
+.parameters-resize-handle.resizing {
+  background-color: rgba(139, 92, 246, 0.08);
+}
+
+.parameters-resize-handle:hover::before,
+.parameters-resize-handle:focus-visible::before,
+.parameters-resize-handle.resizing::before {
+  background-color: var(--accent-color);
+}
+
+.parameters-resize-handle:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
+body.parameters-panel-resizing {
+  cursor: col-resize;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .panel-collapse-btn {
@@ -1337,6 +1387,10 @@ input:checked + .grok-slider:before {
     padding-top: 56px; /* Space for toggle button */
   }
 
+  .parameters-resize-handle {
+    display: none;
+  }
+
   .controls-panel {
     width: 100%;
     max-height: 80vh;
@@ -1659,7 +1713,7 @@ input:checked + .grok-slider:before {
 /* Tablet breakpoint */
 @media (min-width: 769px) and (max-width: 1024px) {
   .controls-panel {
-    width: 480px;
+    width: var(--parameters-panel-width, 480px);
     padding: 16px;
   }
 

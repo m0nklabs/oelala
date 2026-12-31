@@ -259,17 +259,41 @@ When touching an area, read its detail-skill:
   in `new_sequence_state` for legacy-safe regeneration.
   Evidence: PR #391, 2026-12-30.
 
+- **Parameters panel resize**: the Dashboard Parameters panel width is applied through the
+  `--parameters-panel-width` CSS custom property on `.controls-panel`, never an inline `width`,
+  so the collapsed 48px rail and the mobile `width: 100%` overlay keep precedence; the tablet
+  breakpoint must also read the variable. Resizing is a desktop/tablet ARIA separator clamped to
+  320–720px and at most 60vw, persisted in `localStorage` under `oelala_parameters_panel_width`;
+  pointer-drag listeners live on `window` and the raw preference is kept when the viewport
+  reclamps the effective width. Evidence: issue #397, PR #398, 2026-12-30.
+
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,
   not only when opening it. Guard the iteration too (for example via
   `_scandir_paths(..., on_error=...)` in `scripts/audit_legacy_references.py`) and record a
   `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
   mid-iteration failing iterator. Evidence: issue #354.
 
+- **Link-chain shortcut**: `_link_hits()` in `scripts/audit_legacy_references.py` skips the
+  `_link_chain()` walk only when the path resolves to its lexical spelling, is not itself a
+  symlink (a loop keeps `target` set) and has no `..` component — the kernel follows an earlier
+  link before `..` while `abspath()` collapses it, so `alias/../file` can still traverse the
+  tree. Evidence: issue #364. CI's Backend job runs Python 3.12 while the local backend venv is
+  3.14: 3.12 `resolve()` raises on a symlink loop and `_link_hits()` reports "could not be
+  resolved; NOT audited", whereas 3.14 returns the looped path and the chain walk hits the
+  traversal bound — tests pinning loop notes must accept both NOT-audited explanations.
 - **Duplicate OpenCV distributions**: `opencv-python` and `opencv-python-headless` (and the
   contrib variants) all install the same `cv2` module, so pinning two in one requirements file
   makes the effective build depend on installation order. `requirements.txt` keeps only
   `opencv-python-headless`; `tests/test_requirements_opencv.py` guards the contract. Evidence:
   issue #385.
+- **Deferred symlink sizing has one stat owner**: `report_model_usage._describe_weight(...,
+  defer_symlink_sizes=True)` must not stat a symlink target (the entry carries size 0); the
+  single target stat and unreadable-target warning belong to `_linked_target_size`. Statting
+  eagerly and again in the deferred pass double-counts stats and emits duplicate warnings.
+  Tests counting `Path.stat` must count only script frames: CPython 3.12's `Path.resolve()`
+  calls `p.stat()` internally (3.14 does not), which made a raw count 3 instead of 1 in CI;
+  compare canonical paths too (a symlinked tmp dir resolves elsewhere).
+  Evidence: issue #342.
 - **Unified media uploads invariant**: the mixed `uploads/` library must stay visible in
   `GET /api/media/unified` typed (`image`/`video`/`audio`) listings, not only `type=all`:
   merge `storage.list_user_media(user_id, "uploads")` into typed views, classifying each

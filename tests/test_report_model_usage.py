@@ -34,6 +34,31 @@ def _allocated(path: Path) -> int:
     return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
 
 
+def _count_script_stats(target: Path, monkeypatch):
+    """A getter counting ``Path.stat`` calls on *target* issued by the report script itself.
+
+    CPython 3.12's ``Path.resolve()`` calls ``p.stat()`` internally while 3.14 does not, so
+    counting raw ``Path.stat`` hits depends on the interpreter; restricting the count to frames
+    inside ``report_model_usage.py`` measures only the script's own sizing stats. Both paths are
+    compared canonically: a tmp_path reached through a symlink (macOS ``/var``) is statted by
+    its resolved name, which would never equal the unresolved ``target`` argument.
+    """
+    calls = 0
+    real_stat = Path.stat
+    script = os.path.realpath(report.__file__)
+    resolved_target = os.path.realpath(target)
+
+    def counting_stat(self, *args, **kwargs):
+        nonlocal calls
+        caller = sys._getframe(1).f_code.co_filename
+        if os.path.realpath(self) == resolved_target and os.path.realpath(caller) == script:
+            calls += 1
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", counting_stat)
+    return lambda: calls
+
+
 def test_a_known_filename_is_found_in_any_file_type(tmp_path):
     """The real path: known filenames are substring-tested against the file text."""
     candidates = {"wan_q6.gguf", "krea2_turbo_int8_convrot.safetensors"}
@@ -1700,6 +1725,77 @@ def test_linked_target_size_warns_when_target_is_unreadable(
     assert size == 0
     assert "cannot read symlink target" in captured.err
     assert str(target) in captured.err
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses permissions"
+)
+def test_a_deferred_symlink_with_unreadable_target_warns_exactly_once(tmp_path, capsys):
+    """The deferred inventory sizes a symlink once; it must not warn once per sizing pass.
+
+    _describe_weight used to stat the target eagerly even when defer_symlink_sizes was set,
+    and _linked_target_size then statted it again, emitting the same warning twice for one
+    unreadable symlink target.
+    """
+    models = tmp_path / "models"
+    models.mkdir()
+    private = tmp_path / "private"
+    private.mkdir()
+    target = private / "model.safetensors"
+    target.write_bytes(b"x" * 16)
+    (models / "linked.safetensors").symlink_to(target)
+    private.chmod(0)
+    try:
+        result = report.classify([models], set(), set())
+    finally:
+        private.chmod(0o755)
+    captured = capsys.readouterr()
+
+    warnings = [
+        line
+        for line in captured.err.splitlines()
+        if "cannot read symlink target" in line
+    ]
+    assert len(warnings) == 1, captured.err
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked.safetensors"]
+    assert result["symlinked"][0]["size"] == 0
+
+
+@pytest.mark.parametrize("as_root", [False, True])
+def test_a_deferred_symlink_stays_in_one_sizing_stat(tmp_path, monkeypatch, as_root):
+    """Deferred sizing must stat a symlink target once, not once eagerly and once deferred."""
+    target = _write(tmp_path / "private" / "model.safetensors", "x" * 16)
+    models = tmp_path / "models"
+    models.mkdir()
+    link = models / "linked.safetensors"
+    link.symlink_to(target)
+    count_calls = _count_script_stats(target, monkeypatch)
+    inventory = report._weight_inventory([link] if as_root else [models])
+
+    assert count_calls() == 1
+    assert [(Path(e[0]).name, e[3], e[1]) for e in inventory] == [
+        ("linked.safetensors", True, 16)
+    ]
+
+
+def test_describe_weight_defers_the_symlink_target_stat(tmp_path, monkeypatch):
+    """Deferred descriptions carry size 0; the eager default still reports the target size."""
+    target = _write(tmp_path / "elsewhere" / "model.safetensors", "x" * 16)
+    models = tmp_path / "models"
+    models.mkdir()
+    link = models / "linked.safetensors"
+    link.symlink_to(target)
+    count_calls = _count_script_stats(target, monkeypatch)
+
+    deferred = report._describe_weight(link, defer_symlink_sizes=True)
+    assert deferred is not None
+    assert deferred[1] == 0
+    assert count_calls() == 0
+
+    eager = report._describe_weight(link)
+    assert eager is not None
+    assert eager[1] == 16
+    assert count_calls() == 1
 
 
 @pytest.mark.skipif(
