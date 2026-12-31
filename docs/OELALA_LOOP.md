@@ -122,11 +122,15 @@ handoffs and host restrictions.
 
 - spawn subagents for scoped work, up to the host's subagent capacity (default 5) per parallel
   block;
-- each subagent works in its own worktree and branch off `origin/main`, opens its own PR
+- each issue subagent works in its own worktree and branch off `origin/main`, opens its own PR
   (`Closes #N`), posts `/review` after its last commit and reports back with its evidence;
+- **keeping subagents continuously working on the PRs is the main focus**: a PR-owning subagent
+  does the hands-on PR work on its owned branches end to end — review-finding remediation (fix
+  or evidence-backed reply, thread reply + resolve, push, `/review` after the last commit),
+  review watching and merged-tree verification — and reports back with its evidence;
 - subagents may not merge, deploy, close issues, comment the run report or touch schedules — the
-  lead (the loop session) owns final verification, review handling, the waiting window, merges (§5.2)
-  and the run report;
+  lead (the loop session) keeps coordination, final verification, merge gates, the 15-minute
+  waiting window, merges (§5.2) and the run report;
 - subagents follow the constraints of this procedure and the standard rules; the lead verifies
   their evidence as its own.
 
@@ -142,7 +146,9 @@ Runs happen several times a day, so the budget is **per run**. The loop acts as 
 subagent swarm: it triages the whole queue every run and delegates as much executable issue
 work as possible in parallel.
 
-- **all** open-PR remediation (batched: one coherent tested push per PR head);
+- **all** open-PR work, kept moving by PR-owning subagents on their owned branches: review-finding
+  remediation (batched: one coherent tested push per PR head), review watching and merged-tree
+  verification;
 - **triage every open issue every run** (§4.1, §6) and **delegate as much executable issue work
   as possible in parallel**: spawn up to five subagents in one block — sized to the open-PR
   headroom below — for the highest-value executable issues not already in a PR (§6), each
@@ -159,14 +165,15 @@ work as possible in parallel.
   spawn time, counting spawned-but-not-yet-opened subagents toward the cap, so parallel opening
   cannot exceed it. With ten already open it opens no eleventh: it lands or closes one first,
   and says so in the report;
-- **delegate by default.** Issue implementations, independent PR remediation branches,
-  review-waiting/background jobs, audits and independent verification passes go to subagents;
-  coordination, review handling, the waiting window, merge gates, final verification and the run
-  report stay inline with the lead (§2). Use the host's subagent tooling with the Guardian cloud
-  route (provider `guardian`, model `openrouter/deepseek/deepseek-v4.1-flash-1214`, reasoning
-  effort `max`) — never a local-VRAM clone. Every delegate gets a standalone brief (task,
-  scope/file ownership, constraints, definition of done, return format) and uses a todo list.
-  The lead reviews the integrated diff and reruns the tests before claiming.
+- **delegate by default.** Issue implementations, PR ownership of the open PR branches
+  (review-finding remediation — fix or evidence reply, thread reply + resolve, push, `/review` —
+  review watching and merged-tree verification), audits and independent verification passes go to
+  subagents; coordination, final verification, merge gates, the 15-minute waiting window and the
+  run report stay inline with the lead (§2). Use the host's subagent tooling with the Guardian
+  cloud route (provider `guardian`, model `openrouter/deepseek/deepseek-v4.1-flash-1214`,
+  reasoning effort `max`) — never a local-VRAM clone. Every delegate gets a standalone brief
+  (task, scope/file ownership, constraints, definition of done, return format) and uses a todo
+  list. The lead reviews the integrated diff and reruns the tests before claiming.
 
 A finished short run beats a long speculative one. "Nothing to do" is a valid,
 reportable outcome.
@@ -235,10 +242,21 @@ Write the result down as a table in the run report (§8). Two rules keep it hone
   including the ones the loop will not do itself. A ranked queue that stays identical for three
   runs is itself a finding: either the ranking is wrong or something is stuck.
 
-Then the run's own plan follows from that table: PR remediation first (it is highest value when
-findings exist), then the executable issue swarm (§6), ordered by priority as specified there.
+Then the run's own plan follows from that table: keep the PR-owning subagents working the open
+PRs first — review-finding remediation, review watching and merged-tree verification (highest
+value when findings exist) — then the executable issue swarm (§6), ordered by priority as
+specified there.
 
 ## 5. Phase 1 — Open PRs (highest priority)
+
+**PR-owning subagents do the hands-on PR work; the lead keeps the gates.** Each open PR is owned
+by a subagent that works its branches end to end on the PR head: review-finding remediation (fix
+or evidence-backed reply, thread reply + resolve, push, `/review` after the last commit), review
+watching and merged-tree verification, reporting back with evidence. The lead coordinates the
+assignments, does the final verification, keeps the 15-minute waiting window and the merge gates,
+merges (§5.2) and writes the run report; a subagent's report never substitutes for the lead's
+own verification. The mechanics below are the procedure the PR-owning subagent follows on the
+PR head, and the lead reads when it verifies.
 
 For each open PR, oldest-updated first:
 
@@ -407,6 +425,8 @@ gh pr merge <N> -R m0nklabs/oelala --merge --delete-branch=false \
 Loop-specific merge practice:
 
 - Merge oldest PR first; each PR gets its own verification above. A pass may land more than one.
+- The PR-owning subagent runs the merged-tree verification above and reports the result; the
+  lead confirms it as final verification before the window and the merge.
 - Record the anchor in the merge comment: the merge time and the answered-review link (or the
   auto-merge result with its re-verification).
 - Refresh the base with a merge commit **only when the dry run conflicts**; that push is new
@@ -442,10 +462,12 @@ gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&directio
   return format) and works in its own worktree/branch (`feat/<slug>-<issue>` or
   `fix/<slug>-<issue>` off `origin/main`), adds tests that pin the changed contract, opens its
   own PR (`Closes #N`), posts `/review` after its last commit and reports back.
-- While the swarm works, the lead continues triage, verification, review-watching and merge
-  preparation (§5); it collects the subagents' PRs and verifies their evidence itself. If a
-  subagent's result is weak or unverified, the lead fixes or rejects it and says so in the
-  report — never accept a delegate's claims unverified.
+- While the swarm works, the lead continues triage, coordination, final verification and merge
+  preparation (§5), and PR-owning subagents keep working the open PRs on their owned branches
+  (review-finding remediation, review watching, merged-tree verification). The lead collects the
+  subagents' PRs and verifies their evidence itself. If a subagent's result is weak or unverified,
+  the lead fixes or rejects it and says so in the report — never accept a delegate's claims
+  unverified.
 
 **Triage is mandatory every run, even when the pull-request queue is full.** The §4.1 table goes
 into the report; "no executable issue" is a verdict that needs a reason per issue, not a sentence.
@@ -507,7 +529,7 @@ otherwise the log becomes unreadable:
 - survey: <base SHA> · <open PRs> · <open issues> · <CI> · <services> — one line
 - queue: 1) <the most valuable next thing> 2) … 3) … (unchanged for three runs is itself a finding)
 - PRs: #<n> <one line: what changed / settled / blocked> (or "none open")
-- swarm: <subagents spawned → issue PRs, verdict: verified / lead-fixed / rejected>
+- swarm: <subagents spawned → issue PRs and PR-owning branches, verdict: verified / lead-fixed / rejected>
 - issues: every open issue gets a verdict line — actionable / needs a decision / blocked by #N /
   covered by PR #N / done with an evidence link
 - pipeline: <branch decisions from §6, or "not needed">
