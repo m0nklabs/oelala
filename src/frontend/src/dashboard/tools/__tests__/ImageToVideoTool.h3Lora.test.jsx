@@ -257,17 +257,21 @@ describe('ImageToVideoTool H3 settings and LoRA stack', () => {
 
   it('clamps an out-of-range H3 steps value to the adapter range', async () => {
     profileState.settings = { steps: 6, modelMode: 'minimax_h3' }
-    const { unmount } = render(<ImageToVideoTool />)
+    const { container, unmount } = render(<ImageToVideoTool />)
     const steps = openH3Settings()
     await waitFor(() => expect(steps).toHaveValue('8'))
+    uploadImage(container)
+    submit()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    expect(generateMock.mock.calls[0][0].steps).toBe(8)
     unmount()
 
     // LTX keeps its own 1-30 steps range: a restored steps value is not clamped.
     profileState.settings = { steps: 6, modelMode: 'ltx2' }
-    const { container } = render(<ImageToVideoTool />)
+    const { container: ltxContainer } = render(<ImageToVideoTool />)
     fireEvent.click(screen.getByText('⚡ LTX-2.3 Settings'))
     expect(
-      [...container.querySelectorAll('input[type="number"]')].some(
+      [...ltxContainer.querySelectorAll('input[type="number"]')].some(
         (input) => input.value === '6'
       )
     ).toBe(true)
@@ -286,6 +290,10 @@ describe('ImageToVideoTool H3 settings and LoRA stack', () => {
     fireEvent.change(seed, { target: { value: '' } })
     fireEvent.blur(seed)
     expect(seed).toHaveValue(7)
+    fireEvent.change(seed, { target: { value: '' } })
+    expect(seed.value).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'Random' }))
+    expect(seed).toHaveValue(-1)
   })
 
   it('drops empty H3 LoRA slots and restored cross-mode entries before submit', async () => {

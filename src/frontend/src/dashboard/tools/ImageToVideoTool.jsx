@@ -2474,7 +2474,11 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                         borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.9rem'
                       }}
                     />
-                    <button className="btn ghost sm" onClick={() => setSeed(-1)} style={{ whiteSpace: 'nowrap' }}>Random</button>
+                    <button
+                      className="btn ghost sm"
+                      onClick={() => { setSeed(-1); setH3SeedDraft('-1') }}
+                      style={{ whiteSpace: 'nowrap' }}
+                    >Random</button>
                   </div>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '4px' }}>
                     -1 = random seed each generation
