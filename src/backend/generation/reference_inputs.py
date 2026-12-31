@@ -61,12 +61,15 @@ def max_reference_total_bytes() -> int:
 
 def normalize_minimax_h3_references(
     req: GenerationRequest,
+    *,
+    require_visual: bool = True,
 ) -> tuple[list[str], list[str], list[str]]:
     """Merge legacy single fields with the list fields and enforce H3 limits.
 
     Returns ``(images, videos, audios)`` in prompt-reference order. Raises
     ``ValueError`` with an actionable message when a limit is exceeded or no
-    visual reference is supplied.
+    visual reference is supplied (unless ``require_visual`` is False, for a
+    shared sequence set whose visual requirement is checked per scene).
     """
     images = [value for value in (req.input_images or []) if value]
     videos = [value for value in (req.input_videos or []) if value]
@@ -99,7 +102,7 @@ def normalize_minimax_h3_references(
             f"MiniMax-H3 reference-to-video accepts at most "
             f"{cfg.max_reference_total} reference files in total (got {total})"
         )
-    if not images and not videos:
+    if require_visual and not images and not videos:
         raise ValueError(
             "MiniMax-H3 reference-to-video requires at least one reference "
             "image or video (audio cannot be used on its own)"

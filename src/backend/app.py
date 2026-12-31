@@ -721,6 +721,7 @@ from src.backend.generation.h3_sequence import (
     find_ffmpeg_binary,
     new_sequence_state,
     normalize_h3_sequence_scene_references,
+    resolve_h3_sequence_scene_references,
     sequence_eta,
     stitch_videos,
     validate_h3_sequence_request,
@@ -12259,6 +12260,19 @@ def _h3_sequence_scene_request(
     )
 
 
+def _h3_sequence_scene_effective_references(
+    sequence_req: Any,
+    idx: int,
+    images: list[str],
+    videos: list[str],
+    audios: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Return the scene's effective references: its override, else the shared set."""
+    scene_inputs = getattr(sequence_req, "scenes", None) or []
+    scene_input = scene_inputs[idx] if idx < len(scene_inputs) else None
+    return resolve_h3_sequence_scene_references(scene_input, images, videos, audios)
+
+
 def _h3_sequence_settings_from_state(state: dict) -> SimpleNamespace:
     """Rebuild persisted sequence settings, falling back for legacy states."""
     return SimpleNamespace(
@@ -12287,9 +12301,16 @@ def _h3_sequence_estimate_credits(
     if _v2_gen_router is None:
         raise RuntimeError("V2 router is not initialized")
     total = 0
-    for scene in scenes:
+    for idx, scene in enumerate(scenes):
+        (
+            scene_images,
+            scene_videos,
+            scene_audios,
+        ) = _h3_sequence_scene_effective_references(
+            sequence_req, idx, images, videos, audios
+        )
         scene_req = _h3_sequence_scene_request(
-            sequence_req, scene, images, videos, audios
+            sequence_req, scene, scene_images, scene_videos, scene_audios
         )
         adapter = _v2_gen_router.resolve_adapter(scene_req)
         validated = _v2_gen_router.validate_controls(scene_req, adapter)
@@ -12722,15 +12743,22 @@ async def _run_h3_sequence(
         previous_result: Optional[dict] = None
         for idx, scene in enumerate(state["scenes"]):
             current_index = idx
+            (
+                scene_images,
+                scene_videos,
+                scene_audios,
+            ) = _h3_sequence_scene_effective_references(
+                sequence_req, idx, images, videos, audios
+            )
             previous_result = await _run_h3_sequence_scene(
                 sequence_id,
                 user,
                 sequence_req,
                 scene,
                 idx,
-                images,
-                videos,
-                audios,
+                scene_images,
+                scene_videos,
+                scene_audios,
                 previous_result=previous_result,
                 cfg=cfg,
             )

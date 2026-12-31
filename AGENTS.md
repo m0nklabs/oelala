@@ -259,6 +259,23 @@ When touching an area, read its detail-skill:
   in `new_sequence_state` for legacy-safe regeneration.
   Evidence: PR #391, 2026-12-30.
 
+- **H3 per-scene reference media**: a scene's `input_images`/`input_videos`/`input_audios` are
+  tri-state per field — `None` inherits the sequence-level list, a list overrides that kind for
+  the scene (`[]` explicitly uses none). Resolve the effective set with
+  `resolve_h3_sequence_scene_references` (normalizes and enforces the R2V limits and visual
+  requirement on the effective set); validate it per scene in `validate_h3_sequence_request`
+  (the shared set is limit-checked with `require_visual=False`, so all-override sequences without
+  shared media are valid), and resolve it again in `_run_h3_sequence` and
+  `_h3_sequence_estimate_credits`. The combined request payload (shared set plus all per-scene
+  supplied media) is capped at `H3_REFERENCE_MAX_TOTAL_BYTES`. Never persist references in
+  sequence state: regeneration still takes the client's resupplied effective references. The
+  frontend omits per-scene fields for inheriting scenes, copies the shared media on override,
+  snapshots submitted overrides for regeneration after editor rows are removed, sends a
+  per-scene kind only when its list differs from the shared list (sending shared kinds only
+  when a scene inherits them), pre-checks the combined encoded reference budget, and guards
+  submit and regeneration with the scene's effective references. MyMediaTool lets an explicit
+  `filter` prop win over the stored media-type preference; only an unfiltered view restores it.
+  Evidence: PR #404, 2026-12-30.
 - **Parameters panel resize**: the Dashboard Parameters panel width is applied through the
   `--parameters-panel-width` CSS custom property on `.controls-panel`, never an inline `width`,
   so the collapsed 48px rail and the mobile `width: 100%` overlay keep precedence; the tablet
@@ -300,6 +317,13 @@ When touching an area, read its detail-skill:
   links behind a linked directory resolve to distinct paths and otherwise double the
   informational behind-the-links figure; keep the shared seen-set keys consistent across
   `_tree_size`, `_linked_target_size` and `_claim_symlink_size`. Evidence: issue #341.
+- **Shared git-config origins**: `scan_git_config_semantics()` sees system/global config for
+  every repository, and its local config origin is the literal `file:.git/config` in every
+  checkout. `scan_repos()` shares `seen_origins` as origin-scoped finding fingerprints (origin
+  path + hit file, line, text and status), so identical hits are reported once while every
+  repository's local config and repo-relative resolutions (e.g. relative `core.hooksPath`)
+  still run and report their own hits; repeated matching lines in one hook stay distinct.
+  Evidence: issue #333.
 
 ## Maintenance
 
