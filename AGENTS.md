@@ -270,7 +270,9 @@ When touching an area, read its detail-skill:
   supplied media) is capped at `H3_REFERENCE_MAX_TOTAL_BYTES`. Never persist references in
   sequence state: regeneration still takes the client's resupplied effective references. The
   frontend omits per-scene fields for inheriting scenes, copies the shared media on override,
-  and guards submit and regeneration with the scene's effective references.
+  snapshots submitted overrides for regeneration after editor rows are removed, sends empty
+  shared lists when every scene overrides, and guards submit and regeneration with the scene's
+  effective references.
   Evidence: PR #404, 2026-12-30.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,

@@ -147,16 +147,28 @@ const EMPTY_REFERENCES = { images: [], videos: [], audios: [] }
 
 const sceneMediaInputId = (sceneId, kind) => `h3-scene-media-${sceneId}-${kind}`
 
-// Resolve the editor scene row that corresponds to a backend sequence scene.
-// A sequence submitted from this editor carries its submitted scene ids, so
-// adding or removing editor scenes afterwards cannot shift per-scene media onto
-// another scene. A restored sequence has no mapping; fall back to the editor
-// row at the same index (its reference media has to be re-added first).
-const editorSceneForSequenceIndex = (sceneList, sceneIds, sceneIndex) => {
-  if (sceneIds === null) return sceneList[sceneIndex] ?? null
+// Resolve the per-scene reference override for a backend sequence scene. A
+// sequence submitted from this editor carries its submitted scene ids plus a
+// snapshot of each scene's submitted override: the live editor row wins while
+// it exists (media can still be adjusted before regenerating), and the
+// snapshot fills in after the row was removed, so a scene submitted with its
+// own media never silently falls back to the shared set. A restored sequence
+// has no mapping; fall back to the editor row at the same index (its reference
+// media has to be re-added first).
+const sequenceSceneOverrideForIndex = (
+  sceneList,
+  sceneIds,
+  sceneOverrides,
+  sceneIndex
+) => {
+  if (sceneIds === null) return sceneList[sceneIndex]?.references ?? null
   const sceneId = sceneIds[sceneIndex]
-  if (sceneId == null) return null
-  return sceneList.find((scene) => scene.id === sceneId) ?? null
+  const editorScene =
+    sceneId == null
+      ? null
+      : sceneList.find((scene) => scene.id === sceneId) ?? null
+  if (editorScene) return editorScene.references
+  return sceneOverrides?.[sceneIndex] ?? null
 }
 
 const SCENE_MEDIA_CHIP_STYLE = {
@@ -485,6 +497,10 @@ export default function VideoToVideoTool({
   // adopted from an already running sequence): the editor list then does not
   // describe the sequence's scenes and per-scene media is not restored.
   const [sequenceSceneIds, setSequenceSceneIds] = useState(null)
+  // Submitted per-scene overrides aligned with the backend scene order, used
+  // when the matching editor row was removed after the sequence completed.
+  // Null for restored sequences (their reference media is not restored).
+  const [sequenceSceneOverrides, setSequenceSceneOverrides] = useState(null)
   const [continueFromPreviousFrame, setContinueFromPreviousFrame] = useState(false)
   // Which scene cards currently show their expanded per-scene LoRA editor,
   // keyed by scene id so removing a scene does not shift another's state.
@@ -648,6 +664,7 @@ export default function VideoToVideoTool({
           const data = await res.json()
           if (!cancelled) {
             setSequenceSceneIds(null)
+            setSequenceSceneOverrides(null)
             setSequenceJob(data)
             setGenerationMode('sequence')
           }
@@ -700,6 +717,7 @@ export default function VideoToVideoTool({
               if (!cancelled) {
                 writeStoredSequenceId(null)
                 setSequenceSceneIds(null)
+                setSequenceSceneOverrides(null)
                 setSequenceJob(null)
                 setSequencePollError(`Sequence status failed: ${message}`)
               }
@@ -1276,9 +1294,13 @@ export default function VideoToVideoTool({
 
   const effectiveSceneReferences = useCallback(
     (sceneIndex) =>
-      editorSceneForSequenceIndex(scenesRef.current, sequenceSceneIds, sceneIndex)
-        ?.references || referencesRef.current,
-    [sequenceSceneIds]
+      sequenceSceneOverrideForIndex(
+        scenesRef.current,
+        sequenceSceneIds,
+        sequenceSceneOverrides,
+        sceneIndex
+      ) || referencesRef.current,
+    [sequenceSceneIds, sequenceSceneOverrides]
   )
 
   const readReferencesPayload = async (refs) => {
@@ -1515,16 +1537,24 @@ export default function VideoToVideoTool({
     }
 
       const submittedSceneIds = scenes.map((scene) => scene.id)
+      const submittedSceneOverrides = scenes.map((scene) => scene.references ?? null)
       submittingRef.current = true
       setError('')
       setSequencePollError('')
       setSequenceSceneIds(null)
+      setSequenceSceneOverrides(null)
       setSequenceJob(null)
     writeStoredSequenceId(null)
     setQueued(null)
     setSubmitting(true)
     try {
-      const { inputImages, inputVideos, inputAudios } = await readReferencePayload()
+      // When every scene has its own override, the shared references are
+      // unused: sending them again would duplicate the media and count
+      // against the backend request budget.
+      const allScenesOverride = scenes.every((scene) => scene.references !== null)
+      const { inputImages, inputVideos, inputAudios } = allScenesOverride
+        ? { inputImages: [], inputVideos: [], inputAudios: [] }
+        : await readReferencePayload()
       const sceneOverridePayloads = await Promise.all(
         scenes.map((scene) =>
           scene.references ? readReferencesPayload(scene.references) : null
@@ -1581,6 +1611,7 @@ export default function VideoToVideoTool({
       const data = await res.json()
       writeStoredSequenceId(data.sequence_id)
       setSequenceSceneIds(submittedSceneIds)
+      setSequenceSceneOverrides(submittedSceneOverrides)
       setSequenceJob({ ...data, status: data.status || 'queued' })
     } catch (e) {
       const message = e?.message || 'Failed to start sequence'
@@ -3198,8 +3229,12 @@ export default function VideoToVideoTool({
                 const sceneNumber = sceneIndex + 1
                 const isEditing = editingSceneIndex === sceneIndex
                 const sceneMediaReferences =
-                  editorSceneForSequenceIndex(scenes, sequenceSceneIds, sceneIndex)
-                    ?.references ?? {
+                  sequenceSceneOverrideForIndex(
+                    scenes,
+                    sequenceSceneIds,
+                    sequenceSceneOverrides,
+                    sceneIndex
+                  ) ?? {
                     images: refImages,
                     videos: refVideos,
                     audios: refAudios,

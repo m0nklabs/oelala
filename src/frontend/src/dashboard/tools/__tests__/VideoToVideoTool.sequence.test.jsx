@@ -1026,6 +1026,28 @@ const addGlobalLora = async (loraPath) => {
         expect(postBodies[0].scenes[1].input_images).toBeUndefined()
       })
 
+      it('omits the shared references from the payload when every scene overrides media', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 1'))
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        const body = postBodies[0]
+        expect(body.input_images).toEqual([])
+        expect(body.input_videos).toEqual([])
+        expect(body.input_audios).toEqual([])
+        expect(body.scenes[0].input_images).toEqual([
+          `data:image/png;base64,${btoa('img')}`,
+        ])
+        expect(body.scenes[1].input_images).toEqual([
+          `data:image/png;base64,${btoa('img')}`,
+        ])
+      })
+
       it('blocks sequence submit when a scene override loses every visual reference', async () => {
         const { container } = render(<VideoToVideoTool />)
         addImage(container)
@@ -1443,6 +1465,48 @@ const addGlobalLora = async (loraPath) => {
         // Remove scene 1 from the editor after the sequence completed: scene 3's
         // override now sits at editor index 1 while its backend index is 2.
         fireEvent.click(screen.getAllByTitle('Remove this scene')[0])
+        fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 3' }))
+        fireEvent.change(screen.getByLabelText('Scene 3 prompt'), {
+          target: { value: 'Scene three regenerated' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 3' }))
+
+        await waitFor(() => expect(regenerateCalls).toHaveLength(1))
+        expect(regenerateCalls[0].sceneIndex).toBe(2)
+        expect(regenerateCalls[0].body.input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+      })
+
+      it('regenerates a removed editor scene with its submitted override snapshot', async () => {
+        sequenceResponse = completedSequence([
+          { prompt: 'Scene one', duration_seconds: 5 },
+          { prompt: 'Scene two', duration_seconds: 5 },
+          { prompt: 'Scene three', duration_seconds: 5 },
+        ])
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByRole('button', { name: /Add scene/i }))
+        fireEvent.click(screen.getByLabelText('Override media for scene 3'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 3'))
+        addSceneImage(container, 3, 'scene3.png')
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 1/), {
+          target: { value: 'Scene one' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 2/), {
+          target: { value: 'Scene two' },
+        })
+        fireEvent.change(screen.getByPlaceholderText(/Describe scene 3/), {
+          target: { value: 'Scene three' },
+        })
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
+        // Remove scene 3 from the editor after the sequence completed; its
+        // submitted override must still drive regeneration instead of the
+        // shared references.
+        fireEvent.click(screen.getAllByTitle('Remove this scene')[2])
         fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 3' }))
         fireEvent.change(screen.getByLabelText('Scene 3 prompt'), {
           target: { value: 'Scene three regenerated' },

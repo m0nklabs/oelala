@@ -17,3 +17,5 @@
 - Legacy singular `input_video` / `input_audio` aliases on a sequence scene now override that reference kind for the scene instead of being appended to the inherited shared list.
 - Sequences whose scenes all override their own media are accepted without shared references: the shared set is limit-checked without the visual requirement, which is enforced on each scene's effective references, and the frontend sequence guard counts per-scene overrides.
 - A sequence request's combined reference payload (shared set plus all per-scene overrides) shares the existing `H3_REFERENCE_MAX_TOTAL_BYTES` budget, bounding request size amplification.
+- Regeneration resolves a scene's submitted override from a snapshot when its editor row was removed, instead of silently falling back to the shared references.
+- When every sequence scene has its own override, the submit payload sends empty shared reference lists so the unused shared media is not shipped twice.
