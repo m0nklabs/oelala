@@ -1350,6 +1350,52 @@ def test_a_symlinked_models_root_collects_alias_metadata(tmp_path):
     root.symlink_to(linked_source, target_is_directory=True)
 
     assert ("used.safetensors", str(target.resolve())) in report._linked_weight_aliases([root])
+    aliases: set[tuple[str, str]] = set()
+    inventory = report._weight_inventory([root], aliases_out=aliases)
+    assert [Path(entry[0]).name for entry in inventory] == ["linked-root"]
+    assert ("used.safetensors", str(target.resolve())) in aliases
+
+
+def test_a_symlinked_models_root_alias_protects_its_regular_target(tmp_path, capsys):
+    """A symlinked --models-root alias is found during inventory sizing and protects its target."""
+    models = tmp_path / "models"
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    linked_source = tmp_path / "linked-source"
+    linked_source.mkdir()
+    (linked_source / "used.safetensors").symlink_to(target)
+    root = tmp_path / "linked-root"
+    root.symlink_to(linked_source, target_is_directory=True)
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "used.safetensors"}')
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+
+    status = report.main(
+        [
+            "--models-root",
+            str(models),
+            "--models-root",
+            str(root),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+            "--json",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert status == 0, payload
+    assert [Path(e["path"]).name for e in payload["by_workflow"]] == [
+        "orphan.safetensors"
+    ]
+    assert payload["unreferenced"] == []
+    assert payload["bytes"]["none"] == 0
+    assert [Path(e["path"]).name for e in payload["symlinked"]] == ["linked-root"]
 
 
 def test_an_off_root_linked_alias_does_not_protect_a_local_weight(tmp_path):
