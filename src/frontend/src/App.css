@@ -1928,6 +1928,13 @@ input:checked + .grok-slider:before {
     min-height: 44px;
   }
 
+  .compact-card [role="img"] {
+    min-width: 44px;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+  }
+
   .compact-thumb,
   .compact-add-tile {
     width: 72px;
