@@ -6736,6 +6736,104 @@ def test_malformed_percent_encoded_direct_url_json_in_pruned_venv_is_not_audited
     ), report["notes"]
 
 
+def test_line_containing_returns_zero_when_the_value_is_in_no_line():
+    """A decoded value absent from every raw line is unknown (0), never line 1 (#357)."""
+    lines = ["{", f'  "url": "file://{NEEDLE.replace("-", "%2D")}"', "}"]
+    assert audit._line_containing(lines, NEEDLE) == 0
+    assert audit._line_containing([], NEEDLE) == 0
+
+
+def test_line_containing_returns_the_line_holding_the_value():
+    lines = ["{", f'  "url": "file://{NEEDLE}"', "}"]
+    assert audit._line_containing(lines, NEEDLE) == 2
+
+
+def test_percent_encoded_direct_url_hit_reports_an_unknown_line(tmp_path):
+    """The percent-encoded URL decodes to the needle but is not printed on any line (#357)."""
+    direct_url = _write(
+        tmp_path / "direct_url.json",
+        json.dumps(
+            {"url": f"file://{NEEDLE.replace('-', '%2D')}"}, indent=2
+        )
+        + "\n",
+    )
+    assert audit._direct_url_path_values(direct_url.read_text()) == ([NEEDLE], "")
+
+    hits = audit._scan_pointer_file(direct_url, NEEDLE)
+
+    assert hits, "the decoded path still matches the needle"
+    hit = hits[0]
+    assert not hit.get("status"), hit
+    assert hit["file"] == str(direct_url)
+    assert hit["line"] == 0, hit
+    assert "%2D" in hit["text"], hit
+    assert hit["text"].endswith(f" — {NEEDLE}"), hit
+
+
+def test_direct_url_hit_keeps_the_line_holding_the_value(tmp_path):
+    """A literal URL still reports the line it is printed on (not an unknown line)."""
+    direct_url = _write(
+        tmp_path / "direct_url.json",
+        json.dumps({"url": f"file://{NEEDLE}"}, indent=2) + "\n",
+    )
+
+    hits = audit._scan_pointer_file(direct_url, NEEDLE)
+
+    assert hits, hits
+    assert any(not hit.get("status") and hit["line"] == 2 for hit in hits), hits
+    assert all(hit["line"] != 0 for hit in hits), hits
+
+
+def test_cli_percent_encoded_direct_url_reports_unknown_line_in_text_and_json(tmp_path):
+    """Both CLI formats show line 0 for an unknown line, never the line-1 fallback (#357)."""
+    old = tmp_path / "old tree" / "old-checkout"
+    old.mkdir(parents=True)
+    home = tmp_path / "home"
+    site = home / "venvs" / "gpu" / "lib" / "python3.14" / "site-packages"
+    encoded = str(old).replace(" ", "%20").replace("-", "%2D")
+    direct_url = _write(
+        site / "pkg-1.0.dist-info" / "direct_url.json",
+        json.dumps({"url": f"file://{encoded}"}, indent=2) + "\n",
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    common = (
+        "--path",
+        str(old),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--no-crontab",
+        "--repos-root",
+        str(empty),
+        "--home",
+        str(home),
+    )
+
+    completed = _run_cli(*common, "--json")
+    assert completed.returncode == 1, (
+        completed.returncode,
+        completed.stderr[-300:],
+        completed.stdout[-300:],
+    )
+    report = json.loads(completed.stdout)
+    hits = [hit for hit in report["dotfiles"] if hit.get("file") == str(direct_url)]
+    assert hits, report["dotfiles"]
+    assert [hit["line"] for hit in hits] == [0], hits
+
+    text = _run_cli(*common)
+    assert text.returncode == 1, (
+        text.returncode,
+        text.stderr[-300:],
+        text.stdout[-300:],
+    )
+    assert f"{direct_url}:0" in text.stdout, text.stdout
+    assert f"{direct_url}:1" not in text.stdout, text.stdout
+
+
 def test_local_user_scripts_and_desktop_entries_are_content_scanned(tmp_path):
     """`~/.local/bin` scripts and `~/.local/share/applications` entries name live paths."""
     old = tmp_path / "old-checkout"

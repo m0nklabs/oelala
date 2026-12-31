@@ -2536,10 +2536,11 @@ def _pointer_path_values(pointer: Path, line: str) -> list[str]:
 
 
 def _line_containing(lines: list[str], value: str) -> int:
+    """Return the 1-based line holding ``value`` literally, or 0 when no line does."""
     for number, line in enumerate(lines, start=1):
         if value in line:
             return number
-    return 1 if lines else 0
+    return 0
 
 
 def _pointer_value_hits(
