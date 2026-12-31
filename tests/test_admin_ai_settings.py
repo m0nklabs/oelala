@@ -94,6 +94,17 @@ def test_admin_ai_settings_exposes_per_purpose_defaults_and_models(admin_client)
     assert "openrouter/paid/model" not in data["available_vision_models"]
 
 
+def test_admin_ai_settings_requires_a_configured_guardian_base(
+    admin_client, monkeypatch
+):
+    client, _settings_file = admin_client
+    monkeypatch.delenv("GUARDIAN_BASE_URL", raising=False)
+    monkeypatch.delenv("GUARDIAN_BASE", raising=False)
+    response = client.get("/api/admin/ai-settings")
+    assert response.status_code == 503
+    assert "GUARDIAN_BASE_URL" in response.json()["detail"]
+
+
 def test_admin_ai_settings_saves_non_default_per_purpose_models(admin_client):
     client, settings_file = admin_client
     response = client.post(

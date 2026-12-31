@@ -197,7 +197,7 @@ that consumes them:
 | `GUARDIAN_BASE` | 3 | fallback source for `GUARDIAN_BASE_URL` / the Guardian client base |
 | `OLLAMA_BASE` | 3 | fallback source for the Guardian base URL |
 | `OLLAMA_MODEL` | 4 | fallback model name for the Guardian client |
-| `GUARDIAN_BASE_URL` | 4 | `http://localhost:11434`, falling back through `GUARDIAN_BASE` then `OLLAMA_BASE` |
+| `GUARDIAN_BASE_URL` | 4 | required, no default; falls back to `GUARDIAN_BASE` |
 | `GUARDIAN_MODEL` | 4 | falls back through `OLLAMA_MODEL`, then `""` |
 | `H3_PROMPT_MODEL` | 1 | "Huihui-Qwen3.5-9B-abliterated" |
 | `HF_LORA_TOKEN` | 2 | "" |

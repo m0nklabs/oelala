@@ -11,7 +11,7 @@ Endpoints (llama_cpp_guardian):
   POST /admin/load    → force-reload the pinned model
 
 Config (via environment):
-  GUARDIAN_BASE_URL : Base URL (default: http://localhost:11434)
+  GUARDIAN_BASE_URL : Base URL (required; GUARDIAN_BASE is accepted as fallback)
   GUARDIAN_API_KEY  : Bearer token for /admin/* endpoints
 """
 
@@ -48,12 +48,18 @@ class GuardianVRAMClient:
         timeout: float = 10.0,
     ) -> None:
         self.base_url = (
-            base_url or os.getenv("GUARDIAN_BASE_URL", "http://localhost:11434")
+            (base_url or "").strip()
+            or (os.getenv("GUARDIAN_BASE_URL") or "").strip()
+            or (os.getenv("GUARDIAN_BASE") or "").strip()
         ).rstrip("/")
         self.admin_token = admin_token or os.getenv("GUARDIAN_API_KEY", "")
         self.timeout = timeout
 
-        if not self.admin_token:
+        if not self.base_url:
+            logger.warning(
+                "⚠️ [guardian] GUARDIAN_BASE_URL not set — VRAM management disabled"
+            )
+        elif not self.admin_token:
             logger.warning(
                 "⚠️ [guardian] GUARDIAN_API_KEY not set — VRAM management disabled"
             )
@@ -64,7 +70,7 @@ class GuardianVRAMClient:
 
     @property
     def _enabled(self) -> bool:
-        return bool(self.admin_token)
+        return bool(self.admin_token and self.base_url)
 
     async def unload(self) -> bool:
         """

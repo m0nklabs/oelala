@@ -26,6 +26,7 @@ from generation.prompt_writer.assembly import (  # noqa: E402
     assemble_request,
 )
 from generation.prompt_writer.catalog import (  # noqa: E402
+    select_llm_models,
     select_vision_models,
     select_writer_models,
 )
@@ -1234,6 +1235,26 @@ def test_model_catalogue_without_prefix_or_default_filters_by_markers(monkeypatc
     assert "gpu3-local/qwen/qwen4-35b-a3b" in ids
     assert "gpu3-local/nomic/nomic-embed-text" not in ids
     assert "openrouter/paid/model" not in ids
+
+
+def test_llm_model_catalogue_lists_chat_routes_and_filters_non_chat():
+    models = select_llm_models(
+        [
+            "gpu2-local/qwen/qwen4-35b-a3b",
+            "gpu2-local/nomic/nomic-embed-text",
+            "gpu2-local/tts/voice",
+            "gpu2-local/whisper/large",
+            "openrouter/paid/model",
+        ],
+        "gpu2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
+    )
+    ids = [m["id"] for m in models]
+    assert ids[0] == "gpu2-local/qwen/qwen4-35b-a3b-abliterated@basalt"
+    assert "gpu2-local/qwen/qwen4-35b-a3b" in ids
+    assert "openrouter/paid/model" in ids
+    assert "gpu2-local/nomic/nomic-embed-text" not in ids
+    assert "gpu2-local/tts/voice" not in ids
+    assert "gpu2-local/whisper/large" not in ids
 
 
 def test_context_helpers_are_provider_independent():

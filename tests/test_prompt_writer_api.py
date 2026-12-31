@@ -199,7 +199,14 @@ def test_guardian_models_endpoint_lists_configured_defaults_and_choices(
     monkeypatch.setattr(
         app_module,
         "_available_guardian_model_ids",
-        AsyncMock(return_value=["dummy.test/qwen/qwen4-35b-a3b"]),
+        AsyncMock(
+            return_value=[
+                "dummy.test/qwen/qwen4-35b-a3b",
+                "dummy.test/nomic/nomic-embed-text",
+                "dummy.test/tts/voice",
+                "dummy.test/glm/chat",
+            ]
+        ),
     )
     response = client.get("/guardian/models")
     assert response.status_code == 200
@@ -212,6 +219,12 @@ def test_guardian_models_endpoint_lists_configured_defaults_and_choices(
     assert data["vision"]["default"] == "dummy.test/vision-model"
     assert [m["id"] for m in data["vision"]["models"]][0] == "dummy.test/vision-model"
     assert data["llm"]["default"] == "dummy.test/llm-model"
+    llm_ids = [m["id"] for m in data["llm"]["models"]]
+    assert llm_ids[0] == "dummy.test/llm-model"
+    assert "dummy.test/qwen/qwen4-35b-a3b" in llm_ids
+    assert "dummy.test/glm/chat" in llm_ids
+    assert "dummy.test/nomic/nomic-embed-text" not in llm_ids
+    assert "dummy.test/tts/voice" not in llm_ids
 
 
 # ── /v2/prompt-writer/generate ───────────────────────────────────────────────
@@ -762,14 +775,14 @@ def test_generate_prompt_minimax_h3_forwards_style_and_motion(client, monkeypatc
     assert current in refined_user
 
 
-def test_generate_prompt_minimax_h3_refine_assembly_errors_fall_back(
+def test_generate_prompt_minimax_h3_refine_near_limit_instruction_reaches_llm(
     client, monkeypatch
 ):
     complete = AsyncMock(
         return_value={"content": VALID_T2VA, "finish_reason": "stop", "usage": {}}
     )
     monkeypatch.setattr(app_module, "_guardian_chat_completion", complete)
-    context_overflow = asyncio.run(
+    refined = asyncio.run(
         app_module.generate_prompt_with_llm(
             "A baker opens his shop.",
             "cinematic",
@@ -780,7 +793,14 @@ def test_generate_prompt_minimax_h3_refine_assembly_errors_fall_back(
             duration_s=5.0,
         )
     )
-    assert context_overflow is None
+    assert refined is not None
+    assert refined["prompt"] == VALID_T2VA
+    assert complete.await_count == 1
+    user = complete.call_args.args[0][-1]["content"]
+    brief_part, revision_part = user.split("Revision instruction:\n", 1)
+    assert "Style requested: cinematic" in brief_part
+    assert revision_part.startswith("x" * 1_995)
+
     current_overflow = asyncio.run(
         app_module.generate_prompt_with_llm(
             "x" * 20_001,
@@ -793,7 +813,7 @@ def test_generate_prompt_minimax_h3_refine_assembly_errors_fall_back(
         )
     )
     assert current_overflow is None
-    assert complete.await_count == 0
+    assert complete.await_count == 1
 
 
 def test_generate_prompt_minimax_h3_validates_and_repairs_output(client, monkeypatch):
@@ -959,3 +979,120 @@ def test_guardian_status_reports_the_saved_llm_model(client, monkeypatch):
     data = client.get("/guardian/status").json()
     assert data["configured_model"] == "dummy.test/enhance-saved"
     assert data["model_available"] is True
+
+
+def test_guardian_chat_completion_includes_guardian_error_body(monkeypatch):
+    class _ErrorResponse:
+        status_code = 404
+        text = '{"error": {"message": "model route missing"}}'
+
+        def raise_for_status(self):
+            request = app_module.httpx.Request(
+                "POST", "http://guardian.test.invalid/v1/chat/completions"
+            )
+            raise app_module.httpx.HTTPStatusError(
+                "Not Found", request=request, response=self
+            )
+
+    class _ErrorClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None):
+            return _ErrorResponse()
+
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", _ErrorClient)
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(
+            app_module._guardian_chat_completion(
+                [{"role": "user", "content": "hi"}], "dummy.test/model"
+            )
+        )
+    message = str(raised.value)
+    assert "HTTP 404" in message
+    assert "model route missing" in message
+
+
+def test_guardian_chat_completion_includes_body_on_response_error(monkeypatch):
+    class _BadResponse:
+        status_code = 200
+        text = "<html>upstream gateway error</html>"
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            raise ValueError("not JSON")
+
+    class _BadClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None):
+            return _BadResponse()
+
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", _BadClient)
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(
+            app_module._guardian_chat_completion(
+                [{"role": "user", "content": "hi"}], "dummy.test/model"
+            )
+        )
+    assert "upstream gateway error" in str(raised.value)
+
+
+def test_guardian_chat_completion_requires_a_configured_base(monkeypatch):
+    monkeypatch.setattr(app_module, "GUARDIAN_BASE", "")
+    with pytest.raises(app_module.GuardianConfigurationError) as raised:
+        asyncio.run(
+            app_module._guardian_chat_completion(
+                [{"role": "user", "content": "hi"}], "dummy.test/model"
+            )
+        )
+    assert "GUARDIAN_BASE_URL" in str(raised.value)
+
+
+def test_legacy_h3_generation_surfaces_missing_guardian_base(client, monkeypatch):
+    monkeypatch.setattr(app_module, "GUARDIAN_BASE", "")
+    monkeypatch.setattr(
+        app_module, "_prepare_guardian_inference", AsyncMock(return_value=None)
+    )
+    with pytest.raises(app_module.GuardianConfigurationError) as raised:
+        asyncio.run(
+            app_module.generate_prompt_with_llm(
+                "A baker opens his shop.",
+                None,
+                "expand",
+                False,
+                target_model="minimax_h3",
+                duration_s=5.0,
+            )
+        )
+    assert "GUARDIAN_BASE_URL" in str(raised.value)
+
+
+def test_guardian_status_reports_missing_base_url(client, monkeypatch):
+    monkeypatch.setattr(app_module, "GUARDIAN_BASE", "")
+    data = client.get("/guardian/status").json()
+    assert data["available"] is False
+    assert "GUARDIAN_BASE_URL" in data["error"]
+
+
+def test_guardian_client_disables_vram_calls_without_configured_base(monkeypatch):
+    monkeypatch.delenv("GUARDIAN_BASE_URL", raising=False)
+    monkeypatch.delenv("GUARDIAN_BASE", raising=False)
+    client = guardian_client.GuardianVRAMClient(admin_token="test-token")
+    assert client.base_url == ""
+    assert client._enabled is False

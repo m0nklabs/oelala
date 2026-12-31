@@ -2697,6 +2697,7 @@ Focus on: missing trigger words, strength adjustments, matching LoRAs not yet ac
     max_retries = 3
     retry_delay = 15
     data = None
+    base_url = _require_guardian_base()
 
     for attempt in range(max_retries):
         try:
@@ -2704,7 +2705,7 @@ Focus on: missing trigger words, strength adjustments, matching LoRAs not yet ac
                 timeout=300.0, headers=_guardian_headers()
             ) as client:
                 resp = await client.post(
-                    f"{GUARDIAN_BASE}/v1/chat/completions",
+                    f"{base_url}/v1/chat/completions",
                     json={
                         "model": model,
                         "messages": [
@@ -7936,6 +7937,7 @@ async def caption_image(
         raise HTTPException(status_code=400, detail="File must be an image")
 
     vision_model = _require_vision_model(model)
+    guardian_base = _require_guardian_base()
 
     # Save uploaded file
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -8062,7 +8064,7 @@ async def caption_image(
                     timeout=480.0, headers=_guardian_headers()
                 ) as client:
                     response = await client.post(
-                        f"{GUARDIAN_BASE}/v1/chat/completions",
+                        f"{guardian_base}/v1/chat/completions",
                         json=text_body,
                     )
                     response.raise_for_status()
@@ -8150,7 +8152,7 @@ async def caption_image(
                     timeout=480.0, headers=_guardian_headers()
                 ) as client:
                     response = await client.post(
-                        f"{GUARDIAN_BASE}/v1/chat/completions",
+                        f"{guardian_base}/v1/chat/completions",
                         json=text_body,
                     )
                     response.raise_for_status()
@@ -8580,13 +8582,14 @@ async def refine_caption(
     }
 
     max_retries = 3
+    base_url = _require_guardian_base()
     for attempt in range(max_retries):
         try:
             async with httpx.AsyncClient(
                 timeout=120.0, headers=_guardian_headers()
             ) as client:
                 response = await client.post(
-                    f"{GUARDIAN_BASE}/v1/chat/completions",
+                    f"{base_url}/v1/chat/completions",
                     json=t2t_body,
                 )
                 if response.status_code == 503 and attempt < max_retries - 1:
@@ -8665,6 +8668,7 @@ async def generate_motion_prompt(
         f"{req.prompt.strip()}"
     )
 
+    base_url = _require_guardian_base()
     try:
         import httpx
         from guardian_client import (
@@ -8691,7 +8695,7 @@ async def generate_motion_prompt(
                     timeout=120.0, headers=_guardian_headers()
                 ) as client:
                     resp = await client.post(
-                        f"{GUARDIAN_BASE}/v1/chat/completions", json=t2t_body
+                        f"{base_url}/v1/chat/completions", json=t2t_body
                     )
                     if resp.status_code == 503 and attempt < max_retries - 1:
                         logger.info(
@@ -8752,18 +8756,41 @@ async def generate_motion_prompt(
 # Prompt Enhancement with Local LLM (Guardian proxy)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Guardian proxy configuration (llama_cpp_guardian at localhost:11434)
-# Env var priority: GUARDIAN_BASE_URL (matches guardian_client.py) > GUARDIAN_BASE
+# Guardian proxy configuration
+# Env var priority: GUARDIAN_BASE_URL (matches guardian_client.py) > GUARDIAN_BASE.
+# No default host is committed; callers get an actionable 503 when it is unset.
 # The legacy OLLAMA_BASE / OLLAMA_MODEL fallbacks and /ollama/status alias were
 # removed; Guardian is the single LLM gateway (no live deployment used OLLAMA_*).
-GUARDIAN_BASE = os.getenv(
-    "GUARDIAN_BASE_URL",
-    os.getenv("GUARDIAN_BASE", "http://localhost:11434"),
+GUARDIAN_BASE = (
+    (os.getenv("GUARDIAN_BASE_URL") or "").strip()
+    or (os.getenv("GUARDIAN_BASE") or "").strip()
 ).rstrip("/")
 GUARDIAN_MODEL = os.getenv("GUARDIAN_MODEL", "")  # Pinned model in Guardian config
 GUARDIAN_API_KEY = os.getenv(
     "GUARDIAN_API_KEY", ""
 )  # Bearer token for Guardian inference
+
+
+class GuardianConfigurationError(RuntimeError):
+    """Raised when the Guardian base URL is missing from deployment configuration."""
+
+
+def _require_guardian_base() -> str:
+    if not GUARDIAN_BASE:
+        raise GuardianConfigurationError(
+            "Guardian is not configured. Set GUARDIAN_BASE_URL (or "
+            "GUARDIAN_BASE) to the Guardian base URL."
+        )
+    return GUARDIAN_BASE
+
+
+@app.exception_handler(GuardianConfigurationError)
+async def guardian_configuration_error_handler(
+    request: Request, exc: GuardianConfigurationError
+):
+    logger.error(f"❌ {exc}")
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
 
 # Prompt-writing LLM for the H3 Writer (served via Guardian; verified Qwen 4
 # Abliterated via the Basalt engine). Override with H3_PROMPT_MODEL.
@@ -9003,7 +9030,7 @@ async def _pick_scene_values(
             timeout=_SCENE_PICK_TIMEOUT_S, headers=_guardian_headers()
         ) as client:
             response = await client.post(
-                f"{GUARDIAN_BASE}/v1/chat/completions", json=body
+                f"{_require_guardian_base()}/v1/chat/completions", json=body
             )
             response.raise_for_status()
             message = response.json()["choices"][0]["message"]
@@ -9067,6 +9094,18 @@ def _require_vision_model(model_override: Optional[str] = None) -> str:
     return vision_model
 
 
+def _guardian_response_excerpt(response: Any, limit: int = 500) -> str:
+    """Collapse a Guardian response body into a short single-line excerpt."""
+    try:
+        text = getattr(response, "text", "") or ""
+    except Exception:  # noqa: BLE001 - diagnostic helper must never raise
+        return ""
+    collapsed = " ".join(str(text).split())
+    if len(collapsed) > limit:
+        return collapsed[:limit] + "…"
+    return collapsed
+
+
 async def _guardian_chat_completion(
     messages: List[dict],
     model: str,
@@ -9093,13 +9132,15 @@ async def _guardian_chat_completion(
     max_retries = 3
     retry_delay = 15
     last_error: Optional[Exception] = None
+    base_url = _require_guardian_base()
     for attempt in range(max_retries):
+        response = None
         try:
             async with httpx.AsyncClient(
                 timeout=timeout, headers=_guardian_headers()
             ) as client:
                 response = await client.post(
-                    f"{GUARDIAN_BASE}/v1/chat/completions", json=body
+                    f"{base_url}/v1/chat/completions", json=body
                 )
             if response.status_code in (502, 503, 504) and attempt < max_retries - 1:
                 logger.info(
@@ -9131,16 +9172,26 @@ async def _guardian_chat_completion(
                 )
                 await asyncio.sleep(retry_delay)
                 continue
-            raise RuntimeError(f"Guardian returned HTTP {status}") from error
+            excerpt = _guardian_response_excerpt(error.response)
+            message = f"Guardian returned HTTP {status}"
+            if excerpt:
+                message += f": {excerpt}"
+            raise RuntimeError(message) from error
         except httpx.ConnectError as error:
             raise RuntimeError("Guardian is not reachable") from error
         except Exception as error:  # noqa: BLE001 - retried below on gateway codes
             last_error = error
             if attempt < max_retries - 1 and any(
-                code in str(error) for code in (502, 503, 504)
+                str(code) in str(error) for code in (502, 503, 504)
             ):
                 await asyncio.sleep(retry_delay)
                 continue
+            excerpt = _guardian_response_excerpt(response)
+            if excerpt and excerpt not in str(error):
+                raise RuntimeError(
+                    f"Guardian response error: {str(error) or type(error).__name__}: "
+                    f"{excerpt}"
+                ) from error
             raise
     raise RuntimeError(f"Guardian request failed: {last_error}")
 
@@ -9262,14 +9313,15 @@ async def _generate_h3_prompt_with_writer(
             if refine_instruction and refine_instruction.strip()
             else "Polish and clarify the prompt while preserving the scene, timeline, speakers, sound and intent."
         )
-        extra_context = [part for part in (style_context, motion_context) if part]
-        if extra_context:
-            instruction += "\n\n" + "\n".join(extra_context)
+        refine_brief = base_input
+        for context in (style_context, motion_context):
+            if context:
+                refine_brief += f"\n\n{context}"
         try:
             assembled = assemble_refinement(
                 {
                     "mode": upstream_mode,
-                    "creative_brief": base_input,
+                    "creative_brief": refine_brief,
                     "duration_seconds": duration,
                     "aspect_ratio": "16:9",
                     "current_prompt": base_input,
@@ -9364,6 +9416,8 @@ async def _generate_h3_prompt_with_writer(
     )
     try:
         generated = await run_prompt_generation(assembled, model, deps)
+    except GuardianConfigurationError:
+        raise
     except Exception as error:  # noqa: BLE001 - caller falls back to template mode
         logger.warning(f"⚠️ H3 Writer prompt generation failed: {error}")
         return None
@@ -9516,6 +9570,7 @@ Generate as JSON."""
     # Retry loop for 503 (Guardian loading model after VRAM free)
     max_retries = 3
     retry_delay = 15  # seconds between retries
+    base_url = _require_guardian_base()
 
     for attempt in range(max_retries):
         try:
@@ -9527,7 +9582,7 @@ Generate as JSON."""
                 headers=_guardian_headers(),
             ) as client:
                 response = await client.post(
-                    f"{GUARDIAN_BASE}/v1/chat/completions",
+                    f"{base_url}/v1/chat/completions",
                     json=llm_request_body,
                 )
 
@@ -9962,10 +10017,11 @@ class PromptWriterGenerateRequest(BaseModel):
 async def _available_guardian_model_ids() -> Optional[List[str]]:
     """List Guardian model ids; None means the listing call itself failed."""
     try:
+        base_url = _require_guardian_base()
         async with httpx.AsyncClient(
             timeout=5.0, headers=_guardian_headers()
         ) as client:
-            response = await client.get(f"{GUARDIAN_BASE}/v1/models")
+            response = await client.get(f"{base_url}/v1/models")
             if response.status_code == 200:
                 data = response.json().get("data", [])
                 return [
@@ -10108,6 +10164,7 @@ async def analyze_vision_content(
 
     max_retries = 3
     retry_delay = 15
+    base_url = _require_guardian_base()
 
     for attempt in range(max_retries):
         try:
@@ -10115,7 +10172,7 @@ async def analyze_vision_content(
                 timeout=480.0, headers=_guardian_headers()
             ) as client:
                 response = await client.post(
-                    f"{GUARDIAN_BASE}/v1/chat/completions",
+                    f"{base_url}/v1/chat/completions",
                     json=vision_request_body,
                 )
 
@@ -10344,6 +10401,7 @@ Generate a compelling video scene as JSON. Include what happens, how things move
 
     max_retries = 3
     retry_delay = 15
+    base_url = _require_guardian_base()
 
     for attempt in range(max_retries):
         try:
@@ -10351,7 +10409,7 @@ Generate a compelling video scene as JSON. Include what happens, how things move
                 timeout=60.0, headers=_guardian_headers()
             ) as client:
                 response = await client.post(
-                    f"{GUARDIAN_BASE}/v1/chat/completions",
+                    f"{base_url}/v1/chat/completions",
                     json=i2v_request_body,
                 )
 
@@ -10499,17 +10557,18 @@ async def guardian_status():
     h3_model = _effective_h3_prompt_model(settings)
     vision_model = _effective_vision_model(settings)
     try:
+        base_url = _require_guardian_base()
         async with httpx.AsyncClient(
             timeout=5.0, headers=_guardian_headers()
         ) as client:
-            response = await client.get(f"{GUARDIAN_BASE}/v1/models")
+            response = await client.get(f"{base_url}/v1/models")
             response.raise_for_status()
             models = response.json().get("data", [])
             model_ids = [m.get("id", "") for m in models]
 
             return {
                 "available": True,
-                "base_url": GUARDIAN_BASE,
+                "base_url": base_url,
                 "configured_model": llm_model,
                 "model_available": llm_model in model_ids,
                 "h3_prompt_model": h3_model,
@@ -10525,7 +10584,7 @@ async def guardian_status():
             "configured_model": llm_model,
             "h3_prompt_model": h3_model,
             "vision_model": vision_model,
-            "error": "Guardian status check failed",
+            "error": str(e) or "Guardian status check failed",
         }
 
 
@@ -10533,6 +10592,7 @@ async def guardian_status():
 async def guardian_models(user: User = Depends(get_current_user)):
     """Return configured Guardian model defaults and filtered UI choices."""
     from generation.prompt_writer.catalog import (
+        select_llm_models,
         select_vision_models,
         select_writer_models,
     )
@@ -10541,6 +10601,7 @@ async def guardian_models(user: User = Depends(get_current_user)):
     available_ids = await _available_guardian_model_ids()
     prompt_default = _effective_h3_prompt_model(settings)
     vision_default = _effective_vision_model(settings)
+    llm_default = _effective_llm_model(settings)
     return {
         "prompt": {
             "default": prompt_default,
@@ -10550,7 +10611,10 @@ async def guardian_models(user: User = Depends(get_current_user)):
             "default": vision_default,
             "models": select_vision_models(available_ids, vision_default),
         },
-        "llm": {"default": _effective_llm_model(settings)},
+        "llm": {
+            "default": llm_default,
+            "models": select_llm_models(available_ids, llm_default),
+        },
     }
 
 

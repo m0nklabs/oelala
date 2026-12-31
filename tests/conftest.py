@@ -12,9 +12,14 @@ operates on a throwaway directory.
 
 import sys
 import tempfile
+import os
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src" / "backend"))
+
+# Guardian has no committed default host; tests provide a dummy base URL unless
+# a test explicitly exercises the missing-configuration path.
+os.environ.setdefault("GUARDIAN_BASE_URL", "http://guardian.test.invalid:11434")
 
 try:
     import face_train_service

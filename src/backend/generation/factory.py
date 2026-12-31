@@ -183,10 +183,16 @@ def create_registry(
         logger.info("👤 face_service not available — skipping face swap adapters")
 
     # ── Caption adapters (Guardian LLM) ─────────────────────────
-    guardian_url = guardian_base_url or os.getenv(
-        "GUARDIAN_BASE_URL",
-        os.getenv("GUARDIAN_BASE", "http://localhost:11434"),
-    )
+    guardian_url = (
+        (guardian_base_url or "").strip()
+        or (os.getenv("GUARDIAN_BASE_URL") or "").strip()
+        or (os.getenv("GUARDIAN_BASE") or "").strip()
+    ).rstrip("/")
+    if not guardian_url:
+        raise ValueError(
+            "Guardian is not configured. Set GUARDIAN_BASE_URL (or "
+            "GUARDIAN_BASE) to the Guardian base URL."
+        )
     from .adapters.local.caption_image import ImageCaptionAdapter
     from .adapters.local.caption_video import VideoCaptionAdapter
 

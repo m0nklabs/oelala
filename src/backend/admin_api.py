@@ -1212,10 +1212,18 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
     if not ADMIN_BYPASS and not user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
 
-    _guardian_base = os.getenv(
-        "GUARDIAN_BASE_URL",
-        os.getenv("GUARDIAN_BASE", "http://localhost:11434"),
+    _guardian_base = (
+        (os.getenv("GUARDIAN_BASE_URL") or "").strip()
+        or (os.getenv("GUARDIAN_BASE") or "").strip()
     ).rstrip("/")
+    if not _guardian_base:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Guardian is not configured. Set GUARDIAN_BASE_URL (or "
+                "GUARDIAN_BASE) to the Guardian base URL."
+            ),
+        )
     defaults = ai_settings.model_defaults()
     settings = ai_settings.merged_settings(
         AI_SETTINGS_FILE, prompt_system_default=DEFAULT_PROMPT_SYSTEM

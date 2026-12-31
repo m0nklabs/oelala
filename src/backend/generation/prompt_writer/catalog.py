@@ -123,3 +123,25 @@ def select_vision_models(
         models.append({"id": model_id, "label": model_label(model_id)})
         seen.add(model_id)
     return models
+
+
+def select_llm_models(
+    available_ids: Iterable[str] | None, default_model: str
+) -> list[dict[str, str]]:
+    """Return Guardian text-model choices, excluding non-chat routes by marker."""
+    models: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if default_model:
+        models.append(
+            {"id": default_model, "label": model_label(default_model) + " (default)"}
+        )
+        seen.add(default_model)
+    for model_id in available_ids or ():
+        if not isinstance(model_id, str) or model_id in seen:
+            continue
+        low = model_id.lower()
+        if any(marker in low for marker in _EXCLUDED_MARKERS):
+            continue
+        models.append({"id": model_id, "label": model_label(model_id)})
+        seen.add(model_id)
+    return models

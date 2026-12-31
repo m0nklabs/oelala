@@ -99,15 +99,21 @@ export default function PromptGeneratorTool({ onSendToTool }) {
     return () => { active = false }
   }, [user])
 
+  const llmModels = useMemo(
+    () => guardianModels?.llm?.models || [],
+    [guardianModels]
+  )
+  const llmDefaultModel = guardianModels?.llm?.default || llmModels[0]?.id || ''
+
   const handleResetDefaults = useCallback(() => {
     const d = resetDefaults()
     setInput(d.input); setStyle(d.style); setEnhanceMode(d.enhanceMode)
     setIncludeNegative(d.includeNegative); setIncludeMotion(d.includeMotion)
     setCameraMotion(d.cameraMotion || '')
-    setNsfwMode(d.nsfwMode); setNsfwIntensity(d.nsfwIntensity); setEnhanceModel(d.enhanceModel)
+    setNsfwMode(d.nsfwMode); setNsfwIntensity(d.nsfwIntensity); setEnhanceModel(llmDefaultModel || d.enhanceModel)
     setTargetModel(d.targetModel || ''); setH3I2v(d.h3I2v || false)
     setSceneMode(d.sceneMode || 'off'); setTemperature(d.temperature ?? 1.2)
-  }, [resetDefaults])
+  }, [resetDefaults, llmDefaultModel])
 
   const h3Models = useMemo(
     () => guardianModels?.prompt?.models || [],
@@ -122,10 +128,21 @@ export default function PromptGeneratorTool({ onSendToTool }) {
     }
   }, [targetIsH3, h3Models, h3DefaultModel, enhanceModel])
 
+  useEffect(() => {
+    if (targetIsH3 || !llmModels.length) return
+    if (!llmModels.some((m) => m.id === enhanceModel)) {
+      setEnhanceModel(llmDefaultModel)
+    }
+  }, [targetIsH3, llmModels, llmDefaultModel, enhanceModel])
+
   // Auto-switch model list when toggling NSFW
+  const legacyModels = useMemo(
+    () => (llmModels.length ? llmModels : (nsfwMode ? NSFW_LLM_MODELS : PROMPT_LLM_MODELS)),
+    [llmModels, nsfwMode]
+  )
   const activeModels = useMemo(
-    () => (targetIsH3 ? h3Models : (nsfwMode ? NSFW_LLM_MODELS : PROMPT_LLM_MODELS)),
-    [targetIsH3, h3Models, nsfwMode]
+    () => (targetIsH3 ? h3Models : legacyModels),
+    [targetIsH3, h3Models, legacyModels]
   )
   // Distinct models currently selectable for comparison, current choice first.
   const compareCandidates = useMemo(() => {
@@ -160,7 +177,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
     setStyle('') // reset style when switching
     // Keep the H3 skill model when an H3 target is selected
     if (targetIsH3) return
-    setEnhanceModel(enabled ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM)
+    setEnhanceModel(llmDefaultModel || (enabled ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM))
   }
 
   const handleTargetModelChange = (value) => {
@@ -168,7 +185,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
     if (value === MINIMAX_H3_TARGET) {
       if (h3DefaultModel) setEnhanceModel(h3DefaultModel)
     } else if (targetIsH3) {
-      setEnhanceModel(nsfwMode ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM)
+      setEnhanceModel(llmDefaultModel || (nsfwMode ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM))
     }
   }
 
