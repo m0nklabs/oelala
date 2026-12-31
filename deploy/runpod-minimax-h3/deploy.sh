@@ -21,7 +21,7 @@
 # Requires:
 #   - docker (logged into ghcr.io)
 #   - python3 + httpx (pip install httpx)
-#   - RUNPOD_API_KEY in ../../.env or environment
+#   - RUNPOD_API_KEY in OELALA_ENV_FILE (when set), ../../.env, or environment
 # ============================================================
 
 set -euo pipefail
@@ -56,13 +56,32 @@ for arg in "$@"; do
     esac
 done
 
+# ---- Resolve env file ----
+# Same precedence as the backend's app.py:resolve_env_file(): an explicit OELALA_ENV_FILE
+# wins, otherwise the checkout's own .env. A missing override is an error, never a fallback.
+# python3's os.path.expanduser matches the backend's Path.expanduser(), including ~user paths.
+if [[ -n "${OELALA_ENV_FILE:-}" ]]; then
+    ENV_FILE=$(python3 -c 'import os, sys; print(os.path.expanduser(sys.argv[1]))' "$OELALA_ENV_FILE")
+    if [[ ! -f "$ENV_FILE" ]]; then
+        echo "❌ OELALA_ENV_FILE points to a missing file: $ENV_FILE"
+        exit 1
+    fi
+fi
+
 # ---- Load RunPod API key ----
+# Real environment variables win over the file, matching the backend's load_dotenv.
 if [[ -z "${RUNPOD_API_KEY:-}" ]] && [[ -f "$ENV_FILE" ]]; then
-    RUNPOD_API_KEY=$(grep -E '^RUNPOD_API_KEY=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'")
+    RUNPOD_API_KEY=$(grep -E '^RUNPOD_API_KEY=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'" || true)
 fi
 if [[ -z "${RUNPOD_API_KEY:-}" ]]; then
     echo "❌ RUNPOD_API_KEY not found in environment or $ENV_FILE"
     exit 1
+fi
+# Step 6 runs as a subprocess and resolves the same env file. Export the key and an explicit
+# override so the endpoint-defaults step sees them in one run.
+export RUNPOD_API_KEY
+if [[ -n "${OELALA_ENV_FILE:-}" ]]; then
+    export OELALA_ENV_FILE="$ENV_FILE"
 fi
 
 # ---- Validate template/endpoint IDs ----
@@ -139,14 +158,20 @@ echo "✅ Pushed :latest"
 echo ""
 echo "🔄 Step 5/6: Updating RunPod template ${TEMPLATE_ID} → ${FULL_IMAGE}..."
 
-HF_LORA_TOKEN=$(grep -E '^HF_LORA_TOKEN=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'") || true
+HF_LORA_TOKEN=""
+if [[ -f "$ENV_FILE" ]]; then
+    HF_LORA_TOKEN=$(grep -E '^HF_LORA_TOKEN=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'" || true)
+fi
 if [[ -z "${HF_LORA_TOKEN:-}" ]]; then
     HF_ENV_STR=""
 else
     HF_ENV_STR="{ key: \"HF_TOKEN\", value: \"${HF_LORA_TOKEN}\" },"
 fi
 
-CIVITAI_TOKEN=$(grep -E '^CIVITAI_TOKEN=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'") || true
+CIVITAI_TOKEN=""
+if [[ -f "$ENV_FILE" ]]; then
+    CIVITAI_TOKEN=$(grep -E '^CIVITAI_TOKEN=' "$ENV_FILE" | cut -d= -f2- | tr -d '"' | tr -d "'" || true)
+fi
 if [[ -z "${CIVITAI_TOKEN:-}" ]]; then
     CIVITAI_ENV_STR=""
 else

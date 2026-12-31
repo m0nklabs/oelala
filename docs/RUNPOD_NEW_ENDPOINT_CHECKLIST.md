@@ -7,7 +7,10 @@
 ## Pre-requisites
 
 - [ ] GHCR login: `docker login ghcr.io` (use PAT with `write:packages`)
-- [ ] RunPod API key available in `.env` as `RUNPOD_API_KEY`
+- [ ] RunPod API key available as `RUNPOD_API_KEY` in the deployment env file:
+  `OELALA_ENV_FILE` when set, otherwise the checkout's `.env` (same precedence as the backend).
+  For a shared/sibling env file, prefix the deploy command with
+  `OELALA_ENV_FILE=/path/to/shared.env`.
 - [ ] Container registry auth ID on RunPod for GHCR (current: `cmmbssf3a00anky07egrtupgt`)
 
 ## Step 1: Create Deployment Files
@@ -36,7 +39,8 @@ Create `deploy/runpod-{name}/` with three files:
 - [ ] Set `CACHE_DATE` arg to bust Docker cache when needed
 
 ### deploy.sh
-- [ ] Loads `RUNPOD_API_KEY` from `.env`
+- [ ] Loads `RUNPOD_API_KEY` from `OELALA_ENV_FILE` when set (failing clearly if it is missing),
+  otherwise `.env` or the ambient environment
 - [ ] Generates dated version tag: `$(date +%Y%m%d-%H%M%S)`
 - [ ] Builds Docker image
 - [ ] Tags with both `:latest` AND `:{dated-tag}`
@@ -51,6 +55,11 @@ Create `deploy/runpod-{name}/` with three files:
 cd deploy/runpod-{name}
 ./deploy.sh
 ```
+
+> **Env file override**: the deploy scripts resolve the env file like the backend
+> (`OELALA_ENV_FILE` when set, otherwise the checkout's `.env`). If the deployment env file is a
+> sibling of the checkout, run `OELALA_ENV_FILE=/path/to/shared.env ./deploy.sh`; `deploy.sh`
+> exports the key and override to the endpoint-defaults step.
 
 > **⚠️ CRITICAL**: You MUST push the image BEFORE creating the template/endpoint.
 > RunPod tries to pull the image when a worker spins up. If the image doesn't exist
@@ -138,7 +147,7 @@ result = await _submit_to_runpod(
 ```
 
 ### 5b. Environment variables
-Add to `.env`:
+Add to the env file the backend uses (`.env`, or the file named by `OELALA_ENV_FILE`):
 ```
 RUNPOD_{NAME}_ENDPOINT_ID={endpoint-id}
 RUNPOD_{NAME}_TEMPLATE_ID={template-id}
@@ -149,7 +158,8 @@ RUNPOD_{NAME}_TEMPLATE_ID={template-id}
 sudo systemctl restart oelala-backend
 ```
 
-> **⚠️ CRITICAL**: The backend reads `.env` via systemd's `EnvironmentFile`.
+> **⚠️ CRITICAL**: The backend reads its env file via systemd's `EnvironmentFile` (or
+> `OELALA_ENV_FILE`).
 > Changes to `.env` are NOT picked up until the service is restarted.
 > Verify with: `sudo cat /proc/$(pgrep -f "uvicorn app:app" | tail -1)/environ | tr '\0' '\n' | grep RUNPOD_{NAME}`
 

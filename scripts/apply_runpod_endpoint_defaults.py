@@ -26,6 +26,18 @@ from runpod_defaults import RUNPOD_ENDPOINT_DEFAULTS  # noqa: E402
 GRAPHQL_URL = "https://api.runpod.io/graphql"
 
 
+def resolve_env_file() -> Path:
+    """Return the env file this checkout should load.
+
+    Mirrors ``app.py:resolve_env_file()``: ``OELALA_ENV_FILE`` wins when set, otherwise
+    the file sits at the root of this checkout.
+    """
+    override = os.getenv("OELALA_ENV_FILE")
+    if override:
+        return Path(override).expanduser()
+    return ROOT / ".env"
+
+
 def load_env_file(path: Path) -> None:
     """Load simple KEY=VALUE pairs without overriding existing environment."""
     if not path.exists():
@@ -111,7 +123,15 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    load_env_file(ROOT / ".env")
+    env_file = resolve_env_file()
+    if env_file.is_file():
+        load_env_file(env_file)
+    elif os.getenv("OELALA_ENV_FILE"):
+        print(
+            f"OELALA_ENV_FILE points to a missing file: {env_file}",
+            file=sys.stderr,
+        )
+        return 1
     selected = args.profile or list(RUNPOD_ENDPOINT_DEFAULTS)
 
     if args.dry_run:
