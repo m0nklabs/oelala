@@ -1409,6 +1409,31 @@
   usage_notes: "Vagina anatomy LoRA for MiniMax-H3 FL2VA, single-stage, 20 epochs."
   last_checked: "2026-08-23"
 
+- filename: "minimax-h3/MMH3_AllInOne-000004.comfy.safetensors"
+  display_name: "Deepthroat/Facefuck All-In-One (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "Civitaiwolfxx"
+  version: "Minimax H3 - v0.1"
+  source_url: "https://civitai.com/models/2023407"
+  civitai_model_id: 2023407
+  trigger_words: []
+  trigger_mode: "natural_language"
+  trigger_examples:
+    - "a woman is kneeling in front of a man, his penis is out, he is grabbing her head with his hand, she is looking up at him, he is face fucking her, he thrusts his hips back and forth moving the penis inside her mouth, she reacts to each thrust by frowning and closes her eyes, pov view, ultra close-up"
+  recommended_strength: 1.0
+  strength_range: [0.7, 1.2]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2v"]
+  usage_notes: >
+    MiniMax H3 v0.1 ("beta") variant of the Wan 2.2 deepthroat/face-fuck LoRA
+    (model 2023407): the author reused the Wan 2.2 I2V-14B dataset for MiniMax
+    H3 training (audio not always great). Natural-language prompts, no trigger
+    words; works with or without a man present in the initial image;
+    single-stage H3 LoRA. Installed 2026-12-31 from the public HF mirror
+    (SHA-256 verified identical to Civitai).
+  last_checked: "2026-12-31"
+
 # ─── Krea 2 LoRAs ────────────────────────────────────────────────────────────
 
 - filename: "krea2/snofs_krea_v1_4.safetensors"
