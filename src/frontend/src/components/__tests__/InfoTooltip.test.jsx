@@ -7,7 +7,7 @@ import InfoTooltip from '../InfoTooltip'
 describe('InfoTooltip', () => {
   it('exposes its tooltip text to focus and aria-describedby', () => {
     render(<InfoTooltip text="Helpful detail" />)
-    const trigger = screen.getByRole('img', { name: 'More information' })
+    const trigger = screen.getByRole('button', { name: 'More information' })
     const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
 
     expect(trigger.tabIndex).toBe(0)
@@ -29,12 +29,12 @@ describe('InfoTooltip', () => {
   it('honors a custom accessible name', () => {
     render(<InfoTooltip text="Limits apply" ariaLabel="Reference limits" />)
 
-    expect(screen.getByRole('img', { name: 'Reference limits' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reference limits' })).toBeTruthy()
   })
 
   it('keeps the tooltip open on pointer leave while the trigger still has focus', () => {
     render(<InfoTooltip text="Helpful detail" />)
-    const trigger = screen.getByRole('img', { name: 'More information' })
+    const trigger = screen.getByRole('button', { name: 'More information' })
     const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
 
     fireEvent.mouseEnter(trigger)
@@ -49,6 +49,22 @@ describe('InfoTooltip', () => {
     expect(tooltip.style.visibility).toBe('visible')
 
     act(() => trigger.blur())
+    expect(tooltip.style.visibility).toBe('hidden')
+  })
+
+  it('is an interactive button that toggles on click and keyboard activation', () => {
+    render(<InfoTooltip text="Helpful detail" />)
+    const trigger = screen.getByRole('button', { name: 'More information' })
+    const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
+
+    fireEvent.click(trigger)
+    expect(tooltip.style.visibility).toBe('visible')
+    fireEvent.click(trigger)
+    expect(tooltip.style.visibility).toBe('hidden')
+
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    expect(tooltip.style.visibility).toBe('visible')
+    fireEvent.keyDown(trigger, { key: ' ' })
     expect(tooltip.style.visibility).toBe('hidden')
   })
 })

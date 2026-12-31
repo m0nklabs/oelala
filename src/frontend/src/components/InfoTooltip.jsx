@@ -26,6 +26,7 @@ export default function InfoTooltip({
   const [flipped, setFlipped] = useState(false)
   const wrapRef = useRef(null)
   const tipRef = useRef(null)
+  const pointerFocusRef = useRef(false)
   const tipId = useId()
 
   useEffect(() => {
@@ -86,19 +87,34 @@ export default function InfoTooltip({
   return (
     <span
       ref={wrapRef}
-      role="img"
+      role="button"
       tabIndex={0}
       aria-label={ariaLabel}
       aria-describedby={tipId}
+      className="info-tooltip-trigger"
       style={{ position: 'relative', display: 'inline-flex', cursor: 'help', ...style }}
       onMouseEnter={() => setVisible(true)}
       onMouseLeave={() => {
         if (!wrapRef.current?.contains(document.activeElement)) hide()
       }}
-      onFocus={() => setVisible(true)}
+      onPointerDown={() => {
+        pointerFocusRef.current = true
+      }}
+      onFocus={() => {
+        if (!pointerFocusRef.current) setVisible(true)
+        pointerFocusRef.current = false
+      }}
       onBlur={hide}
+      onClick={() => {
+        pointerFocusRef.current = false
+        setVisible((shown) => !shown)
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Escape') hide()
+        else if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          setVisible((shown) => !shown)
+        }
       }}
     >
       <HelpCircle size={size} aria-hidden="true" style={{ opacity: 0.5 }} />

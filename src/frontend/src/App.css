@@ -1928,7 +1928,7 @@ input:checked + .grok-slider:before {
     min-height: 44px;
   }
 
-  .compact-card [role="img"] {
+  .compact-card .info-tooltip-trigger {
     min-width: 44px;
     min-height: 44px;
     align-items: center;
