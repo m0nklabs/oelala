@@ -9113,6 +9113,7 @@ async def _generate_h3_prompt_with_writer(
     temperature: Optional[float],
     llm_seed: Optional[int],
     scene_mode: Optional[str],
+    include_motion: bool = False,
     model: str,
 ) -> Optional[dict]:
     """Generate a MiniMax-H3 prompt through the vendored Writer pipeline."""
@@ -9148,12 +9149,25 @@ async def _generate_h3_prompt_with_writer(
             }
         ]
 
+    style_desc = PROMPT_STYLE_KEYWORDS.get(style, "") if style else ""
+    style_context = (
+        f"Style requested: {style}" + (f" ({style_desc})" if style_desc else "")
+        if style
+        else ""
+    )
+    motion_context = (
+        "Include camera motion/animation descriptions." if include_motion else ""
+    )
+
     if mode == "refine":
         instruction = (
             refine_instruction.strip()
             if refine_instruction and refine_instruction.strip()
             else "Polish and clarify the prompt while preserving the scene, timeline, speakers, sound and intent."
         )
+        extra_context = [part for part in (style_context, motion_context) if part]
+        if extra_context:
+            instruction += "\n\n" + "\n".join(extra_context)
         assembled = assemble_refinement(
             {
                 "mode": upstream_mode,
@@ -9169,11 +9183,10 @@ async def _generate_h3_prompt_with_writer(
         )
     else:
         brief = base_input
-        if style:
-            style_desc = PROMPT_STYLE_KEYWORDS.get(style, "")
-            brief += f"\n\nStyle requested: {style}" + (
-                f" ({style_desc})" if style_desc else ""
-            )
+        if style_context:
+            brief += f"\n\n{style_context}"
+        if motion_context:
+            brief += f"\n\n{motion_context}"
         want_scene = randomize or scene_mode in ("random", "creative")
         if want_scene:
             try:
@@ -9286,6 +9299,7 @@ async def generate_prompt_with_llm(
             temperature=temperature,
             llm_seed=llm_seed,
             scene_mode=scene_mode,
+            include_motion=include_motion,
             model=model_override or _effective_h3_prompt_model(settings),
         )
     model = model_override or _effective_llm_model(settings)
@@ -9867,6 +9881,24 @@ async def prompt_writer_generate(
         normalized = validate_writer_request(req.model_dump())
     except WriterAssemblyError as error:
         raise HTTPException(status_code=400, detail=error.message)
+    requested_model = normalized["model"]
+    if requested_model:
+        from generation.prompt_writer.catalog import select_writer_models
+
+        settings = load_ai_settings()
+        default_model = _effective_h3_prompt_model(settings)
+        if requested_model != default_model:
+            allowed_models = {
+                item["id"]
+                for item in select_writer_models(
+                    await _available_guardian_model_ids(), default_model
+                )
+            }
+            if requested_model not in allowed_models:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The selected prompt model is not available.",
+                )
     request_data = {
         "task": "prompt_writer",
         **normalized,
@@ -10327,6 +10359,7 @@ async def guardian_status():
     """Check Guardian proxy availability and available models"""
 
     settings = load_ai_settings()
+    llm_model = _effective_llm_model(settings)
     h3_model = _effective_h3_prompt_model(settings)
     vision_model = _effective_vision_model(settings)
     try:
@@ -10341,8 +10374,8 @@ async def guardian_status():
             return {
                 "available": True,
                 "base_url": GUARDIAN_BASE,
-                "configured_model": GUARDIAN_MODEL,
-                "model_available": GUARDIAN_MODEL in model_ids,
+                "configured_model": llm_model,
+                "model_available": llm_model in model_ids,
                 "h3_prompt_model": h3_model,
                 "h3_prompt_model_available": h3_model in model_ids,
                 "vision_model": vision_model,
@@ -10353,7 +10386,7 @@ async def guardian_status():
         return {
             "available": False,
             "base_url": GUARDIAN_BASE,
-            "configured_model": GUARDIAN_MODEL,
+            "configured_model": llm_model,
             "h3_prompt_model": h3_model,
             "vision_model": vision_model,
             "error": "Guardian status check failed",

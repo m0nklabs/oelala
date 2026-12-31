@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 
+from ..h3_config import get_h3_config
 from .assembly import (
     AssemblyError,
     ASPECT_RATIOS,
@@ -75,6 +76,12 @@ def validate_sequence(body: dict) -> dict:
                 not isinstance(x, str) for x in c[key]
             ):
                 invalid("Reference assignments must be asset identities.")
+    cfg = get_h3_config()
+    if len(chunks) > cfg.max_scenes:
+        invalid(f"A sequence accepts at most {cfg.max_scenes} chunks.")
+    max_total = cfg.max_scenes * cfg.max_scene_seconds
+    if sum(c["duration"] for c in chunks) > max_total:
+        invalid(f"Sequence total duration cannot exceed {max_total:g} seconds.")
     if not isinstance(state.get("references"), list) or any(
         not isinstance(x, str) for x in state["references"]
     ):

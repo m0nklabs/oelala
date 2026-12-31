@@ -10,6 +10,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from ..h3_config import get_h3_config
 from .assembly import ASPECT_RATIOS
 from .errors import AssemblyError
 
@@ -262,7 +263,7 @@ def parse_user_media_url(url: Any, kind: str) -> tuple[str, str]:
     return expected_folder, filename
 
 
-def _validate_sequence_chunk(item: Any) -> None:
+def _validate_sequence_chunk(item: Any) -> int:
     if isinstance(item, (int, float)) and not isinstance(item, bool):
         duration: Any = item
         instruction = ""
@@ -286,6 +287,7 @@ def _validate_sequence_chunk(item: Any) -> None:
         )
     if not isinstance(instruction, str) or not isinstance(prompt, str):
         raise _invalid("Chunk instructions and prompts must be text.", "chunks")
+    return int(duration)
 
 
 def _validate_duration(value: Any, spec: ModeSpec) -> float | None:
@@ -454,10 +456,16 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
         if isinstance(lyrics, str) and len(lyrics.strip()) > 4000:
             raise _invalid("Lyrics cannot exceed 4,000 characters.", "lyrics")
     if mode == "sequence":
+        cfg = get_h3_config()
         if sequence_instructions is not None and len(sequence_instructions) > 32_000:
             raise _invalid(
                 "Sequence instructions cannot exceed 32,000 characters.",
                 "sequence_instructions",
+            )
+        if refine_instruction and chunks and len(chunks) > 1:
+            raise _invalid(
+                "Refine is available only for a single-chunk sequence.",
+                "chunks",
             )
         first_frames = 0
         last_frames = 0
@@ -481,8 +489,21 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
             raise _invalid("Only one opening frame can be assigned.", "references.role")
         if last_frames > 1:
             raise _invalid("Only one closing frame can be assigned.", "references.role")
+        if chunks and len(chunks) > cfg.max_scenes:
+            raise _invalid(
+                f"A sequence accepts at most {cfg.max_scenes} chunks.", "chunks"
+            )
+        total_duration = 0
         for item in chunks or []:
-            _validate_sequence_chunk(item)
+            total_duration += _validate_sequence_chunk(item)
+        if not chunks:
+            total_duration = int(duration or 0)
+        max_total = cfg.max_scenes * cfg.max_scene_seconds
+        if total_duration > max_total:
+            raise _invalid(
+                f"Sequence total duration cannot exceed {max_total:g} seconds.",
+                "chunks",
+            )
     if mode == "music3_lyrics":
         current_lyrics = (lyrics or "").strip() or base_prompt
         effective_brief = brief if use_music_brief is not False else ""

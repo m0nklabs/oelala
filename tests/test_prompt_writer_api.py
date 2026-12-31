@@ -227,6 +227,11 @@ def test_generate_validates_the_contract(client, monkeypatch, body, fragment):
 def test_generate_submits_the_job_with_user_scope(client, monkeypatch):
     fake_queue = _FakeQueue()
     monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    monkeypatch.setattr(
+        app_module,
+        "_available_guardian_model_ids",
+        AsyncMock(return_value=["dummy.test/qwen4-override", "openrouter/paid/model"]),
+    )
     response = client.post(
         "/v2/prompt-writer/generate",
         json={
@@ -241,7 +246,7 @@ def test_generate_submits_the_job_with_user_scope(client, monkeypatch):
                     "role": "first frame",
                 }
             ],
-            "model": "dummy.test/override",
+            "model": "dummy.test/qwen4-override",
             "refine_instruction": None,
             "base_prompt": None,
         },
@@ -255,7 +260,7 @@ def test_generate_submits_the_job_with_user_scope(client, monkeypatch):
     assert request_data["brief"] == "Continue from the photo."
     assert request_data["duration_s"] == 6.0
     assert request_data["aspect_ratio"] == "9:16"
-    assert request_data["model"] == "dummy.test/override"
+    assert request_data["model"] == "dummy.test/qwen4-override"
     assert request_data["references"][0] == {
         "kind": "image",
         "url": "/user/media/images/a.png",
@@ -265,6 +270,27 @@ def test_generate_submits_the_job_with_user_scope(client, monkeypatch):
         "name": None,
     }
     assert request_data["user_id"] == "user-1"
+
+
+def test_generate_rejects_an_unlisted_model_override(client, monkeypatch):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    monkeypatch.setattr(
+        app_module,
+        "_available_guardian_model_ids",
+        AsyncMock(return_value=["dummy.test/qwen4-override", "openrouter/paid/model"]),
+    )
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={
+            "mode": "h3_video_t2va",
+            "brief": "A baker opens his shop.",
+            "model": "openrouter/paid/model",
+        },
+    )
+    assert response.status_code == 400
+    assert "model" in response.json()["detail"].lower()
+    assert fake_queue.calls == []
 
 
 def test_generate_requires_the_queue(client, monkeypatch):
@@ -503,6 +529,44 @@ def test_generate_prompt_minimax_h3_reports_fallback_on_guardian_failure(
     assert result["negative_prompt"] == ""
 
 
+def test_generate_prompt_minimax_h3_forwards_style_and_motion(client, monkeypatch):
+    complete = AsyncMock(
+        return_value={"content": VALID_T2VA, "finish_reason": "stop", "usage": {}}
+    )
+    monkeypatch.setattr(app_module, "_guardian_chat_completion", complete)
+    asyncio.run(
+        app_module.generate_prompt_with_llm(
+            "A baker opens his shop.",
+            "cinematic",
+            "expand",
+            True,
+            target_model="minimax_h3",
+            duration_s=5.0,
+        )
+    )
+    user = complete.call_args.args[0][-1]["content"]
+    assert "Style requested: cinematic" in user
+    assert "Include camera motion/animation descriptions." in user
+
+    complete.reset_mock()
+    current = "integrated_multimodal_description: [Shot 1] A baker opens his shop."
+    asyncio.run(
+        app_module.generate_prompt_with_llm(
+            current,
+            "anime",
+            "refine",
+            True,
+            refine_instruction="Make it slower.",
+            target_model="minimax_h3",
+            duration_s=5.0,
+        )
+    )
+    refined_user = complete.call_args.args[0][-1]["content"]
+    assert "Style requested: anime" in refined_user
+    assert "Include camera motion/animation descriptions." in refined_user
+    assert current in refined_user
+
+
 # ── Vision helper (multi-image + configured model) ────────────────────────────
 
 
@@ -584,3 +648,33 @@ def test_vision_model_defaults_fall_back_to_env_when_settings_absent(client):
     assert settings["vision_model"] == "dummy.test/vision-model"
     assert app_module._effective_h3_prompt_model() == "dummy.test/h3-model"
     assert app_module._effective_vision_model() == "dummy.test/vision-model"
+
+
+def test_guardian_status_reports_the_saved_llm_model(client, monkeypatch):
+    app_module.save_ai_settings({"llm_model": "dummy.test/enhance-saved"})
+
+    class _StatusAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url):
+            return _FakeResponse(
+                {
+                    "data": [
+                        {"id": "dummy.test/enhance-saved"},
+                        {"id": "dummy.test/vision-model"},
+                        {"id": "dummy.test/h3-model"},
+                    ]
+                }
+            )
+
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", _StatusAsyncClient)
+    data = client.get("/guardian/status").json()
+    assert data["configured_model"] == "dummy.test/enhance-saved"
+    assert data["model_available"] is True

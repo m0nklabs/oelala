@@ -842,6 +842,75 @@ def test_sequence_request_validation_accepts_valid_chunks_and_roles():
     assert normalized["mode"] == "sequence"
 
 
+def test_sequence_refine_rejects_multiple_chunks_but_allows_one():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "sequence",
+                "brief": "x",
+                "chunks": [5, 5, 5],
+                "base_prompt": "[Shot 1] The baker opens the shop.",
+                "refine_instruction": "Make it slower.",
+            }
+        )
+    assert "single-chunk sequence" in raised.value.message.lower()
+    single = validate_writer_request(
+        {
+            "mode": "sequence",
+            "brief": "x",
+            "chunks": [5],
+            "base_prompt": "[Shot 1] The baker opens the shop.",
+            "refine_instruction": "Make it slower.",
+        }
+    )
+    assert single["mode"] == "sequence"
+
+
+def test_sequence_chunk_count_and_total_duration_are_bounded(monkeypatch):
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {"mode": "sequence", "brief": "x", "chunks": [5, 5, 5, 5, 5, 5, 5, 5, 5]}
+        )
+    assert "at most 8 chunks" in raised.value.message.lower()
+    monkeypatch.setenv("H3_SEQUENCE_MAX_SCENES", "2")
+    monkeypatch.setenv("H3_SCENE_MAX_SECONDS", "10")
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request({"mode": "sequence", "brief": "x", "chunks": [15, 15]})
+    assert "total duration" in raised.value.message.lower()
+
+
+def test_sequence_validate_rejects_too_many_chunks():
+    chunks = [
+        {
+            "id": f"chunk-{index}",
+            "duration": 5,
+            "instruction": "",
+            "prompt": "",
+            "additions": [],
+            "exclusions": [],
+        }
+        for index in range(9)
+    ]
+    with pytest.raises(AssemblyError):
+        validate_sequence(
+            {
+                "sequence": {
+                    "version": 1,
+                    "outputFormat": "official",
+                    "brief": "A baker opens his shop.",
+                    "instructions": "Keep it simple.",
+                    "aspectRatio": "16:9",
+                    "chunks": chunks,
+                    "references": [],
+                    "first": None,
+                    "last": None,
+                },
+                "action": "all",
+                "operation_id": "op-1",
+            }
+        )
+
+
 def test_model_catalogue_helpers_keep_the_default_first():
     default = "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt"
     models = select_writer_models(
@@ -1039,6 +1108,42 @@ def test_h3_image_writer_receives_reference_analyses():
     writer_user = fake.calls[0]["messages"][-1]["content"]
     assert "<Picture 1>" in writer_user
     assert "A red square on a white table." in writer_user
+
+
+def test_whitespace_lyrics_fall_back_to_base_prompt():
+    deps, fake = _deps(["New lyrics."])
+    normalized = validate_writer_request(
+        {
+            "mode": "music3_lyrics",
+            "brief": "Brighten the chorus.",
+            "lyrics": "   ",
+            "base_prompt": "[Verse] Hold the line.",
+            "refine_instruction": "Make the chorus brighter.",
+        }
+    )
+    asyncio.run(generate_single("music3_lyrics", normalized, "model-x", deps, "user-1"))
+    user = fake.calls[0]["messages"][-1]["content"]
+    assert "Current Lyrics:\n[Verse] Hold the line." in user
+    assert "Rewrite the Current Lyrics" in user
+
+
+def test_frame_modes_normalize_caller_supplied_roles():
+    result = pipeline._conditional_assets(
+        "h3_video_fl2va",
+        [
+            {"type": "image", "filename": "a.png", "role": "last frame"},
+            {"type": "image", "filename": "b.png", "role": "first frame"},
+        ],
+    )
+    assert result[0]["conditioning"] == "First frame"
+    assert result[0]["role"] == "First frame"
+    assert result[1]["conditioning"] == "Last frame"
+    assert result[1]["role"] == "Last frame"
+    last = pipeline._conditional_assets(
+        "h3_video_l2va",
+        [{"type": "image", "filename": "a.png", "role": "first frame"}],
+    )
+    assert last[0]["role"] == "Last frame"
 
 
 def test_generate_reference_repairs_a_failed_audit_once():

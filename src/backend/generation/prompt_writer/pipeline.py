@@ -271,13 +271,17 @@ def _conditional_assets(
         for asset in result:
             if asset["type"] == "image":
                 asset["conditioning"] = "First frame"
+                asset["role"] = "First frame"
         if mode_id == "h3_video_l2va":
             for asset in result:
                 if asset["type"] == "image":
                     asset["conditioning"] = "Last frame"
+                    asset["role"] = "Last frame"
         elif mode_id == "h3_video_fl2va" and len(result) >= 2:
             result[0]["conditioning"] = "First frame"
+            result[0]["role"] = "First frame"
             result[1]["conditioning"] = "Last frame"
+            result[1]["role"] = "Last frame"
     elif mode_id == "h3_video_reference":
         for asset in result:
             asset["conditioning"] = "Reference"
@@ -326,7 +330,7 @@ def build_assembled_request(
         return assemble_request(body)
 
     if mode_id == "music3_lyrics":
-        current_lyrics = normalized.get("lyrics") or base_prompt or ""
+        current_lyrics = (normalized.get("lyrics") or "").strip() or base_prompt or ""
         instruction = refine_instruction
         use_music_brief = normalized.get("use_music_brief")
         if use_music_brief is None:
