@@ -370,6 +370,23 @@ When touching an area, read its detail-skill:
     JPEG-re-encodes `input.images` to fit (50 MP decode cap); `v2_api` maps genuine size failures to
     HTTP 413 and invalid/undecodable media to HTTP 400 with actionable details. Never add a RunPod
     submit path that bypasses the guard. Evidence: issue #436, 2026-12-31.
+  - **Linked-tree bytes and aliases come from one walk**: `report_model_usage._scan_linked_tree`
+    returns the unique behind-the-links regular-file bytes and the symlinked-weight
+    `(basename, resolved_target)` aliases together; `_weight_inventory(..., aliases_out=...)` fills
+    the alias set during its sizing pass, and `main`/default `classify` reuse both instead of
+    calling `_linked_weight_aliases` again. Keep `seen_dirs`/`seen_files` shared across linked
+    entries, recurse into nested directory symlinks, and keep the walk-count tests (main,
+    classify, nested links, symlinked `--models-root`). Evidence: issue #340, PR #435.
+  - **Audit runtime dir tests**: Python 3.12's `Path.iterdir()` does not route through
+    `os.scandir`, so directory-discovery permission tests must monkeypatch `Path.iterdir`
+    directly; `chmod 000` tests fail under root (CAP_DAC_OVERRIDE). Unreadable default unit dirs
+    now yield NOT-audited/exit 6, never a silent skip. Evidence: issue #337, PR #434.
+  - **Worker-registry checkpoint upgrade order**: When a worker-registry checkpoint is upgraded
+    for a MiniMax-H3 model variant: roll out the HF mirror files and the RunPod worker image WITH
+    the new registry entries BEFORE the backend switches the variant filenames in
+    `comfyui_client.py`; keep the legacy registry entries so in-flight jobs and older backends
+    still resolve the old files. Name backend variants by registry filename, not by version
+    history; the catalog then only needs the new `used_by model_variant` line. Evidence: PR #438.
 
 ## Maintenance
 
