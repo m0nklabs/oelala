@@ -245,6 +245,41 @@ describe('Dashboard Parameters panel resize', () => {
     expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBe('480')
   })
 
+  it('stores the raw default width when Enter resets a viewport-capped width', async () => {
+    localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '700')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 780 })
+    await renderDashboard()
+    const separator = getSeparator()
+    expect(separator.getAttribute('aria-valuenow')).toBe('468')
+
+    separator.focus()
+    fireEvent.keyDown(separator, { key: 'Enter' })
+
+    expect(separator.getAttribute('aria-valuenow')).toBe('468')
+    expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBe('480')
+
+    setViewportWidth(1000)
+    expect(separator.getAttribute('aria-valuenow')).toBe('480')
+    expect(panelWidthStyle(getPanel())).toBe('480px')
+  })
+
+  it('stores the raw default width when double-click resets a viewport-capped width', async () => {
+    localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '700')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 780 })
+    await renderDashboard()
+    const separator = getSeparator()
+    expect(separator.getAttribute('aria-valuenow')).toBe('468')
+
+    fireEvent.doubleClick(separator)
+
+    expect(separator.getAttribute('aria-valuenow')).toBe('468')
+    expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBe('480')
+
+    setViewportWidth(1000)
+    expect(separator.getAttribute('aria-valuenow')).toBe('480')
+    expect(panelWidthStyle(getPanel())).toBe('480px')
+  })
+
   it('restores the stored width on mount', async () => {
     localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '620')
     await renderDashboard()

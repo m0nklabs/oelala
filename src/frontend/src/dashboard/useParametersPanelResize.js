@@ -169,7 +169,17 @@ export function useParametersPanelResize() {
     dragCleanupRef.current = cleanup
   }, [panelWidth, viewportWidth, preference])
 
+  const resetPanelWidth = useCallback(() => {
+    setPreference(PARAMETERS_PANEL_DEFAULT_WIDTH)
+    persistPanelWidth(PARAMETERS_PANEL_DEFAULT_WIDTH)
+  }, [])
+
   const handleResizeKeyDown = useCallback((event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      resetPanelWidth()
+      return
+    }
     const step = event.shiftKey
       ? PARAMETERS_PANEL_KEYBOARD_LARGE_STEP
       : PARAMETERS_PANEL_KEYBOARD_STEP
@@ -187,20 +197,13 @@ export function useParametersPanelResize() {
       case 'End':
         next = maxPanelWidth
         break
-      case 'Enter':
-        next = PARAMETERS_PANEL_DEFAULT_WIDTH
-        break
       default:
         return
     }
     event.preventDefault()
     const clamped = clampPanelWidth(next, viewportWidth)
     if (clamped !== panelWidth) commitPanelWidth(clamped)
-  }, [panelWidth, maxPanelWidth, commitPanelWidth, viewportWidth])
-
-  const resetPanelWidth = useCallback(() => {
-    commitPanelWidth(PARAMETERS_PANEL_DEFAULT_WIDTH)
-  }, [commitPanelWidth])
+  }, [panelWidth, maxPanelWidth, commitPanelWidth, viewportWidth, resetPanelWidth])
 
   return {
     panelWidth,
