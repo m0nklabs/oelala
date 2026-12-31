@@ -778,6 +778,30 @@ def test_music3_request_limits_are_validated_before_queueing():
     assert "4,000" in raised.value.message
 
 
+def test_brief_length_is_bounded_before_queueing():
+    for mode in ("h3_video_t2va", "h3_video_reference", "h3_image", "sequence"):
+        with pytest.raises(AssemblyError) as raised:
+            validate_writer_request({"mode": mode, "brief": "x" * 20_001})
+        assert "20,000" in raised.value.message
+    accepted = validate_writer_request({"mode": "h3_video_t2va", "brief": "x" * 20_000})
+    assert len(accepted["brief"]) == 20_000
+
+
+def test_sequence_generate_rejects_supplied_chunk_prompts():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "sequence",
+                "brief": "A baker opens his shop.",
+                "chunks": [
+                    {"duration": 5, "prompt": "<existing prompt>"},
+                    {"duration": 5},
+                ],
+            }
+        )
+    assert "chunk prompts" in raised.value.message.lower()
+
+
 @pytest.mark.parametrize(
     ("body", "fragment"),
     [
@@ -1276,6 +1300,45 @@ def test_h3_image_brief_rules_match_assembly():
             }
         )
     assert "brief is required" in raised.value.message.lower()
+
+
+def test_h3_image_edit_text_only_refine_does_not_require_images():
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_image_edit",
+            "brief": "",
+            "base_prompt": "Edit <Picture 1> to add a blue scarf.",
+            "refine_instruction": "Make the scarf green.",
+        }
+    )
+    assert normalized["references"] == []
+    deps, fake = _deps(["Edit <Picture 1> to add a green scarf."])
+    result = asyncio.run(
+        generate_single("h3_image_edit", normalized, "model-x", deps, "user-1")
+    )
+    assert result["prompt"] == "Edit <Picture 1> to add a green scarf."
+    user = fake.calls[0]["messages"][-1]["content"]
+    assert "Revise the existing image edit prompt using only the current prompt" in user
+    assert "Current image prompt:\nEdit <Picture 1> to add a blue scarf." in user
+    assert "Requested change:\nMake the scarf green." in user
+    system = fake.calls[0]["messages"][0]["content"]
+    assert "No photos are attached" in system
+
+
+def test_h3_image_edit_still_requires_images_for_creation_and_rejects_missing_tags():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request({"mode": "h3_image_edit", "brief": "Make it blue."})
+    assert "image reference" in raised.value.message.lower()
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "h3_image_edit",
+                "brief": "",
+                "base_prompt": "Edit <Missing Picture 1> to add a scarf.",
+                "refine_instruction": "Make the scarf green.",
+            }
+        )
+    assert "<Missing Picture 1>" in raised.value.message
 
 
 def test_whitespace_lyrics_fall_back_to_base_prompt():

@@ -212,6 +212,15 @@ def test_modes_endpoint_falls_back_when_no_guardian_models_are_listed(
             "kind",
         ),
         ({"mode": "music3", "brief": "x" * 2001}, "2,000"),
+        ({"mode": "h3_video_t2va", "brief": "x" * 20001}, "20,000"),
+        (
+            {
+                "mode": "sequence",
+                "brief": "x",
+                "chunks": [{"duration": 5, "prompt": "old prompt"}],
+            },
+            "chunk prompts",
+        ),
         ({"mode": "sequence", "brief": "x", "chunks": [20]}, "whole number"),
     ],
 )
@@ -270,6 +279,25 @@ def test_generate_submits_the_job_with_user_scope(client, monkeypatch):
         "name": None,
     }
     assert request_data["user_id"] == "user-1"
+
+
+def test_generate_accepts_image_edit_text_only_refine(client, monkeypatch):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={
+            "mode": "h3_image_edit",
+            "brief": "",
+            "base_prompt": "Edit <Picture 1> to add a blue scarf.",
+            "refine_instruction": "Make the scarf green.",
+        },
+    )
+    assert response.status_code == 200
+    request_data, _user_id = fake_queue.calls[0]
+    assert request_data["references"] == []
+    assert request_data["base_prompt"] == "Edit <Picture 1> to add a blue scarf."
+    assert request_data["refine_instruction"] == "Make the scarf green."
 
 
 def test_generate_rejects_an_unlisted_model_override(client, monkeypatch):

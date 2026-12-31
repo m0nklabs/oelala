@@ -299,6 +299,18 @@ def _validate_sequence_chunk(item: Any) -> int:
     return int(duration)
 
 
+def _reject_missing_media_tag(text: str, label: str) -> None:
+    if not isinstance(text, str) or not text:
+        return
+    missing_media = _MISSING_MEDIA_TAG.search(text)
+    if missing_media:
+        raise _invalid(
+            f"{missing_media.group(0)} refers to removed or unavailable media. "
+            f"Replace or remove this tag in the {label}.",
+            "references",
+        )
+
+
 def _validate_reference_tags_in_request(
     mode: str,
     normalized_references: list[dict[str, Any]],
@@ -317,13 +329,7 @@ def _validate_reference_tags_in_request(
     for text, label in texts:
         if not isinstance(text, str) or not text:
             continue
-        missing_media = _MISSING_MEDIA_TAG.search(text)
-        if missing_media:
-            raise _invalid(
-                f"{missing_media.group(0)} refers to removed or unavailable media. "
-                f"Replace or remove this tag in the {label}.",
-                "references",
-            )
+        _reject_missing_media_tag(text, label)
         if mode == "h3_video_reference" and label == "Current prompt":
             continue
         missing = sorted(canonical_reference_tags(text) - available)
@@ -366,6 +372,8 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(brief, str):
         raise _invalid("brief is required.", "brief")
     brief = brief.strip()
+    if mode != "music3" and len(brief) > 20_000:
+        raise _invalid("brief cannot exceed 20,000 characters.", "brief")
     refine_instruction = data.get("refine_instruction")
     if refine_instruction is not None and not isinstance(refine_instruction, str):
         raise _invalid("refine_instruction must be text or null.", "refine_instruction")
@@ -380,18 +388,17 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     if not brief:
         lyrics_mode = mode == "music3_lyrics"
         raw_references = data.get("references")
-        image_describe = mode == "h3_image" and (
-            bool(refine_instruction and base_prompt)
-            or (
-                isinstance(raw_references, list)
-                and any(
-                    isinstance(item, dict) and item.get("kind") == "image"
-                    for item in raw_references
-                )
-            )
+        has_image_reference = isinstance(raw_references, list) and any(
+            isinstance(item, dict) and item.get("kind") == "image"
+            for item in raw_references
         )
+        image_refine = mode in {"h3_image", "h3_image_edit"} and bool(
+            refine_instruction and base_prompt
+        )
+        image_describe = mode == "h3_image" and has_image_reference
         if not (
             (lyrics_mode and (base_prompt or refine_instruction or data.get("lyrics")))
+            or image_refine
             or image_describe
         ):
             raise _invalid("brief is required.", "brief")
@@ -472,20 +479,29 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
             f"{spec.label} accepts at most {spec.max_total} reference(s) in total.",
             "references",
         )
-    if counts["image"] < spec.requires_images:
+    text_only_image_revision = (
+        mode == "h3_image_edit"
+        and bool(refine_instruction and base_prompt)
+        and not normalized_references
+    )
+    if counts["image"] < spec.requires_images and not text_only_image_revision:
         raise _invalid(
             f"{spec.label} requires {spec.requires_images} image reference(s).",
             "references",
         )
-    tag_texts = [
-        (brief, "Creative brief"),
-        (refine_instruction, "Revision instruction"),
-    ]
-    if mode == "h3_video_reference":
-        tag_texts.append((base_prompt, "Current prompt"))
-    elif mode in {"h3_image", "h3_image_edit"}:
-        tag_texts.append((base_prompt, "Current prompt"))
-    _validate_reference_tags_in_request(mode, normalized_references, tag_texts)
+    if text_only_image_revision:
+        _reject_missing_media_tag(base_prompt, "Current prompt")
+        _reject_missing_media_tag(refine_instruction, "Revision instruction")
+    else:
+        tag_texts = [
+            (brief, "Creative brief"),
+            (refine_instruction, "Revision instruction"),
+        ]
+        if mode == "h3_video_reference":
+            tag_texts.append((base_prompt, "Current prompt"))
+        elif mode in {"h3_image", "h3_image_edit"}:
+            tag_texts.append((base_prompt, "Current prompt"))
+        _validate_reference_tags_in_request(mode, normalized_references, tag_texts)
 
     extra: dict[str, Any] = {}
     lyrics = data.get("lyrics")
@@ -561,6 +577,14 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
             total_duration += _validate_sequence_chunk(item)
         if not chunks:
             total_duration = _validate_sequence_chunk(duration)
+        if not refine_instruction:
+            for item in chunks or []:
+                if isinstance(item, dict) and item.get("prompt", "").strip():
+                    raise _invalid(
+                        "Chunk prompts cannot be supplied when generating a Sequence; "
+                        "remove them or use refine_instruction with base_prompt.",
+                        "chunks",
+                    )
         max_total = cfg.max_scenes * cfg.max_scene_seconds
         if total_duration > max_total:
             raise _invalid(
