@@ -6162,8 +6162,12 @@ def _capture_timed_out(stderr: str) -> bool:
 
 
 def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[int, str, str, bool]:
-    """Run ``git grep`` with a bounded capture; see ``_run_capture_bounded``."""
-    return _run_capture_bounded(argv, limit, timeout)
+    """Run ``git grep`` with a bounded capture; see ``_run_capture_bounded``.
+
+    ``-z`` prints paths verbatim, so non-UTF-8 names must decode with ``surrogateescape``
+    (like the git inventories) to keep naming the real file instead of U+FFFD.
+    """
+    return _run_capture_bounded(argv, limit, timeout, errors="surrogateescape")
 
 
 def scan_repos(
@@ -6396,6 +6400,9 @@ def scan_repos(
                     "--color=never",
                     "-I",
                     "--line-number",
+                    # NUL-separate the fields (`path\0lineno\0match`): plain `path:lineno:match`
+                    # splits a tracked path containing ':' (notes:old.md) at the wrong colon.
+                    "-z",
                     # --untracked alone still skips .gitignore'd files; a gitignored .env can
                     # hold the only reference.
                     "--untracked",
@@ -6542,14 +6549,14 @@ def scan_repos(
                 }
             )
             continue
-        for line in out_text.splitlines():
-            # git grep --line-number emits "path:lineno:match"; the number is worth keeping.
-            parts = line.split(":", 2)
-            if len(parts) == 3:
-                location, lineno, text = parts
-                number = int(lineno) if lineno.isdigit() else 0
-            else:
-                location, number, text = parts[0], 0, ""
+        # `git grep --line-number -z` emits `path\0lineno\0match\n` per hit, with the path
+        # verbatim: colons and even newlines in it stay part of the path instead of colliding
+        # with the line-number field.
+        for record in re.finditer(r"([^\0]+)\0([^\0]*)\0([^\n]*)\n?", out_text):
+            location, lineno, text = record.groups()
+            # CRLF files keep the CR before ``\n``; splitlines() used to drop it with the break.
+            text = text.rstrip("\r")
+            number = int(lineno) if lineno.isdigit() else 0
             # `git grep --fixed-strings` is a plain substring match, so a needle of /srv/old
             # also hits /srv/old-loop. The boundary test is what makes the finding real.
             if not _matches(text, needle):

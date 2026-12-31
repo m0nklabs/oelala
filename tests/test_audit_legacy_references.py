@@ -277,6 +277,78 @@ def test_scan_repos_uses_git_grep(tmp_path):
     assert "notes.md" in hits[0]["file"]
 
 
+def test_scan_repos_parses_colon_containing_paths(tmp_path):
+    """A tracked path containing `:` must not be split at the wrong colon (issue #345)."""
+    repo = _repo_with_commit(tmp_path / "repo")
+    colon_file = _write(
+        repo / "notes:old.md", f"first line\nthe old tree lives at {NEEDLE} again\n"
+    )
+    colon_dir_file = _write(
+        repo / "dir:with:colons" / "ref:old.md",
+        f"see {NEEDLE}:12: trailing note\n",
+    )
+    # A path with `:<digits>:` in it defeats any attempt to find the line-number field by
+    # scanning for that pattern in plain `path:lineno:match` output.
+    digits_colon_file = _write(repo / "chapter:12:notes.md", f"also {NEEDLE}\n")
+    _git(repo, "add", ".")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    found = {hit["file"]: hit for hit in hits if not hit.get("status")}
+    assert set(found) == {
+        str(colon_file),
+        str(colon_dir_file),
+        str(digits_colon_file),
+    }, hits
+    assert found[str(colon_file)]["line"] == 2, found[str(colon_file)]
+    assert found[str(colon_file)]["text"] == f"the old tree lives at {NEEDLE} again"
+    assert found[str(colon_dir_file)]["line"] == 1, found[str(colon_dir_file)]
+    assert found[str(colon_dir_file)]["text"] == f"see {NEEDLE}:12: trailing note"
+    assert found[str(digits_colon_file)]["line"] == 1, found[str(digits_colon_file)]
+    assert found[str(digits_colon_file)]["text"] == f"also {NEEDLE}"
+
+
+def test_scan_repos_keeps_a_newline_in_a_tracked_path(tmp_path):
+    """`-z` prints paths verbatim, so a newline in a path must not split the record."""
+    repo = _repo_with_commit(tmp_path / "repo")
+    weird = _write(repo / "a\nb" / "ref.md", f"see {NEEDLE}\n")
+    _git(repo, "add", ".")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    found = [hit for hit in hits if not hit.get("status")]
+    assert found == [{"file": str(weird), "line": 1, "text": f"see {NEEDLE}"}], found
+
+
+def test_scan_repos_reports_a_non_utf8_path_verbatim(tmp_path):
+    """`git grep -z` prints non-UTF-8 path bytes raw; decoding must not replace them."""
+    repo = _repo_with_commit(tmp_path / "repo")
+    raw = os.fsencode(str(repo)) + b"/caf\xe9:old.md"
+    with open(raw, "wb") as handle:
+        handle.write(f"see {NEEDLE}\n".encode())
+    _git(repo, "add", ".")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    found = [hit for hit in hits if not hit.get("status")]
+    assert found == [
+        {"file": os.fsdecode(raw), "line": 1, "text": f"see {NEEDLE}"}
+    ], found
+
+
+def test_scan_repos_strips_cr_from_a_crlf_match(tmp_path):
+    """A CRLF file's match text must not keep the trailing CR that splitlines() dropped."""
+    repo = _repo_with_commit(tmp_path / "repo")
+    crlf = repo / "crlf.md"
+    crlf.write_bytes(f"first\r\nsee {NEEDLE}\r\n".encode())
+    _git(repo, "add", ".")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    found = [hit for hit in hits if not hit.get("status")]
+    assert found == [{"file": str(crlf), "line": 2, "text": f"see {NEEDLE}"}], found
+
+
 def test_repository_hits_name_the_full_checkout_path(tmp_path):
     """Two checkouts with the same basename must be tellable apart in the report."""
     repos = tmp_path / "repos"
@@ -4268,6 +4340,51 @@ def test_cli_reports_a_non_utf8_symlink_without_crashing(tmp_path):
     assert "Traceback" not in completed.stderr
     assert "reference(s) found" in completed.stdout
     assert "bad-" in completed.stdout
+
+
+def test_cli_reports_a_non_utf8_colon_path_without_crashing(tmp_path):
+    """The output boundary sanitises surrogates from a verbatim grep path (text and JSON)."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repo = _repo_with_commit(tmp_path / "repo")
+    raw = os.fsencode(str(repo)) + b"/caf\xe9:old.md"
+    with open(raw, "wb") as handle:
+        handle.write(f"see {old}\n".encode())
+    _git(repo, "add", ".")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    args = [
+        "--path",
+        str(old),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--home",
+        str(empty),
+        "--no-crontab",
+    ]
+
+    text_run = _run_cli(*args)
+    assert text_run.returncode == 1, (text_run.returncode, text_run.stdout, text_run.stderr)
+    assert "Traceback" not in text_run.stderr
+    assert "reference(s) found" in text_run.stdout
+    assert "caf" in text_run.stdout
+    assert all(not 0xD800 <= ord(char) <= 0xDFFF for char in text_run.stdout)
+
+    json_run = _run_cli(*args, "--json")
+    assert json_run.returncode == 1, (json_run.returncode, json_run.stdout, json_run.stderr)
+    assert "Traceback" not in json_run.stderr
+    assert all(not 0xD800 <= ord(char) <= 0xDFFF for char in json_run.stdout)
+    report = json.loads(json_run.stdout)
+    hits = [hit for hit in report["repos"] if not hit.get("status")]
+    assert len(hits) == 1, report
+    assert hits[0]["line"] == 1
+    assert "caf" in hits[0]["file"] and hits[0]["file"].endswith(":old.md")
 
 
 def test_cli_prints_a_non_utf8_note_without_crashing(tmp_path):
