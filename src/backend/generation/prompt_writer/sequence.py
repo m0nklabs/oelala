@@ -15,6 +15,7 @@ from .assembly import (
 )
 from .errors import ModelError
 from .guides import guide_for_mode
+from .modes import MAX_CHUNK_INSTRUCTION_CHARS, MAX_CHUNK_PROMPT_CHARS
 from .sequence_plan import interval_context
 from .sequence_continuity import (
     NOTE_REQUEST,
@@ -67,6 +68,10 @@ def validate_sequence(body: dict) -> dict:
             invalid("Chunk duration must be between 1 and 15 seconds.")
         if any(not isinstance(c.get(k), str) for k in ("instruction", "prompt")):
             invalid("Chunk instructions and prompts must be text.")
+        if len(c["instruction"]) > MAX_CHUNK_INSTRUCTION_CHARS:
+            invalid("Chunk instructions cannot exceed 8,000 characters.")
+        if len(c["prompt"]) > MAX_CHUNK_PROMPT_CHARS:
+            invalid("Chunk prompts cannot exceed 32,000 characters.")
         if "attention" in c and (
             not isinstance(c["attention"], str) or len(c["attention"]) > 8000
         ):

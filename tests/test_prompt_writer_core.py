@@ -850,6 +850,71 @@ def test_sequence_request_validation_accepts_valid_chunks_and_roles():
     assert blank_instructions["sequence_instructions"] is None
 
 
+def test_reference_brief_tags_are_validated_before_queueing():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "h3_video_reference",
+                "brief": "Use <Picture 2> as the subject.",
+                "duration_s": 5,
+                "aspect_ratio": "16:9",
+                "references": [{"kind": "image", "url": "/user/media/images/a.png"}],
+            }
+        )
+    assert "<Picture 2>" in raised.value.message
+    with pytest.raises(AssemblyError):
+        validate_writer_request(
+            {
+                "mode": "h3_video_reference",
+                "brief": "<Missing Picture 1> is gone.",
+                "duration_s": 5,
+                "aspect_ratio": "16:9",
+                "references": [{"kind": "image", "url": "/user/media/images/a.png"}],
+            }
+        )
+    accepted = validate_writer_request(
+        {
+            "mode": "h3_video_reference",
+            "brief": "Use <Picture 1> as the subject.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+            "references": [{"kind": "image", "url": "/user/media/images/a.png"}],
+        }
+    )
+    assert accepted["mode"] == "h3_video_reference"
+
+
+def test_sequence_default_duration_must_be_a_whole_second():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request({"mode": "sequence", "brief": "x", "duration_s": 7.5})
+    assert "whole number" in raised.value.message
+    accepted = validate_writer_request(
+        {"mode": "sequence", "brief": "x", "duration_s": 5}
+    )
+    assert accepted["duration_s"] == 5.0
+
+
+def test_sequence_chunk_text_is_bounded():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "sequence",
+                "brief": "x",
+                "chunks": [{"duration": 5, "instruction": "x" * 8001}],
+            }
+        )
+    assert "8,000" in raised.value.message
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "sequence",
+                "brief": "x",
+                "chunks": [{"duration": 5, "prompt": "x" * 32001}],
+            }
+        )
+    assert "32,000" in raised.value.message
+
+
 def test_sequence_refine_rejects_multiple_chunks_but_allows_one():
     with pytest.raises(AssemblyError) as raised:
         validate_writer_request(
@@ -909,6 +974,34 @@ def test_sequence_validate_rejects_too_many_chunks():
                     "instructions": "Keep it simple.",
                     "aspectRatio": "16:9",
                     "chunks": chunks,
+                    "references": [],
+                    "first": None,
+                    "last": None,
+                },
+                "action": "all",
+                "operation_id": "op-1",
+            }
+        )
+    oversized = [
+        {
+            "id": "chunk-1",
+            "duration": 5,
+            "instruction": "x" * 8001,
+            "prompt": "",
+            "additions": [],
+            "exclusions": [],
+        }
+    ]
+    with pytest.raises(AssemblyError):
+        validate_sequence(
+            {
+                "sequence": {
+                    "version": 1,
+                    "outputFormat": "official",
+                    "brief": "A baker opens his shop.",
+                    "instructions": "Keep it simple.",
+                    "aspectRatio": "16:9",
+                    "chunks": oversized,
                     "references": [],
                     "first": None,
                     "last": None,

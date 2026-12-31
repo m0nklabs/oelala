@@ -7,12 +7,14 @@ vendored upstream Writer mode (T2VA, Reference, H3Image, ...).
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from ..h3_config import get_h3_config
 from .assembly import ASPECT_RATIOS
 from .errors import AssemblyError
+from .references import canonical_reference_tags
 
 
 DEFAULT_DURATION_S = 5
@@ -28,6 +30,9 @@ FIRST_FRAME_ROLES = {
     "opening frame",
     "opening_frame",
 }
+MAX_CHUNK_INSTRUCTION_CHARS = 8_000
+MAX_CHUNK_PROMPT_CHARS = 32_000
+_MISSING_MEDIA_TAG = re.compile(r"<Missing (?:Picture|Video|Audio) [1-9]\d*>")
 LAST_FRAME_ROLES = {
     "last",
     "last frame",
@@ -287,7 +292,47 @@ def _validate_sequence_chunk(item: Any) -> int:
         )
     if not isinstance(instruction, str) or not isinstance(prompt, str):
         raise _invalid("Chunk instructions and prompts must be text.", "chunks")
+    if len(instruction) > MAX_CHUNK_INSTRUCTION_CHARS:
+        raise _invalid("Chunk instructions cannot exceed 8,000 characters.", "chunks")
+    if len(prompt) > MAX_CHUNK_PROMPT_CHARS:
+        raise _invalid("Chunk prompts cannot exceed 32,000 characters.", "chunks")
     return int(duration)
+
+
+def _validate_reference_tags_in_request(
+    mode: str,
+    normalized_references: list[dict[str, Any]],
+    texts: list[tuple[str, str]],
+) -> None:
+    if mode not in {"h3_video_reference", "h3_image", "h3_image_edit"}:
+        return
+    counts = {"image": 0, "video": 0, "audio": 0}
+    for item in normalized_references:
+        counts[item["kind"]] += 1
+    available = {
+        f"<{tag} {number}>"
+        for kind, tag in (("image", "Picture"), ("video", "Video"), ("audio", "Audio"))
+        for number in range(1, counts[kind] + 1)
+    }
+    for text, label in texts:
+        if not isinstance(text, str) or not text:
+            continue
+        missing_media = _MISSING_MEDIA_TAG.search(text)
+        if missing_media:
+            raise _invalid(
+                f"{missing_media.group(0)} refers to removed or unavailable media. "
+                f"Replace or remove this tag in the {label}.",
+                "references",
+            )
+        if mode == "h3_video_reference" and label == "Current prompt":
+            continue
+        missing = sorted(canonical_reference_tags(text) - available)
+        if missing:
+            raise _invalid(
+                f"{missing[0]} doesn't exist. Add the reference or remove the tag "
+                f"from the {label}.",
+                "references",
+            )
 
 
 def _validate_duration(value: Any, spec: ModeSpec) -> float | None:
@@ -425,6 +470,15 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
             f"{spec.label} requires {spec.requires_images} image reference(s).",
             "references",
         )
+    tag_texts = [
+        (brief, "Creative brief"),
+        (refine_instruction, "Revision instruction"),
+    ]
+    if mode == "h3_video_reference":
+        tag_texts.append((base_prompt, "Current prompt"))
+    elif mode in {"h3_image", "h3_image_edit"}:
+        tag_texts.append((base_prompt, "Current prompt"))
+    _validate_reference_tags_in_request(mode, normalized_references, tag_texts)
 
     extra: dict[str, Any] = {}
     lyrics = data.get("lyrics")
@@ -499,7 +553,7 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
         for item in chunks or []:
             total_duration += _validate_sequence_chunk(item)
         if not chunks:
-            total_duration = int(duration or 0)
+            total_duration = _validate_sequence_chunk(duration)
         max_total = cfg.max_scenes * cfg.max_scene_seconds
         if total_duration > max_total:
             raise _invalid(
