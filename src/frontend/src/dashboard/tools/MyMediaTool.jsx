@@ -277,7 +277,7 @@ const saveFavorites = (favorites) => {
   }
 }
 
-export default function MyMediaTool({ filter: filterProp = 'all', selectionMode = false, multiSelect = false, onSelectItem = null, onSelectItems = null, onSendToTool = null, refreshToken = 0 }) {
+export default function MyMediaTool({ filter: filterProp, selectionMode = false, multiSelect = false, onSelectItem = null, onSelectItems = null, onSendToTool = null, refreshToken = 0 }) {
   const [mediaList, setMediaList] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -302,16 +302,16 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
   const [hideStartImages, setHideStartImages] = useState(true)  // Hide start images by default
   const [profile, setProfile] = useState(loadProfile) // 'auto', '1280x1024', '1080p', '1440p', '4k'
   const [filter, setFilter] = useState(() => {
-    // Pickers are opened for a specific kind: the saved gallery filter must not
-    // override the filter prop the calling tool relies on.
-    if (selectionMode) return filterProp
+    // An explicit filter prop always wins (pickers pass the media kind they
+    // accept); only an unfiltered media view restores the stored preference.
+    if (filterProp !== undefined) return filterProp
     const saved = localStorage.getItem('oelala_media_type_filter')
-    return saved && ['all', 'video', 'image', 'audio', 'prompts'].includes(saved) ? saved : filterProp
+    return saved && ['all', 'video', 'image', 'audio', 'prompts'].includes(saved) ? saved : 'all'
   }) // 'all', 'video', 'image', 'audio', 'prompts' — internal state from dropdown
 
   // Keep a picker pinned to its prop when the parent switches the requested kind.
   useEffect(() => {
-    if (selectionMode) setFilter(filterProp)
+    if (selectionMode && filterProp !== undefined) setFilter(filterProp)
   }, [selectionMode, filterProp])
 
   const [currentFolder, setCurrentFolder] = useState('/')

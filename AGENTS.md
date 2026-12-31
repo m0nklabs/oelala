@@ -259,6 +259,23 @@ When touching an area, read its detail-skill:
   in `new_sequence_state` for legacy-safe regeneration.
   Evidence: PR #391, 2026-12-30.
 
+- **H3 per-scene reference media**: a scene's `input_images`/`input_videos`/`input_audios` are
+  tri-state per field — `None` inherits the sequence-level list, a list overrides that kind for
+  the scene (`[]` explicitly uses none). Resolve the effective set with
+  `resolve_h3_sequence_scene_references` (normalizes and enforces the R2V limits and visual
+  requirement on the effective set); validate it per scene in `validate_h3_sequence_request`
+  (the shared set is limit-checked with `require_visual=False`, so all-override sequences without
+  shared media are valid), and resolve it again in `_run_h3_sequence` and
+  `_h3_sequence_estimate_credits`. The combined request payload (shared set plus all per-scene
+  supplied media) is capped at `H3_REFERENCE_MAX_TOTAL_BYTES`. Never persist references in
+  sequence state: regeneration still takes the client's resupplied effective references. The
+  frontend omits per-scene fields for inheriting scenes, copies the shared media on override,
+  snapshots submitted overrides for regeneration after editor rows are removed, sends a
+  per-scene kind only when its list differs from the shared list (sending shared kinds only
+  when a scene inherits them), pre-checks the combined encoded reference budget, and guards
+  submit and regeneration with the scene's effective references. MyMediaTool lets an explicit
+  `filter` prop win over the stored media-type preference; only an unfiltered view restores it.
+  Evidence: PR #404, 2026-12-30.
 - **Parameters panel resize**: the Dashboard Parameters panel width is applied through the
   `--parameters-panel-width` CSS custom property on `.controls-panel`, never an inline `width`,
   so the collapsed 48px rail and the mobile `width: 100%` overlay keep precedence; the tablet
@@ -375,3 +392,10 @@ jobs:
 - **Do not add per-project runners** — always use the org pool.
 - **No GPU work without `gpu-run.sh`** — otherwise 2 jobs compete for the same cards.
 - **Never commit secrets** in workflows.
+- **Workflow concurrency (#407):** every PR-triggered workflow needs a `concurrency` block with
+  `group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}`
+  and `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`. GitHub cancels a previously
+  pending run in the same concurrency group even when `cancel-in-progress` is false, so non-PR
+  events (push main, schedule, workflow_dispatch, pull_request_review) get a per-run group and
+  never cancel each other; PR pushes share the ref group and cancel the superseded run.
+  `tests/test_workflow_concurrency.py` enforces this; GPU Integration Tests is exempt (GPU lock).

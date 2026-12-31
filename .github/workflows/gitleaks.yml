@@ -10,6 +10,10 @@ on:
     - cron: '0 0 * * 0'
   workflow_dispatch:  # Manual trigger for full scan
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   gitleaks:
     name: Gitleaks

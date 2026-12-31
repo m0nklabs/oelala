@@ -69,6 +69,7 @@ def test_h3_config_defaults_and_credit_tiers():
     )
     public = cfg.to_public_dict()
     assert public["max_reference_images"] == 9
+    assert public["max_reference_total_bytes"] == 256 * 1024 * 1024
     assert (public["min_grid_frames"], public["max_grid_frames"]) == (124, 362)
     assert public["credit_tiers"]["cloud"][-1] == {
         "max_frames": None,
@@ -279,4 +280,5 @@ def test_h3_config_endpoint_exposes_effective_values(monkeypatch):
     assert response.status_code == 200
     payload = response.json()
     assert payload["max_scenes"] == 4
+    assert payload["max_reference_total_bytes"] == 256 * 1024 * 1024
     assert payload["credit_tiers"]["local"] == [{"max_frames": None, "credits": 6}]
