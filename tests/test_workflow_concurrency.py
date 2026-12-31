@@ -6,8 +6,9 @@ stay queued and starve the pool for the whole org. These tests pin the contract
 for every workflow that runs on pull_request:
 
 * a concurrency group keyed on the ref, so each PR branch is its own group
-* superseded PR runs are cancelled, but only for pull_request events, so
-  pushes to main, schedules and manual dispatches are never cancelled
+* superseded PR runs are cancelled, but only for pull_request events
+* non-PR events get a per-run group: GitHub replaces an existing pending run in
+  the same concurrency group even when cancel-in-progress is false
 """
 
 from pathlib import Path
@@ -22,9 +23,12 @@ WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 EXCLUDED_WORKFLOWS = {"gpu-tests.yml"}
 
 # Triggers whose runs must never be cancelled by a newer event.
-NON_PR_RUN_TRIGGERS = {"push", "schedule", "workflow_dispatch"}
+NON_PR_RUN_TRIGGERS = {"push", "schedule", "workflow_dispatch", "pull_request_review"}
 
 PR_ONLY_CANCEL = "${{github.event_name=='pull_request'}}"
+
+# Non-PR runs get a unique group per run so a newer run cannot replace a pending one.
+RUN_UNIQUE_GROUP = "${{github.event_name=='pull_request'&&'pr'||github.run_id}}"
 
 
 def _load_workflows() -> dict[str, dict]:
@@ -83,9 +87,13 @@ def test_multi_trigger_pr_workflows_distinguish_event_name_in_group():
 def test_cancel_in_progress_is_limited_to_pull_request_events():
     for name, workflow in _pr_workflows().items():
         triggers = _triggers(workflow)
-        if not triggers & NON_PR_RUN_TRIGGERS:
-            continue
         cancel = workflow["concurrency"].get("cancel-in-progress")
+        if not triggers & NON_PR_RUN_TRIGGERS:
+            # PR-only workflows must still cancel superseded PR runs.
+            assert cancel is True or (
+                isinstance(cancel, str) and "".join(cancel.split()) == PR_ONLY_CANCEL
+            ), f"{name}: superseded PR runs must be cancelled, got {cancel!r}"
+            continue
         message = f"{name}: cancel-in-progress must not cancel main/schedule runs"
         assert cancel is not True, message
         message = f"{name}: cancel-in-progress must be an expression"
@@ -93,6 +101,26 @@ def test_cancel_in_progress_is_limited_to_pull_request_events():
         normalized = "".join(cancel.split())
         message = f"{name}: cancel-in-progress must be true only for pull_request, got {cancel!r}"
         assert normalized == PR_ONLY_CANCEL, message
+
+
+def test_non_pr_runs_get_a_unique_concurrency_group():
+    """GitHub replaces a pending run when another run joins the same group, even with
+    cancel-in-progress false, so push/schedule/dispatch/review events need a per-run group.
+
+    pull_request runs must keep sharing the ref group so a push cancels the superseded run.
+    """
+    for name, workflow in _pr_workflows().items():
+        triggers = _triggers(workflow)
+        if not triggers & NON_PR_RUN_TRIGGERS:
+            continue
+        group = workflow["concurrency"]["group"]
+        normalized = "".join(group.split())
+        message = f"{name}: non-PR runs must be unique per run, got {group!r}"
+        assert RUN_UNIQUE_GROUP in normalized, message
+        message = (
+            f"{name}: pull_request runs must still share the ref group, got {group!r}"
+        )
+        assert "github.event_name=='pull_request'" in normalized, message
 
 
 def test_covered_and_excluded_workflows_exist():
