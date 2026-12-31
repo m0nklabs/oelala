@@ -475,7 +475,8 @@ if [ -n "$gate" ]; then
   echo "CI is not green on $MAIN; not deploying." >&2
   exit 1
 fi
-git -C "$HOME/oelala-hq/oelala-prd" merge --ff-only origin/main
+# merge the checked SHA itself, not the mutable origin/main ref
+git -C "$HOME/oelala-hq/oelala-prd" merge --ff-only "$MAIN"
 # when frontend sources changed:
 (cd "$HOME/oelala-hq/oelala-prd/src/frontend" && npm run build)
 # when runtime code changed (with the §4 XDG_RUNTIME_DIR exported):
@@ -487,7 +488,10 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 curl -fsS --max-time 5 https://api.oelala.xyz/health    # version, degraded
-systemctl --user is-active oelala-backend oelala-frontend oelala-storage
+# multi-argument is-active exits 0 when ANY unit is active; check each unit separately
+for unit in oelala-backend oelala-frontend oelala-storage; do
+  systemctl --user is-active "$unit"
+done
 ```
 
 - The CI gate sits between the fetch and the pull in the block above: the fetched `origin/main`
@@ -504,6 +508,13 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage
   health probe exits the block non-zero instead of being masked by later commands exiting 0;
   the `if ! gate=$(...)` condition and the `curl -fsS ... && break` readiness probe stay exempt
   from errexit by shell semantics.
+- The pull merges the checked `$MAIN` SHA directly (`merge --ff-only "$MAIN"`), not the mutable
+  `origin/main` ref, so a fetch in the shared deploy clone between the gate and the merge cannot
+  slip a commit with unevaluated check runs into the deploy.
+- The final status check runs `systemctl --user is-active "$unit"` once per unit in a loop: the
+  multi-argument form exits 0 when any one unit is active, while the per-unit loop with
+  `set -e` stops the block when any of `oelala-backend`, `oelala-frontend` or `oelala-storage`
+  is inactive.
 - Rebuild the frontend when frontend sources changed; restart `oelala-backend` and
   `oelala-frontend` when runtime code changed. Restart only those units — never restart
   unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
