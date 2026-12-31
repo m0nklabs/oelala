@@ -274,7 +274,8 @@ When touching an area, read its detail-skill:
   `MyMediaTool` selection-mode pickers must pin `filter` to their prop (a saved gallery
   filter must not override), pass `audio` through to `listUnifiedMedia`, and upload new
   picker files to the typed `images`/`videos`/`audio` prefix so they appear under the
-  active filter. Evidence: issue #401, PR #405, 2026-12-30.
+  active filter. Keep the picker's extension allowlist in step with the backend classifier
+  (a file with an empty browser MIME falls back to its extension). Evidence: issue #401, PR #405, 2026-12-30.
 
 ## Maintenance
 

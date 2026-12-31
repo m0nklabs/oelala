@@ -135,7 +135,7 @@ describe('MyMediaTool picker uploads', () => {
     await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
 
     const input = container.querySelector('input[type="file"]')
-    expect(input.accept).toBe('image/png,image/jpeg,image/webp')
+    expect(input.accept).toBe('image/*')
     const file = new File(['fresh-bytes'], 'fresh.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [file] } })
 
@@ -197,5 +197,159 @@ describe('MyMediaTool picker uploads', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe('Only image files can be uploaded here')
     expect(uploadUserMediaMock).not.toHaveBeenCalled()
+  })
+
+  it('delivers a single-select upload immediately through onSelectItem', async () => {
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [freshItem],
+        stats: { videos: 0, images: 1, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock.mockResolvedValue({
+      success: true,
+      filename: 'fresh.png',
+      url: '/user/media/images/fresh.png',
+    })
+    const onSelectItem = vi.fn()
+    const { container } = renderPicker({ multiSelect: false, onSelectItem })
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    expect(input.multiple).toBe(false)
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['fresh-bytes'], 'fresh.png', { type: 'image/png' })],
+      },
+    })
+
+    await waitFor(() => expect(onSelectItem).toHaveBeenCalledTimes(1))
+    expect(onSelectItem.mock.calls[0][0].filename).toBe('fresh.png')
+    expect(onSelectItem.mock.calls[0][0].url).toBe('/user/media/images/fresh.png')
+    expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('aggregates progress across a multi-file upload and selects every uploaded file', async () => {
+    const firstItem = { ...freshItem, filename: 'first.png', name: 'first.png', mtime: 7 }
+    const secondItem = { ...freshItem, filename: 'second.png', name: 'second.png', mtime: 8 }
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [firstItem, secondItem],
+        stats: { videos: 0, images: 2, audio: 0 },
+        source_stats: {},
+      })
+    const uploads = []
+    uploadUserMediaMock.mockImplementation((mediaType, file, onProgress) =>
+      new Promise((resolve) => {
+        uploads.push({ mediaType, file, onProgress, resolve })
+      })
+    )
+
+    const { container, onSelectItems } = renderPicker()
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(['a'], 'first.png', { type: 'image/png' }),
+          new File(['b'], 'second.png', { type: 'image/png' }),
+        ],
+      },
+    })
+
+    await waitFor(() => expect(uploads).toHaveLength(1))
+    uploads[0].onProgress(50)
+    await waitFor(() => expect(screen.getByText('25%')).toBeTruthy())
+    uploads[0].resolve({ success: true, filename: 'first.png' })
+
+    await waitFor(() => expect(uploads).toHaveLength(2))
+    expect(uploads[1].mediaType).toBe('images')
+    uploads[1].onProgress(50)
+    await waitFor(() => expect(screen.getByText('75%')).toBeTruthy())
+    uploads[1].resolve({ success: true, filename: 'second.png' })
+
+    await screen.findByText('second.png')
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2))
+    expect(screen.getByText('2 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.filename)).toEqual([
+      'first.png',
+      'second.png',
+    ])
+  })
+
+  it('refreshes and selects the files that uploaded before a later failure', async () => {
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [freshItem],
+        stats: { videos: 0, images: 1, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock
+      .mockResolvedValueOnce({ success: true, filename: 'fresh.png' })
+      .mockRejectedValueOnce(new Error('Upload failed: 500'))
+
+    const { container, onSelectItems } = renderPicker()
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(['a'], 'fresh.png', { type: 'image/png' }),
+          new File(['b'], 'second.png', { type: 'image/png' }),
+        ],
+      },
+    })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('Upload failed: 500')
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2))
+    await screen.findByText('fresh.png')
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.filename)).toEqual([
+      'fresh.png',
+    ])
+  })
+
+  it('accepts backend-classified extensions when the browser reports no MIME type', async () => {
+    const heicItem = {
+      ...freshItem,
+      filename: 'photo.heic',
+      name: 'photo.heic',
+      url: '/user/media/images/photo.heic',
+    }
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [heicItem],
+        stats: { videos: 0, images: 1, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock.mockResolvedValue({
+      success: true,
+      filename: 'photo.heic',
+      url: '/user/media/images/photo.heic',
+    })
+
+    const { container } = renderPicker()
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['heic-bytes'], 'photo.heic', { type: '' })],
+      },
+    })
+
+    await waitFor(() => expect(uploadUserMediaMock).toHaveBeenCalledTimes(1))
+    expect(uploadUserMediaMock.mock.calls[0][0]).toBe('images')
+    await screen.findByText('photo.heic')
+    expect(screen.getByText('1 selected')).toBeTruthy()
   })
 })

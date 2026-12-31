@@ -36,15 +36,18 @@ import AutoPlayVideo from '../../components/AutoPlayVideo'
 import { getMediaType } from '../../utils/mediaUtils'
 
 const UPLOAD_ACCEPT = {
-  image: 'image/png,image/jpeg,image/webp',
+  image: 'image/*',
   video: 'video/*',
   audio: 'audio/*',
-  all: 'image/png,image/jpeg,image/webp,video/*,audio/*',
+  all: 'image/*,video/*,audio/*',
 }
+// Keep in step with the backend uploads classifier (_USER_MEDIA_KIND_EXTENSIONS in app.py):
+// a file whose browser MIME is empty (heic/tiff/opus often are) is classified by extension.
 const UPLOAD_KIND_BY_EXT = {
-  mp4: 'video', webm: 'video', mov: 'video', avi: 'video', mkv: 'video', flv: 'video',
-  mp3: 'audio', wav: 'audio', ogg: 'audio', flac: 'audio', aac: 'audio', m4a: 'audio',
+  mp4: 'video', webm: 'video', mov: 'video', avi: 'video', mkv: 'video', m4v: 'video', flv: 'video',
+  mp3: 'audio', wav: 'audio', ogg: 'audio', flac: 'audio', aac: 'audio', m4a: 'audio', opus: 'audio',
   jpg: 'image', jpeg: 'image', png: 'image', gif: 'image', webp: 'image', bmp: 'image', svg: 'image',
+  tif: 'image', tiff: 'image', avif: 'image', heic: 'image', heif: 'image',
 }
 const UPLOAD_MEDIA_TYPE = { image: 'images', video: 'videos', audio: 'audio' }
 
@@ -613,6 +616,19 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
     setUploadError('')
     setUploadProgress(0)
     const uploadedFilenames = []
+    const refreshAndSelect = async () => {
+      if (uploadedFilenames.length === 0) return
+      const refreshed = await fetchMedia()
+      if (multiPick) {
+        // Let the caller's "Add selected" apply its own limits to the new file(s).
+        setSelectedKeys(new Set(uploadedFilenames))
+      } else if (selectionMode && onSelectItem && Array.isArray(refreshed)) {
+        const uploadedItem = refreshed.find((item) =>
+          uploadedFilenames.includes(item.filename)
+        )
+        if (uploadedItem) onSelectItem(uploadedItem)
+      }
+    }
     try {
       for (let i = 0; i < picks.length; i++) {
         const { file, kind } = picks[i]
@@ -621,21 +637,18 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
         })
         uploadedFilenames.push(result?.filename || file.name)
       }
-
-      const refreshed = await fetchMedia()
-      if (uploadedFilenames.length > 0) {
-        if (multiPick) {
-          // Let the caller's "Add selected" apply its own limits to the new file(s).
-          setSelectedKeys(new Set(uploadedFilenames))
-        } else if (selectionMode && onSelectItem && Array.isArray(refreshed)) {
-          const uploadedItem = refreshed.find((item) =>
-            uploadedFilenames.includes(item.filename)
-          )
-          if (uploadedItem) onSelectItem(uploadedItem)
-        }
-      }
+      await refreshAndSelect()
     } catch (err) {
       setUploadError(err?.message || 'Upload failed')
+      // A multi-file batch can fail after earlier files already landed on the server:
+      // refresh the list so the persisted uploads are visible and selectable.
+      if (uploadedFilenames.length > 0) {
+        try {
+          await refreshAndSelect()
+        } catch {
+          // Keep the upload error; the next manual refresh retries the listing.
+        }
+      }
     } finally {
       setUploading(false)
       setUploadProgress(0)
