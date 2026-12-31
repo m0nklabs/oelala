@@ -269,7 +269,10 @@ When touching an area, read its detail-skill:
   `_link_chain()` walk only when the path resolves to its lexical spelling, is not itself a
   symlink (a loop keeps `target` set) and has no `..` component — the kernel follows an earlier
   link before `..` while `abspath()` collapses it, so `alias/../file` can still traverse the
-  tree. Evidence: issue #364.
+  tree. Evidence: issue #364. CI's Backend job runs Python 3.12 while the local backend venv is
+  3.14: 3.12 `resolve()` raises on a symlink loop and `_link_hits()` reports "could not be
+  resolved; NOT audited", whereas 3.14 returns the looped path and the chain walk hits the
+  traversal bound — tests pinning loop notes must accept both NOT-audited explanations.
 
 ## Maintenance
 

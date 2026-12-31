@@ -2998,8 +2998,13 @@ def test_links_loops_and_broken_links_keep_their_link_hits(tmp_path):
 
     for loop in (self_loop, first):
         hits = audit._link_hits(loop, str(old))
-        assert any(
-            hit.get("status") and "traversal bound" in hit["text"] for hit in hits
+        # Both Python behaviours are honest NOT-audited results: 3.12's resolve() raises on
+        # the loop (the `could not be resolved` hit) while newer pathlib returns the looped
+        # path and _link_chain() walks to the traversal bound.
+        assert len(hits) == 1 and hits[0].get("status"), hits
+        assert (
+            "traversal bound" in hits[0]["text"]
+            or "could not be resolved" in hits[0]["text"]
         ), hits
 
     assert audit._link_hits(outside, str(old)) == []
