@@ -451,8 +451,8 @@ Loop-specific merge practice:
 A §5.2-qualified pull request that touches no human-gated area is merged by the loop directly:
 never ask the operator whether to merge — the rules decide, and the loop acts. A pull request
 that touches a human-gated area is not auto-merged: it needs the operator's approval before
-merge and deploy. Merging is not the end of the pass: once
-`origin/main` CI is green after the merge, deploy merged main as the normal flow. If main CI was
+merge and deploy. Merging is not the end of the pass: once `origin/main` CI is green on the head
+commit being deployed after the merge, deploy merged main as the normal flow. If main CI was
 still running when the previous run ended, deploy the pending merged main at the start of the
 next run before any new merge:
 
@@ -473,9 +473,12 @@ curl -fsS --max-time 5 https://api.oelala.xyz/health    # version, degraded
 systemctl --user is-active oelala-backend oelala-frontend oelala-storage
 ```
 
-- Wait for `origin/main` CI to be green on the merge commit before deploying; if it is red,
-  report it and do not deploy. If CI is still running when the run ends, report the deploy as
-  pending and deploy the merged main at the start of the next run before any new merge.
+- Wait for CI to be green on the `origin/main` head commit that will actually be deployed (the
+  SHA fetched above, not merely an earlier merge commit — main can advance before the deploy);
+  check its check runs with
+  `gh api "repos/m0nklabs/oelala/commits/$(git -C "$HOME/oelala-hq/oelala-prd" rev-parse origin/main)/check-runs"`.
+  If it is red, report it and do not deploy. If CI is still running when the run ends, report the
+  deploy as pending and deploy the merged main at the start of the next run before any new merge.
 - Rebuild the frontend when frontend sources changed; restart `oelala-backend` and
   `oelala-frontend` when runtime code changed. Restart only those units — never restart
   unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
