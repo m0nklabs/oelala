@@ -116,6 +116,8 @@ handoffs and host restrictions.
 - open issues that describe verified defects or the next roadmap step;
 - close issues whose verdict is done, refuted or no longer reproducible, with the evidence
   comment on the issue (closing is allowed; deleting issues or branches is not);
+- merge §5.2-qualified pull requests and deploy merged main (§5.2, §5.3), documenting both on
+  the tracking issue and in the AAL;
 - comment the run report on the tracking issue.
 
 **The loop delegates by default and leads a subagent swarm (§3, §6):**
@@ -198,7 +200,8 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage comfyui
 ```
 
 - Dirty loop worktree → report and stop; never clean someone else's work.
-- A service down → report it; restarting is outside the loop.
+- A service down → report it; restarting is outside the loop, except the `oelala-backend` /
+  `oelala-frontend` restarts that belong to the deploy-after-merge flow (§5.3).
 - Read this procedure from `origin/main` (after the fetch above):
   `git show origin/main:docs/OELALA_LOOP.md`. The `$HOME/oelala-loop` worktree may lag and its
   copy is never authoritative; fall back to
@@ -435,6 +438,36 @@ Loop-specific merge practice:
 - If a merge fails verification or the run cannot give the PR the attention above, leave it for
   the next run and say so in the report.
 
+### 5.3 Deploy after merge
+
+A §5.2-qualified pull request is merged by the loop directly: never ask the operator whether to
+merge — the rules decide, and the loop acts. Merging is not the end of the pass: once
+`origin/main` CI is green after the merge, deploy merged main as the normal flow:
+
+```bash
+git -C "$HOME/oelala-hq/oelala-prd" fetch origin
+git -C "$HOME/oelala-hq/oelala-prd" merge --ff-only origin/main
+# when frontend sources changed:
+(cd "$HOME/oelala-hq/oelala-prd/src/frontend" && npm run build)
+# when runtime code changed (with the §4 XDG_RUNTIME_DIR exported):
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+systemctl --user restart oelala-backend oelala-frontend
+curl -fsS https://api.oelala.xyz/health    # version, degraded
+systemctl --user is-active oelala-backend oelala-frontend oelala-storage
+```
+
+- Wait for `origin/main` CI to be green on the merge commit before deploying; if it is red,
+  report it and do not deploy.
+- Rebuild the frontend when frontend sources changed; restart `oelala-backend` and
+  `oelala-frontend` when runtime code changed. Restart only those units — never restart
+  unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
+- Verify https://api.oelala.xyz/health (version and `degraded`), the service states and the
+  served frontend bundle.
+- Document every merge and deploy on tracking issue #210 and in the Agent Activity Log (AAL).
+- Worker-image rebuilds (RunPod Docker images) and unusual restarts stay outside the loop, with
+  the operator. Human-gated areas stay human-gated: auth changes, migrations, secrets and
+  dependency majors need the operator before merge/deploy.
+
 ## 6. Phase 2 — Open issues, then pipeline seeding
 
 ```bash
@@ -536,7 +569,8 @@ otherwise the log becomes unreadable:
 - evidence: <commit SHAs, PR links, test counts, CI state>
 - next intended action: <one line>
 - blockers / operator decisions needed: <one line or "none">
-- restarts needed: <what must be restarted and why — never performed here>
+- deploy: <merged PR(s) + §5.3 deploy result (ff-only pull, frontend rebuild, service restarts,
+  health/service/bundle verification), or "none this run" / "blocked: main CI red">
 ```
 
 Report facts, not intentions: failed or unrun checks are named as such.
