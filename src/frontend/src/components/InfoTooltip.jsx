@@ -117,13 +117,17 @@ export default function InfoTooltip({
       }}
       onBlur={hide}
       onClick={(event) => {
+        if (tipRef.current?.contains(event.target)) return
         event.preventDefault()
         pointerFocusRef.current = false
         activate()
       }}
       onKeyDown={(event) => {
         if (event.key === 'Escape') hide()
-        else if (event.key === 'Enter' || event.key === ' ') {
+        else if (
+          (event.key === 'Enter' || event.key === ' ') &&
+          !tipRef.current?.contains(event.target)
+        ) {
           event.preventDefault()
           activate()
         }

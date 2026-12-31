@@ -1,5 +1,5 @@
 /** InfoTooltip: hover text is also reachable by keyboard and assistive tech. */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, render, screen, fireEvent } from '@testing-library/react'
 
 import InfoTooltip from '../InfoTooltip'
@@ -89,5 +89,28 @@ describe('InfoTooltip', () => {
 
     expect(checkbox.checked).toBe(false)
     expect(notCancelled).toBe(false)
+  })
+
+  it('lets clicks on interactive tooltip children through without toggling', () => {
+    const onClick = vi.fn()
+    render(
+      <InfoTooltip text="Helpful detail">
+        <button type="button" onClick={onClick}>
+          Open docs
+        </button>
+      </InfoTooltip>
+    )
+    const trigger = screen.getByRole('button', { name: 'More information' })
+    const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
+
+    fireEvent.click(trigger)
+    expect(tooltip.style.visibility).toBe('visible')
+    const child = screen.getByRole('button', { name: 'Open docs' })
+
+    const notCancelled = fireEvent.click(child)
+
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(notCancelled).toBe(true)
+    expect(tooltip.style.visibility).toBe('visible')
   })
 })

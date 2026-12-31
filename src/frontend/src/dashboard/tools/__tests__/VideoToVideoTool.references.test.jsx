@@ -17,7 +17,15 @@ vi.mock('../../../hooks/useGeneration', () => ({
   default: () => ({ generate: generateMock, loading: false, error: null }),
 }))
 vi.mock('../../../components/InfoTooltip', () => ({
-  default: ({ text }) => <span data-testid="info-tooltip" title={text} />,
+  default: ({ text, ariaLabel }) => (
+    <span
+      data-testid="info-tooltip"
+      title={text}
+      role="button"
+      tabIndex={0}
+      aria-label={ariaLabel || 'More information'}
+    />
+  ),
 }))
 vi.mock('../MyMediaTool', () => ({
   default: ({ filter, selectionMode, multiSelect, onSelectItems }) => {
@@ -904,6 +912,8 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     expect(screen.getByTitle(/Motion, camera and soundtrack references/)).toBeTruthy()
     expect(screen.getByTitle(/Identity, appearance and style references/)).toBeTruthy()
     expect(screen.getByTitle(/Optional standalone audio/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reference Videos help' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reference Prompt help' })).toBeTruthy()
 
     for (const name of [
       'Select reference images from My Creations',

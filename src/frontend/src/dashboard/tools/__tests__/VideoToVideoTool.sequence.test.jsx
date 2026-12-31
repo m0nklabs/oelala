@@ -20,7 +20,15 @@ vi.mock('../../../hooks/useGeneration', () => ({
   default: () => ({ generate: vi.fn(), loading: false, error: null }),
 }))
 vi.mock('../../../components/InfoTooltip', () => ({
-  default: ({ text }) => <span data-testid="info-tooltip" title={text} />,
+  default: ({ text, ariaLabel }) => (
+    <span
+      data-testid="info-tooltip"
+      title={text}
+      role="button"
+      tabIndex={0}
+      aria-label={ariaLabel || 'More information'}
+    />
+  ),
 }))
 vi.mock('../MyMediaTool', () => ({
   default: ({ selectionMode, multiSelect, onSelectItems }) => {
@@ -1631,6 +1639,10 @@ const addGlobalLora = async (loraPath) => {
           screen.getByTitle(/Each scene is generated as its own H3 reference clip/)
         ).toBeTruthy()
         expect(screen.getAllByTitle(/This scene uses the shared reference images/)).toHaveLength(2)
+        expect(screen.getByRole('button', { name: 'Scene continuity help' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Scene 1 shared media help' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Scene 1 default LoRAs help' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Global LoRA Stack help' })).toBeTruthy()
 
         const overrideMedia = screen.getByLabelText('Override media for scene 1')
         expect(overrideMedia.textContent).toBe('')
