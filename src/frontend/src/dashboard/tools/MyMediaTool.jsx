@@ -68,6 +68,12 @@ const mediaUrlIdentity = (url) => {
   return ''
 }
 
+/** The owner id carried by an admin media URL (`/admin/user-media/<uid>/...`), else ''. */
+const mediaUrlAdminOwner = (url) => {
+  const match = String(url || '').match(/\/admin\/user-media\/([^/]+)\//)
+  return match ? match[1] : ''
+}
+
 /** Classify a picked file by MIME type first, then filename extension. */
 const uploadKindForFile = (file) => {
   const mime = String(file?.type || '').toLowerCase()
@@ -526,8 +532,8 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
     setLoading(true)
     setError('')
     try {
-      // For prompts filter, fetch all media then filter client-side
-      const apiFilter = filter === 'prompts' ? 'all' : filter
+      // Only the three media types reach the API; prompts/all rows are filtered client-side.
+      const apiFilter = ['video', 'image', 'audio'].includes(filter) ? filter : 'all'
       console.log('🎬 MyMedia: Fetching unified media, user:', user?.id, 'isAdmin:', isAdminUser)
 
       if (!user) {
@@ -640,14 +646,20 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
       // Match on the stored path behind the URL when the upload response carries one: a
       // same-named file in another prefix (uploads/cat.jpg vs images/cat.jpg) must not be
       // selected instead, and the admin listing's `/admin/user-media/<uid>/...` URLs must
-      // still match the owner URL the upload response returns.
+      // still match the owner URL the upload response returns. The uploader's own item is
+      // required: an admin viewing another user's media must not select that user's file.
+      const uploaderId = user?.id
       const uploadedItems = uploadedTargets
         .map((target) => {
           const identity = mediaUrlIdentity(target.url)
-          if (identity) {
-            return items.find((item) => mediaUrlIdentity(item.url) === identity)
-          }
-          return items.find((item) => item.filename === target.filename)
+          return items.find((item) => {
+            if (identity && mediaUrlIdentity(item.url) !== identity) return false
+            if (!identity && item.filename !== target.filename) return false
+            const adminOwnerId = mediaUrlAdminOwner(item.url)
+            if (uploaderId && adminOwnerId && adminOwnerId !== uploaderId) return false
+            if (uploaderId && item.owner_id && item.owner_id !== uploaderId) return false
+            return true
+          })
         })
         .filter(Boolean)
       if (uploadedItems.length === 0) return

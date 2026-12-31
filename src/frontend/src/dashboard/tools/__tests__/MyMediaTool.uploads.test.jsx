@@ -492,6 +492,104 @@ describe('MyMediaTool picker uploads', () => {
     expect(onSelectItem.mock.calls[0][0].url).toBe('/user/media/images/cat.jpg')
   })
 
+  it('does not select another user’s same-named file when an admin filters to that user', async () => {
+    const otherUserItem = {
+      ...freshItem,
+      filename: 'cat.jpg',
+      name: 'cat.jpg',
+      url: '/user/media/images/cat.jpg',
+      owner_id: 'user-b',
+      mtime: 12,
+    }
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [otherUserItem],
+        stats: { videos: 0, images: 1, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock.mockResolvedValue({
+      success: true,
+      filename: 'cat.jpg',
+      url: '/user/media/images/cat.jpg',
+    })
+
+    const { container } = renderPicker()
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['cat'], 'cat.jpg', { type: 'image/jpeg' })],
+      },
+    })
+
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2))
+    await screen.findByText('cat.jpg')
+    expect(screen.queryByText('1 selected')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add selected' })).toBeNull()
+  })
+
+  it('picks the uploader’s own row in an admin all-users listing, not another user’s', async () => {
+    const otherUser = {
+      ...freshItem,
+      filename: 'cat.jpg',
+      name: 'cat.jpg',
+      url: '/admin/user-media/user-b/images/cat.jpg',
+      owner_id: 'user-b',
+      mtime: 12,
+    }
+    const own = {
+      ...freshItem,
+      filename: 'cat.jpg',
+      name: 'cat.jpg',
+      url: '/admin/user-media/user-1/images/cat.jpg',
+      owner_id: 'user-1',
+      mtime: 11,
+    }
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [otherUser, own],
+        stats: { videos: 0, images: 2, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock.mockResolvedValue({
+      success: true,
+      filename: 'cat.jpg',
+      url: '/user/media/images/cat.jpg',
+    })
+
+    const { container, onSelectItems } = renderPicker()
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['cat'], 'cat.jpg', { type: 'image/jpeg' })],
+      },
+    })
+
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2))
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+    expect(onSelectItems).toHaveBeenCalledTimes(1)
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.url)).toEqual([
+      '/admin/user-media/user-1/images/cat.jpg',
+    ])
+  })
+
+  it('maps the prompts gallery filter to type=all when listing media', async () => {
+    window.localStorage.setItem('oelala_media_type_filter', 'prompts')
+    listUnifiedMediaMock.mockResolvedValue(emptyResponse)
+
+    render(<MyMediaTool filter="all" />)
+
+    await waitFor(() =>
+      expect(listUnifiedMediaMock).toHaveBeenCalledWith('all', 'all', {})
+    )
+  })
+
   it('does not report a throwing onSelectItem as an upload failure or call it twice', async () => {
     listUnifiedMediaMock
       .mockResolvedValueOnce(emptyResponse)

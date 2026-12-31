@@ -309,7 +309,9 @@ When touching an area, read its detail-skill:
   (a file with an empty browser MIME falls back to its extension). Multi-select picker keys
   are `item.url || item.filename` so same-named `uploads/` and typed rows stay distinct;
   post-upload matching compares the stored `<prefix>/<filename>` path so admin
-  `/admin/user-media/<uid>/...` rows match the owner URL the upload response returns.
+  `/admin/user-media/<uid>/...` rows match the owner URL the upload response returns, and
+  requires the uploader's own item (`owner_id` or the admin URL uid) so another user's
+  same-named file is never selected.
   Evidence: issue #401, PR #405, 2026-12-30.
 
 ## Maintenance
