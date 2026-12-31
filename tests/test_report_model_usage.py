@@ -448,6 +448,64 @@ def test_a_directory_symlink_to_a_scanned_directory_claims_no_behind_link_bytes(
     assert result["total_bytes"] == _allocated(weight)
 
 
+def test_a_linked_directory_counts_hardlinked_weights_once(tmp_path):
+    """Hard links behind a linked dir are one inode: the behind-links figure counts it once."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    os.link(weight, elsewhere / "alias.safetensors")
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked"]
+    assert result["symlinked"][0]["size"] == 100
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+    # Same accounting as regular classification of that directory: one inode, logical size once.
+    regular = report.classify([elsewhere], set(), set())
+    assert regular["total_logical_bytes"] == 100
+    assert result["symlinked"][0]["size"] == regular["total_logical_bytes"]
+
+
+def test_a_file_symlink_to_a_hardlink_alias_behind_a_linked_dir_adds_nothing(tmp_path):
+    """The inode was already counted through the linked directory, whatever alias names it."""
+    models = tmp_path / "models"
+    models.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    weight = _write(elsewhere / "weight.safetensors", "x" * 100)
+    alias = elsewhere / "alias.safetensors"
+    os.link(weight, alias)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    (models / "alias.safetensors").symlink_to(alias)
+
+    result = report.classify([models], set(), set())
+
+    assert sorted(Path(e["path"]).name for e in result["symlinked"]) == [
+        "alias.safetensors",
+        "linked",
+    ]
+    assert sum(e["size"] for e in result["symlinked"]) == 100
+    assert result["total_bytes"] == 0
+
+
+def test_a_hardlink_to_a_scanned_weight_behind_a_linked_dir_adds_no_bytes(tmp_path):
+    """Bytes already counted as regular inventory do not reappear behind the links."""
+    models = tmp_path / "models"
+    used = _write(models / "used.safetensors", "x" * 100)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.link(used, elsewhere / "alias.safetensors")
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    result = report.classify([models], set(), set())
+
+    assert [Path(e["path"]).name for e in result["symlinked"]] == ["linked"]
+    assert result["symlinked"][0]["size"] == 0
+    assert result["total_bytes"] == _allocated(used)
+
+
 def test_the_no_flag_invocation_resolves_the_defaults():
     """The documented primary usage must not crash: it resolves the checkout-relative seam."""
     completed = subprocess.run(
