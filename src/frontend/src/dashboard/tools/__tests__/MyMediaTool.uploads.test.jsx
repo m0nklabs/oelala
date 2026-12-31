@@ -454,4 +454,41 @@ describe('MyMediaTool picker uploads', () => {
     await waitFor(() => expect(onSelectItem).toHaveBeenCalledTimes(1))
     expect(onSelectItem.mock.calls[0][0].url).toBe('/user/media/images/cat.jpg')
   })
+
+  it('does not report a throwing onSelectItem as an upload failure or call it twice', async () => {
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [freshItem],
+        stats: { videos: 0, images: 1, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock.mockResolvedValue({
+      success: true,
+      filename: 'fresh.png',
+      url: '/user/media/images/fresh.png',
+    })
+    const onSelectItem = vi.fn(() => {
+      throw new Error('host rejected')
+    })
+
+    const { container } = renderPicker({ multiSelect: false, onSelectItem })
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['fresh-bytes'], 'fresh.png', { type: 'image/png' })],
+      },
+    })
+
+    await waitFor(() => expect(onSelectItem).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Uploading/ })).toBeNull()
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(onSelectItem).toHaveBeenCalledTimes(1)
+    expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2)
+  })
 })

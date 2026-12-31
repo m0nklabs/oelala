@@ -171,6 +171,28 @@ def test_typed_listing_includes_classified_uploads(
     assert (USER_ID, "uploads") in storage.calls
 
 
+@pytest.mark.parametrize(
+    ("type_param", "expected_kind"),
+    [("images", "image"), ("videos", "video"), ("audio", "audio")],
+)
+def test_plural_storage_prefix_type_merges_only_uploads_of_that_kind(
+    client_with_user, storage, type_param, expected_kind
+):
+    """A storage-prefix alias (type=images/...) must not leak other upload kinds.
+
+    type_map.get(type, type) forwards plural names to the storage prefix; the uploads
+    merge filters by the classified kind so an audio upload never appears in type=images.
+    """
+    response = client_with_user.get(
+        "/api/media/unified", params={"type": type_param, "source": "user"}
+    )
+
+    assert response.status_code == 200
+    media = response.json()["media"]
+    assert media
+    assert {item["type"] for item in media} == {expected_kind}
+
+
 def test_type_all_classifies_uploads_without_duplicating_them(
     client_with_user, storage
 ):

@@ -5803,16 +5803,20 @@ def _list_user_media_with_uploads(storage, user_id: str, media_type: Optional[st
 
     With no type filter (``None``) ``list_user_media`` already walks the whole
     bucket, uploads included. Typed prefixes (images/videos/audio) never include
-    ``uploads/``, so those views merge it in and let the caller classify each object.
+    ``uploads/``, so those views merge in only the uploads whose classified kind
+    matches the requested prefix (plural aliases like ``type=images`` included).
     """
     objects = storage.list_user_media(user_id, media_type)
     if media_type not in ("images", "videos", "audio"):
         return objects
 
+    expected_kind = {"images": "image", "videos": "video", "audio": "audio"}[media_type]
     seen = {(obj.get("media_type"), obj.get("filename")) for obj in objects}
     for obj in storage.list_user_media(user_id, "uploads"):
         upload_key = (obj.get("media_type") or "uploads", obj.get("filename"))
         if upload_key in seen:
+            continue
+        if _classify_user_media_kind(obj, upload=True) != expected_kind:
             continue
         seen.add(upload_key)
         objects.append(obj)

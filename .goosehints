@@ -272,10 +272,11 @@ When touching an area, read its detail-skill:
   issue #385.
 - **Unified media uploads invariant**: the mixed `uploads/` library must stay visible in
   `GET /api/media/unified` typed (`image`/`video`/`audio`) listings, not only `type=all`:
-  merge `storage.list_user_media(user_id, "uploads")` into typed views and classify each
-  object via stored `media_type` → `content_type` → extension (skip non-media uploads);
-  `StorageClient.list` fills `content_type` from the same per-object HEAD that supplies
-  `modified_at`, so the content-type branch works for extension-less uploads.
+  merge `storage.list_user_media(user_id, "uploads")` into typed views, classifying each
+  object via stored `media_type` → `content_type` → extension (skip non-media uploads) and
+  merging only uploads whose kind matches the typed view, plural `type=images`/`videos`/`audio`
+  aliases included; `StorageClient.list` fills `content_type` from the same per-object HEAD
+  that supplies `modified_at`, so the content-type branch works for extension-less uploads.
   Uploads keep `url: /user/media/uploads/<filename>` so picker fetch paths work unchanged.
   `MyMediaTool` selection-mode pickers must pin `filter` to their prop (a saved gallery
   filter must not override), pass `audio` through to `listUnifiedMedia`, and upload new

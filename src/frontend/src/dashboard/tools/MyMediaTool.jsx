@@ -651,18 +651,15 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
           filename: result?.filename || file.name,
         })
       }
-      await refreshAndSelect()
     } catch (err) {
       setUploadError(err?.message || 'Upload failed')
-      // A multi-file batch can fail after earlier files already landed on the server:
-      // refresh the list so the persisted uploads are visible and selectable.
-      if (uploadedTargets.length > 0) {
-        try {
-          await refreshAndSelect()
-        } catch {
-          // Keep the upload error; the next manual refresh retries the listing.
-        }
-      }
+    }
+    try {
+      // Refresh/selection runs separately: a host onSelectItem throw must not be reported
+      // as an upload failure or retried. Earlier files of a failed batch still get selected.
+      if (uploadedTargets.length > 0) await refreshAndSelect()
+    } catch (err) {
+      console.error('🎬 MyMedia: post-upload refresh/select failed:', err)
     } finally {
       setUploading(false)
       setUploadProgress(0)
