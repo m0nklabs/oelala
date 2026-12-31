@@ -164,13 +164,14 @@ work as possible in parallel.
   pull requests are parked;
 - **the loop's own open pull requests are capped at 10, and the cap bites at 10** (raised from 6
   on 2026-12-30 because up to five parallel subagents each open a PR). Subagent PRs count toward
-  the cap, and the swarm is sized to the remaining headroom (`min(5, 10 - open loop PRs)`) at
-  spawn time, counting spawned-but-not-yet-opened subagents toward the cap, so parallel opening
-  cannot exceed it. The block never exceeds the host's subagent capacity (5): PR-owning
-  subagents are staffed first for PRs that have open findings or active review work (one per
-  such PR, up to the capacity; parked PRs with nothing to advance get no slot), and the issue
-  swarm takes the remaining slots — any actionable PR left over stays with the lead for this
-  run and is named in the report. With ten already open it opens no eleventh: it lands or
+  the cap, and the **issue swarm** is sized to the remaining headroom (`min(5, 10 - open loop
+  PRs)`) at spawn time, counting spawned-but-not-yet-opened subagents toward the cap, so parallel
+  opening cannot exceed it; PR-owning subagents work existing PRs and open no new PR, so the
+  headroom does not bound them. The block never exceeds the host's subagent capacity (5):
+  PR-owning subagents are staffed first for PRs that have open findings or active review work
+  (one per such PR, up to the capacity; parked PRs with nothing to advance get no slot), and the
+  issue swarm takes the remaining slots — any actionable PR left over stays with the lead for
+  this run and is named in the report. With ten already open it opens no eleventh: it lands or
   closes one first, and says so in the report;
 - **delegate by default.** Issue implementations, PR ownership of the open PR branches
   (review-finding remediation — fix or evidence reply, thread reply + resolve, push, `/review` —
@@ -458,6 +459,11 @@ next run before any new merge:
 
 ```bash
 git -C "$HOME/oelala-hq/oelala-prd" fetch origin
+MAIN=$(git -C "$HOME/oelala-hq/oelala-prd" rev-parse origin/main)
+# CI gate: the fetched origin/main head must have green check runs before any pull.
+# Empty output = green; anything listed (pending or failed) stops the deploy here.
+gh api "repos/m0nklabs/oelala/commits/$MAIN/check-runs" \
+  --jq '[.check_runs[] | select(.status != "completed" or .conclusion != "success") | .name]'
 git -C "$HOME/oelala-hq/oelala-prd" merge --ff-only origin/main
 # when frontend sources changed:
 (cd "$HOME/oelala-hq/oelala-prd/src/frontend" && npm run build)
@@ -473,12 +479,12 @@ curl -fsS --max-time 5 https://api.oelala.xyz/health    # version, degraded
 systemctl --user is-active oelala-backend oelala-frontend oelala-storage
 ```
 
-- Wait for CI to be green on the `origin/main` head commit that will actually be deployed (the
-  SHA fetched above, not merely an earlier merge commit — main can advance before the deploy);
-  check its check runs with
-  `gh api "repos/m0nklabs/oelala/commits/$(git -C "$HOME/oelala-hq/oelala-prd" rev-parse origin/main)/check-runs"`.
-  If it is red, report it and do not deploy. If CI is still running when the run ends, report the
-  deploy as pending and deploy the merged main at the start of the next run before any new merge.
+- The CI gate sits between the fetch and the pull in the block above: the fetched `origin/main`
+  head commit (not an earlier merge commit — main can advance before the deploy) must have green
+  check runs, and anything listed by the gate (pending or failed) stops the deploy before the
+  pull, build or restart. If it is red, report it and do not deploy. If CI is still running when
+  the run ends, report the deploy as pending and deploy the merged main at the start of the next
+  run before any new merge.
 - Rebuild the frontend when frontend sources changed; restart `oelala-backend` and
   `oelala-frontend` when runtime code changed. Restart only those units — never restart
   unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
