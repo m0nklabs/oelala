@@ -273,6 +273,11 @@ When touching an area, read its detail-skill:
   3.14: 3.12 `resolve()` raises on a symlink loop and `_link_hits()` reports "could not be
   resolved; NOT audited", whereas 3.14 returns the looped path and the chain walk hits the
   traversal bound — tests pinning loop notes must accept both NOT-audited explanations.
+- **Duplicate OpenCV distributions**: `opencv-python` and `opencv-python-headless` (and the
+  contrib variants) all install the same `cv2` module, so pinning two in one requirements file
+  makes the effective build depend on installation order. `requirements.txt` keeps only
+  `opencv-python-headless`; `tests/test_requirements_opencv.py` guards the contract. Evidence:
+  issue #385.
 
 ## Maintenance
 

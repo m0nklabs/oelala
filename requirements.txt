@@ -30,8 +30,8 @@ sentencepiece==0.2.3
 gguf==0.19.0
 llama-cpp-python==0.3.38
 
-# Video processing
-opencv-python==5.1.0.95
+# Video processing (headless only: opencv-python and opencv-python-headless
+# both install the same cv2 module, so pinning both makes the build order-dependent)
 opencv-python-headless==5.1.0.95
 
 # Dynamic prompts
