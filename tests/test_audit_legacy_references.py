@@ -5651,6 +5651,107 @@ def test_a_shared_configured_hooks_path_is_scanned_once_across_repositories(
     assert scanned.count(str(hooks)) == 1, scanned
 
 
+def test_a_shared_global_config_origin_is_reported_once_across_repositories(
+    tmp_path, monkeypatch
+):
+    """A global origin naming the audited tree is one dependency, not one per checkout.
+
+    `git config --list --show-origin` includes system and global config for every repository,
+    so the same origin produced the same hit once per checkout. The second repository's own
+    local config keeps the literal `file:.git/config` origin of every repo, so the shared
+    dedupe must not swallow it.
+    """
+    old = tmp_path / "old-checkout"
+    (old / "hooks").mkdir(parents=True)
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text(f"[core]\n\thooksPath = {old / 'hooks'}\n")
+    root = tmp_path / "repos"
+    first = _repo_with_commit(root / "one")
+    second = _repo_with_commit(root / "two")
+    _git(first, "config", "core.excludesFile", str(old / "ignore-one"))
+    _git(second, "config", "core.excludesFile", str(old / "ignore-two"))
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    hits = audit.scan_repos(root, str(old))
+
+    shared = [
+        hit
+        for hit in hits
+        if hit.get("file") == f"file:{global_config}"
+        and str(old / "hooks") in str(hit.get("text", ""))
+    ]
+    local = [
+        hit
+        for hit in hits
+        if hit.get("file") == "file:.git/config"
+        and any(
+            str(path) in str(hit.get("text", ""))
+            for path in (old / "ignore-one", old / "ignore-two")
+        )
+    ]
+    assert len(shared) == 1, hits
+    assert len(local) == 2, hits
+    assert any(
+        str(old / "ignore-one") in str(hit.get("text", "")) for hit in local
+    ), hits
+    assert any(
+        str(old / "ignore-two") in str(hit.get("text", "")) for hit in local
+    ), hits
+
+
+def test_a_shared_global_config_symlink_origin_is_reported_once_across_repositories(
+    tmp_path, monkeypatch
+):
+    """A global config that is itself a symlink into the tree keeps one hit across repos."""
+    old = tmp_path / "old-checkout"
+    target = _write(old / "gitconfig", "[core]\n\tquiet = true\n")
+    global_link = tmp_path / "global.gitconfig"
+    global_link.symlink_to(target)
+    root = tmp_path / "repos"
+    for name in ("one", "two"):
+        _repo_with_commit(root / name)
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_link))
+
+    hits = audit.scan_repos(root, str(old))
+    origin_hits = [hit for hit in hits if hit.get("file") == str(global_link)]
+
+    assert len(origin_hits) == 1, hits
+    assert "symlink ->" in origin_hits[0].get("text", ""), origin_hits
+
+
+def test_a_clean_shared_origin_does_not_suppress_a_later_repositorys_hit(
+    tmp_path, monkeypatch
+):
+    """Only origins that produced findings are shared: a repo-relative value must still be judged.
+
+    A shared global `core.hooksPath = relative-hooks` resolves against each checkout. The clean
+    repository reports nothing for it, so a later repository's hooks directory must still be
+    scanned (adding every seen origin to the shared set would skip it).
+    """
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text("[core]\n\thooksPath = relative-hooks\n")
+    clean = _repo_with_commit(tmp_path / "repos" / "clean")
+    (clean / "relative-hooks").mkdir()
+    dirty = _repo_with_commit(tmp_path / "repos" / "dirty")
+    marker = _write(
+        dirty / "relative-hooks" / "pre-commit",
+        f"#!/bin/sh\necho {old}/bin/notify\n",
+    )
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    seen_origins: set[str] = set()
+
+    first = audit.scan_git_config_semantics(clean, str(old), seen_origins=seen_origins)
+    second = audit.scan_git_config_semantics(dirty, str(old), seen_origins=seen_origins)
+
+    assert not any(hit.get("file") == str(marker) for hit in first), first
+    assert any(hit.get("file") == str(marker) for hit in second), second
+
+
 def test_a_tilde_dotfile_reference_is_reported(tmp_path, capsys):
     home = tmp_path / "home"
     old = home / "oelala"

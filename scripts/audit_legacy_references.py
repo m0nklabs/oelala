@@ -1256,6 +1256,7 @@ def scan_git_config_semantics(
     repository: Path,
     needle: str,
     seen_hook_dirs: set[str] | None = None,
+    seen_origins: set[str] | None = None,
 ) -> list[dict]:
     """Ask Git itself for the effective configuration, origins included.
 
@@ -1264,7 +1265,9 @@ def scan_git_config_semantics(
     dependency is found even when it lives in a file the audit never opened — and the origin path
     tells us when the configuration file itself sits in the tree. ``seen_hook_dirs`` lets
     ``scan_repos`` avoid scanning one shared ``core.hooksPath`` tree once per repository: a path
-    already scanned is skipped, while the first scan's hits remain in the result.
+    already scanned is skipped, while the first scan's hits remain in the result. ``seen_origins``
+    does the same for a shared config origin (system/global config) that produced findings: later
+    repositories skip it, while the first scan's hits remain.
     """
     found: list[dict] = []
     gitdir = _git_dir(repository)
@@ -1322,7 +1325,15 @@ def scan_git_config_semantics(
         ]
     # `--null` alternates records: `origin`, then `key\nvalue`. Splitting on NUL therefore yields
     # an even-length list of origins and payloads, not self-contained records.
-    seen_origins: set[str] = set()
+    #
+    # Every repository's local config reports the same literal origin `file:.git/config`, while
+    # system/global origins are shared absolute paths. Keying the shared dedupe on the absolute
+    # origin path keeps a later repository's own local config inspected, while a shared origin
+    # that already produced findings is skipped instead of repeating once per checkout.
+    local_origins: set[str] = set()
+    previous_origin: str | None = None
+    previous_start = 0
+    reported_origins: set[str] = set()
     fields = stdout_text.split("\0")
     for index in range(0, len(fields) - 1, 2):
         origin = fields[index]
@@ -1339,8 +1350,19 @@ def scan_git_config_semantics(
             # repository, not to the audit process's cwd.
             if not origin_path.is_absolute():
                 origin_path = repository / origin_path
-        if origin not in seen_origins:
-            seen_origins.add(origin)
+        origin_key = os.path.abspath(origin_path) if origin_path is not None else origin
+        if origin_key != previous_origin:
+            # Close the previous origin's run and remember it when it produced any finding.
+            if previous_origin is not None and len(found) > previous_start:
+                reported_origins.add(previous_origin)
+            previous_start = len(found)
+            if seen_origins is not None and origin_key in seen_origins:
+                # Already reported from this shared origin by an earlier repository scan.
+                previous_origin = None
+                continue
+            previous_origin = origin_key
+        if origin_key not in local_origins:
+            local_origins.add(origin_key)
             if origin_path is not None:
                 found.extend(_link_hits(origin_path, needle))
         # The configuration file itself can be the dependency: an origin inside the audited tree (a
@@ -1409,6 +1431,12 @@ def scan_git_config_semantics(
                         continue
                     seen_hook_dirs.add(hook_key)
                 found.extend(_scan_directory(hook_dir, needle))
+    if previous_origin is not None and len(found) > previous_start:
+        reported_origins.add(previous_origin)
+    if seen_origins is not None:
+        # Only origins that produced findings are shared: a clean shared origin can still carry
+        # repo-relative values that resolve into the tree for a later repository.
+        seen_origins.update(reported_origins)
     return found
 
 
@@ -5875,6 +5903,7 @@ def scan_repos(
         if resolved_exclude is not None and resolved_exclude != exclude:
             pointer_excludes.append(resolved_exclude)
     seen_hook_dirs: set[str] = set()
+    seen_origins: set[str] = set()
     for candidate in found:
         # A linked worktree or a submodule is a checkout whose Git metadata lives elsewhere. The
         # pointer is the only trace of that dependency, and git grep never reads it.
@@ -5884,7 +5913,12 @@ def scan_repos(
         # Configuration is a dependency too, and git never reports it as one.
         hits.extend(scan_git_config(candidate, needle))
         hits.extend(
-            scan_git_config_semantics(candidate, needle, seen_hook_dirs=seen_hook_dirs)
+            scan_git_config_semantics(
+                candidate,
+                needle,
+                seen_hook_dirs=seen_hook_dirs,
+                seen_origins=seen_origins,
+            )
         )
         hits.extend(scan_git_hooks(candidate, needle))
         hits.extend(scan_git_refs(candidate, needle))

@@ -294,6 +294,11 @@ When touching an area, read its detail-skill:
   calls `p.stat()` internally (3.14 does not), which made a raw count 3 instead of 1 in CI;
   compare canonical paths too (a symlinked tmp dir resolves elsewhere).
   Evidence: issue #342.
+- **Shared git-config origins**: `scan_git_config_semantics()` sees system/global config for
+  every repository, and its local config origin is the literal `file:.git/config` in every
+  checkout. `scan_repos()` shares `seen_origins` keyed on the absolute origin path and records
+  only origins that produced findings, so a global entry is reported once while a later repo's
+  local config or repo-relative hook path is still inspected. Evidence: issue #333.
 
 ## Maintenance
 
