@@ -579,7 +579,7 @@ for noisy_logger in ["diffusers", "transformers", "accelerate"]:
 app = FastAPI(
     title="Oelala AI Video Generator",
     description="AI-powered image, video and audio generation",
-    version="1.0.9",
+    version="1.0.10",
 )
 
 # CRITICAL: Add CORS middleware FIRST, before any mounts or routes

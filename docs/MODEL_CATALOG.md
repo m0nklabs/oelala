@@ -4,9 +4,9 @@
 > run the generator or `--check`. Local root resolved via systemd,
 > mirrors read via the HuggingFace API (read-only).
 
-Entries: **224** — checkpoint: 7, diffusion_model: 16, lora: 132, other: 45, text_encoder: 14, upscaler: 4, vae: 6
+Entries: **226** — checkpoint: 7, diffusion_model: 18, lora: 132, other: 45, text_encoder: 14, upscaler: 4, vae: 6
 
-Families: flux: 3, flux2: 4, krea2: 1, ltx23: 18, minimax_h3: 18, qwen_image_edit: 4, sdxl: 20, unknown: 117, wan22: 18, wan2_2: 21
+Families: flux: 3, flux2: 4, krea2: 1, ltx23: 18, minimax_h3: 20, qwen_image_edit: 4, sdxl: 20, unknown: 117, wan22: 18, wan2_2: 21
 
 Windows-PC probe during generation: unreachable during generation (marked unverified).
 
@@ -65,6 +65,8 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | 10Eros_Max_raw_v1.0_ref2va_int8.safetensors | diffusion_model | diffusion_models | 20.20 | int8 | on_demand_download | — | unverified | — |
 | DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
 | DasiwaMinimaxH3_dasiwaHybridV2_3203130.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
+| dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot.safetensors | diffusion_model | diffusion_models | 20.97 | int8_convrot | on_demand_download | — | unverified | — |
+| dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot.safetensors | diffusion_model | diffusion_models | 20.97 | int8_convrot | on_demand_download | — | unverified | — |
 | h3ErosMax_beta5_3178732.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
 | h3ErosMax_beta5_3185144.safetensors | diffusion_model | diffusion_models | 13.67 | unknown | on_demand_download | — | unverified | — |
 | h3ErosMax_beta5_3185154.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |

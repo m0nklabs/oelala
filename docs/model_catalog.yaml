@@ -11,10 +11,10 @@ meta:
   - LORA_HF_MIRROR_REPO
   windows_pc_probe: unreachable during generation (marked unverified)
   counts:
-    entries: 224
+    entries: 226
     by_role:
       checkpoint: 7
-      diffusion_model: 16
+      diffusion_model: 18
       lora: 132
       other: 45
       text_encoder: 14
@@ -25,7 +25,7 @@ meta:
       flux2: 4
       krea2: 1
       ltx23: 18
-      minimax_h3: 18
+      minimax_h3: 20
       qwen_image_edit: 4
       sdxl: 20
       unknown: 117
@@ -576,9 +576,8 @@ entries:
     windows_pc_comfyui: unverified
   used_by:
   - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
-  - 'minimax_h3 adapters: model_variant=dasiwa_turbo (turbo)'
   notes:
-  - DaSiWa Hybrid Turbo v2 int8 (4-8 step distillation; model_variant='dasiwa_turbo')
+  - DaSiWa Hybrid Turbo v2 int8 (legacy v2; kept for in-flight jobs, superseded by DaSiWa GXS3 v6 Turbo)
 - filename: DasiwaMinimaxH3_dasiwaHybridV2_3203130.safetensors
   role: diffusion_model
   target_dir: diffusion_models
@@ -598,9 +597,52 @@ entries:
     windows_pc_comfyui: unverified
   used_by:
   - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  notes:
+  - DaSiWa Hybrid v2 int8 non-turbo (legacy v2; kept for in-flight jobs, superseded by DaSiWa GXS3 v6)
+- filename: dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: int8_convrot
+  size_gb: 20.97
+  sources:
+    hf_upstream:
+      repo: bomehika/oelala-models
+      path: diffusion_models/dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot.safetensors
+    civitai:
+      version_id: '3530508'
+      file_id: '3452105'
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
   - 'minimax_h3 adapters: model_variant=dasiwa (non-turbo)'
   notes:
-  - DaSiWa Hybrid v2 int8 non-turbo (full step count; model_variant='dasiwa')
+  - DaSiWa GXS3 v6 int8 non-turbo (full step count; model_variant='dasiwa')
+- filename: dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: int8_convrot
+  size_gb: 20.97
+  sources:
+    hf_upstream:
+      repo: bomehika/oelala-models
+      path: diffusion_models/dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot.safetensors
+    civitai:
+      version_id: '3527449'
+      file_id: '3451437'
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  - 'minimax_h3 adapters: model_variant=dasiwa_turbo (turbo)'
+  notes:
+  - DaSiWa GXS3 v6 Turbo int8 (4-8 step distillation; model_variant='dasiwa_turbo')
 - filename: fluxedUpFluxNSFW_51FP8.safetensors
   role: diffusion_model
   target_dir: diffusion_models

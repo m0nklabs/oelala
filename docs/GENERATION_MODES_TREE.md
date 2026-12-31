@@ -147,8 +147,8 @@ T2V Generation Modes
     │   ├── eros           10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ        [22.89GB] turbo hybrid → draft 4 / standard 8
     │   ├── eros_int8_turbo 10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8 [20.20GB] turbo ref2va → draft 4 / standard 8
     │   ├── eros_int8      10Eros_Max_raw_v1.0_ref2va_int8                 [20.20GB] non-turbo raw → full 20
-    │   ├── dasiwa_turbo   DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135    [20.97GB] → draft 4 / standard 8
-    │   └── dasiwa         DasiwaMinimaxH3_dasiwaHybridV2_3203130         [20.97GB] → full 20
+    │   ├── dasiwa_turbo   dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot [20.97GB] → draft 4 / standard 8
+    │   └── dasiwa         dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot                  [20.97GB] → full 20
     │   Eros v1.0: TenStrip/10Eros-Max (HF primary, Civitai fallback); DaSiWa: bomehika/oelala-models (public) + Civitai fallback.
     │
     └── 🪟 Local (Windows PC ComfyUI, int8_convrot set, 16GB GPU)

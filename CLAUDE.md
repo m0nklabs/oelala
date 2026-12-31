@@ -352,10 +352,45 @@ When touching an area, read its detail-skill:
   the file always lands in the uploader's own library. `svg` stays out of both allowlists:
   `/user/media` serves it inline without `nosniff`.
   Evidence: issue #401, PR #405, 2026-12-30.
-- **Changelog fragment newline**: every new `changelog/*.md` fragment must end with a trailing
-  newline; the pre-commit `end-of-file-fixer` hook rewrites the file and fails CI otherwise.
-  Check `tail -c1 file | od -c` before pushing. Evidence: PR #416 and PR #431 pre-commit
-  failures, 2026-12-31.
+  - **Changelog fragment newline**: every new `changelog/*.md` fragment must end with a trailing
+    newline; the pre-commit `end-of-file-fixer` hook rewrites the file and fails CI otherwise.
+    Check `tail -c1 file | od -c` before pushing. Evidence: PR #416 and PR #431 pre-commit
+    failures, 2026-12-31.
+  - **Audit needle cache**: `scripts/audit_legacy_references.py` memoizes the tuple-needle
+    expansion used by `_matches()` on the effective `homes` from `_home_roots()`; key on
+    `homes` (it also depends on `$HOME` and `_AUDITED_HOME`), never on `home_root`, so
+    environment changes cannot reuse stale spellings. Evidence: issue #334, PR #433, 2026-12-31.
+  - **Shared-inode reclaim attribution**: `report_model_usage.classify` exposes `nlink` and
+    `shared_with` on hard-linked entries and gives `reclaimable == allocated` only to a
+    lone-link unreferenced inode; shared links stay `reclaimable: 0` (deleting one frees
+    nothing) while `bytes["none"]` counts the inode once. The human summary groups a reclaimable
+    shared inode on one line listing every path with "freed only when all N links are removed"
+    — never credit one path. Keep both group-exclusion guards (referenced sibling, link outside
+    scanned roots) and the unlink-one-link regression tested. Evidence: issue #336, PR #432.
+  - **RunPod 10 MiB request limit**: RunPod rejects `POST /run` bodies over 10 MiB
+    (`exceeded max body size of 10MiB`); cloud adapters send base64 media in `extra_input`, so
+    a large input image alone can trip it. `runpod_payload_limits.enforce_runpod_payload_limit`
+    (called by `RunPodClient.submit_workflow` and `submit_workflow_sync`) downscales and
+    JPEG-re-encodes `input.images` to fit (50 MP decode cap); `v2_api` maps genuine size failures to
+    HTTP 413 and invalid/undecodable media to HTTP 400 with actionable details. Never add a RunPod
+    submit path that bypasses the guard. Evidence: issue #436, 2026-12-31.
+  - **Linked-tree bytes and aliases come from one walk**: `report_model_usage._scan_linked_tree`
+    returns the unique behind-the-links regular-file bytes and the symlinked-weight
+    `(basename, resolved_target)` aliases together; `_weight_inventory(..., aliases_out=...)` fills
+    the alias set during its sizing pass, and `main`/default `classify` reuse both instead of
+    calling `_linked_weight_aliases` again. Keep `seen_dirs`/`seen_files` shared across linked
+    entries, recurse into nested directory symlinks, and keep the walk-count tests (main,
+    classify, nested links, symlinked `--models-root`). Evidence: issue #340, PR #435.
+  - **Audit runtime dir tests**: Python 3.12's `Path.iterdir()` does not route through
+    `os.scandir`, so directory-discovery permission tests must monkeypatch `Path.iterdir`
+    directly; `chmod 000` tests fail under root (CAP_DAC_OVERRIDE). Unreadable default unit dirs
+    now yield NOT-audited/exit 6, never a silent skip. Evidence: issue #337, PR #434.
+  - **Worker-registry checkpoint upgrade order**: When a worker-registry checkpoint is upgraded
+    for a MiniMax-H3 model variant: roll out the HF mirror files and the RunPod worker image WITH
+    the new registry entries BEFORE the backend switches the variant filenames in
+    `comfyui_client.py`; keep the legacy registry entries so in-flight jobs and older backends
+    still resolve the old files. Name backend variants by registry filename, not by version
+    history; the catalog then only needs the new `used_by model_variant` line. Evidence: PR #438.
 
 ## Maintenance
 
