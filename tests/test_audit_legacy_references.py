@@ -8565,3 +8565,151 @@ def test_scandir_mid_iteration_error_cli_exits_6(tmp_path, monkeypatch, capsys):
         hit.get("status") and "NOT audited" in hit.get("text", "")
         for hit in report["notes"]
     ), report
+
+
+def test_default_unit_dirs_include_existing_run_user_dirs_when_xdg_unset(
+    tmp_path, monkeypatch
+):
+    """Root/cron audits have no XDG_RUNTIME_DIR but must still see /run/user/<uid>."""
+    run_user = tmp_path / "run" / "user"
+    for uid in ("1000", "1001"):
+        (run_user / uid / "systemd" / "user").mkdir(parents=True)
+        (run_user / uid / "systemd" / "transient").mkdir(parents=True)
+    (run_user / "1002").mkdir()
+    (run_user / "README").write_text("not a uid dir")
+    unit = _write(
+        run_user / "1000" / "systemd" / "transient" / "old.service",
+        f"[Service]\nWorkingDirectory={NEEDLE}/app\n",
+    )
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+
+    directories = audit.default_unit_dirs(runtime_root=str(run_user))
+
+    assert str(run_user / "1000" / "systemd" / "user") in directories
+    assert str(run_user / "1000" / "systemd" / "transient") in directories
+    assert str(run_user / "1001" / "systemd" / "user") in directories
+    assert str(run_user / "1001" / "systemd" / "transient") in directories
+    # Non-existent suffix dirs and non-directory children are never invented.
+    assert str(run_user / "1000" / "systemd" / "user.control") not in directories
+    assert str(run_user / "1000" / "systemd" / "generator") not in directories
+    assert str(run_user / "1002") not in directories
+    assert str(run_user / "README") not in directories
+
+    hits = audit.scan_units(
+        [entry for entry in directories if str(entry).startswith(str(run_user))],
+        NEEDLE,
+    )
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit) for hit in hits
+    ), hits
+
+
+def test_default_unit_dirs_keep_xdg_runtime_dir_behaviour_when_set(
+    tmp_path, monkeypatch
+):
+    """XDG_RUNTIME_DIR wins: its dirs stay unconditionally included as before."""
+    run_user = tmp_path / "run" / "user"
+    (run_user / "1000" / "systemd" / "user").mkdir(parents=True)
+    xdg = tmp_path / "xdg"
+    xdg_user = xdg / "systemd" / "user"
+    xdg_user.mkdir(parents=True)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(xdg))
+
+    directories = audit.default_unit_dirs(runtime_root=str(run_user))
+
+    assert str(xdg_user) in directories
+    # The env-driven paths remain unconditional (not limited to existing dirs).
+    assert str(xdg / "systemd" / "transient") in directories
+    assert str(xdg / "systemd" / "generator.late") in directories
+    # /run/user/* is only enumerated when XDG_RUNTIME_DIR is unset.
+    assert str(run_user / "1000" / "systemd" / "user") not in directories
+
+
+def test_default_unit_dirs_without_run_user_root_add_no_runtime_dirs(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    missing = tmp_path / "no-run-user"
+    empty = tmp_path / "empty-run-user"
+    empty.mkdir()
+    no_units = tmp_path / "run-user-no-systemd"
+    (no_units / "1000").mkdir(parents=True)
+
+    assert audit._existing_user_runtime_dirs(str(missing)) == []
+    assert audit._existing_user_runtime_dirs(str(empty)) == []
+    assert audit._existing_user_runtime_dirs(str(no_units)) == []
+
+    for root in (missing, empty, no_units):
+        directories = audit.default_unit_dirs(runtime_root=str(root))
+        assert all(not entry.startswith(str(root)) for entry in directories)
+
+
+def test_cli_scans_run_user_runtime_units_when_xdg_runtime_dir_is_unset(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("HOME", "/root")
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    home = tmp_path / "home"
+    old = home / "oelala"
+    (old / "app").mkdir(parents=True)
+    run_user = tmp_path / "run" / "user"
+    unit = _write(
+        run_user / "1000" / "systemd" / "transient" / "old.service",
+        f"[Service]\nWorkingDirectory={old}/app\n",
+    )
+    monkeypatch.setattr(audit, "USER_RUNTIME_ROOT", str(run_user))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    real_scan_units = audit.scan_units
+
+    def isolated_scan(dirs, needle):
+        selected = [entry for entry in dirs if str(entry).startswith(str(run_user))]
+        return real_scan_units(selected, needle)
+
+    monkeypatch.setattr(audit, "scan_units", isolated_scan)
+    code = audit.main([
+        "--path", str(old), "--home", str(home), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--repos-root", str(empty), "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status") and hit["file"] == str(unit)
+        for hit in report["units"]
+    ), report
+
+
+def test_an_explicit_units_dir_still_replaces_the_run_user_defaults(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    run_user = tmp_path / "run" / "user"
+    _write(
+        run_user / "1000" / "systemd" / "user" / "old.service",
+        f"[Service]\nWorkingDirectory={NEEDLE}/app\n",
+    )
+    monkeypatch.setattr(audit, "USER_RUNTIME_ROOT", str(run_user))
+    explicit = tmp_path / "explicit-units"
+    explicit.mkdir()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    real_scan_units = audit.scan_units
+
+    def isolated_scan(dirs, needle):
+        selected = [entry for entry in dirs if str(entry).startswith(str(tmp_path))]
+        return real_scan_units(selected, needle)
+
+    monkeypatch.setattr(audit, "scan_units", isolated_scan)
+    code = audit.main([
+        "--path", NEEDLE, "--home", str(empty), "--units-dir", str(explicit),
+        "--cron-dir", str(empty), "--proc-root", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 0, report
+    assert not any(
+        hit["file"] == str(run_user / "1000" / "systemd" / "user" / "old.service")
+        for hit in report["units"]
+    ), report

@@ -47,7 +47,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.47"
+VERSION = "1.1.48"
 
 #: Marker appended to stderr when a bounded subprocess is killed at its read deadline.
 CAPTURE_TIMEOUT_NOTE = "command timed out; NOT fully audited"
@@ -112,6 +112,19 @@ DEFAULT_UNIT_DIRS = (
     "/usr/lib/systemd/user",
 )
 
+#: Per-user systemd runtime root. An audit run as root/sudo/cron has no
+#: XDG_RUNTIME_DIR, so logged-in users' runtime unit dirs must be discovered
+#: here instead of only through the environment.
+USER_RUNTIME_ROOT = "/run/user"
+USER_RUNTIME_UNIT_SUFFIXES = (
+    "systemd/user",
+    "systemd/user.control",
+    "systemd/transient",
+    "systemd/generator.early",
+    "systemd/generator",
+    "systemd/generator.late",
+)
+
 
 def _expand_audited_root(root: str, home_root=None) -> list[str]:
     """Expand a ``~/`` root against every audited home, not only process HOME."""
@@ -124,11 +137,39 @@ def _expand_audited_root(root: str, home_root=None) -> list[str]:
     return [str(expanded)] if expanded is not None else []
 
 
-def default_unit_dirs(home_root=None) -> list[str]:
+def _existing_user_runtime_dirs(runtime_root=None) -> list[str]:
+    """Existing ``<runtime_root>/<uid>/systemd/...`` dirs, one per top-level dir.
+
+    Only directories that exist are returned: enumerating ``/run/user/*`` must
+    not invent candidate paths for uids without a running user manager.
+    """
+    base = Path(runtime_root if runtime_root is not None else USER_RUNTIME_ROOT)
+    try:
+        if not base.is_dir():
+            return []
+        children = sorted(base.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return []
+    directories: list[str] = []
+    for child in children:
+        if not child.is_dir():
+            continue
+        for suffix in USER_RUNTIME_UNIT_SUFFIXES:
+            candidate = child / suffix
+            if candidate.is_dir():
+                directories.append(str(candidate))
+    return directories
+
+
+def default_unit_dirs(home_root=None, runtime_root=None) -> list[str]:
     """Standard paths plus environment-selected systemd/XDG locations, evaluated per run.
 
     This is a conservative union: an audit must not miss inactive units simply because another
     manager uses the standard path while this shell overrides it. --units-dir still replaces all.
+
+    When XDG_RUNTIME_DIR is unset (root/sudo/cron), existing
+    ``/run/user/<uid>/systemd/...`` directories are appended so a logged-in
+    user's transient or generator units are scanned too.
     """
     directories: list[str] = []
     for root in DEFAULT_UNIT_DIRS:
@@ -138,8 +179,7 @@ def default_unit_dirs(home_root=None) -> list[str]:
         ("XDG_CONFIG_DIRS", "/etc/xdg", ("systemd/user",)),
         ("XDG_DATA_HOME", "~/.local/share", ("systemd/user",)),
         ("XDG_DATA_DIRS", "/usr/local/share:/usr/share", ("systemd/user",)),
-        ("XDG_RUNTIME_DIR", "", ("systemd/user", "systemd/user.control", "systemd/transient",
-                                 "systemd/generator.early", "systemd/generator", "systemd/generator.late")),
+        ("XDG_RUNTIME_DIR", "", USER_RUNTIME_UNIT_SUFFIXES),
         ("SYSTEMD_UNIT_PATH", "", ("",)),
     ):
         for root in (os.environ.get(variable) or fallback).split(os.pathsep):
@@ -148,6 +188,8 @@ def default_unit_dirs(home_root=None) -> list[str]:
                     directories.extend(
                         str(Path(expanded) / suffix) for suffix in suffixes
                     )
+    if not os.environ.get("XDG_RUNTIME_DIR"):
+        directories.extend(_existing_user_runtime_dirs(runtime_root))
     return list(dict.fromkeys(directories))
 
 
