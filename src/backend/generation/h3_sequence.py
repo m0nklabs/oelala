@@ -1,9 +1,10 @@
 """MiniMax-H3 multi-scene sequence helpers.
 
-The sequence manager dispatches each scene through the regular R2V adapter, so
-all scenes share the same reference media, model settings and credit handling.
-This module holds the pure parts: request/state validation, frame snapping,
-persistent sequence state, and ffmpeg stitching.
+The sequence manager dispatches each scene through the regular R2V adapter.
+Scenes inherit the shared sequence reference media unless they override it
+with their own images/videos/audio; model settings and credit handling are
+shared. This module holds the pure parts: request/state validation, frame
+snapping, persistent sequence state, and ffmpeg stitching.
 """
 
 from __future__ import annotations
@@ -43,6 +44,14 @@ class H3SequenceSceneInput(BaseModel):
     loras: Optional[list[LoraStackItem]] = None
     # None inherits the sequence-level default.
     continue_from_previous_frame: Optional[bool] = None
+    # None inherits the sequence-level reference media for that kind; a list
+    # overrides it for this scene ([] explicitly uses none of that kind).
+    input_images: Optional[list[str]] = None
+    input_videos: Optional[list[str]] = None
+    input_audios: Optional[list[str]] = None
+    # Legacy singular aliases; normalize_minimax_h3_references merges them.
+    input_video: Optional[str] = None
+    input_audio: Optional[str] = None
 
     @field_validator("duration_seconds")
     @classmethod
@@ -126,6 +135,7 @@ def _normalize_sequence_references(
     input_audios: list[str],
     input_video: Optional[str],
     input_audio: Optional[str],
+    require_visual: bool = True,
 ) -> Tuple[list[str], list[str], list[str]]:
     reference_request = GenerationRequest(
         operation=Operation.GENERATE,
@@ -137,7 +147,27 @@ def _normalize_sequence_references(
         input_video=input_video,
         input_audio=input_audio,
     )
-    return normalize_minimax_h3_references(reference_request)
+    return normalize_minimax_h3_references(
+        reference_request, require_visual=require_visual
+    )
+
+
+def _encoded_reference_bytes(
+    images: list[str], videos: list[str], audios: list[str]
+) -> int:
+    return sum(len(value) for value in images + videos + audios)
+
+
+def _scene_supplied_reference_bytes(scene: H3SequenceSceneInput) -> int:
+    """Encoded bytes of the media supplied on the scene itself (not inherited)."""
+    images = list(scene.input_images or [])
+    videos = list(scene.input_videos or [])
+    audios = list(scene.input_audios or [])
+    if scene.input_video and scene.input_video not in videos:
+        videos.insert(0, scene.input_video)
+    if scene.input_audio and scene.input_audio not in audios:
+        audios.insert(0, scene.input_audio)
+    return _encoded_reference_bytes(images, videos, audios)
 
 
 def normalize_h3_sequence_scene_references(
@@ -150,6 +180,43 @@ def normalize_h3_sequence_scene_references(
         input_audios=req.input_audios,
         input_video=req.input_video,
         input_audio=req.input_audio,
+    )
+
+
+def resolve_h3_sequence_scene_references(
+    scene: Optional[H3SequenceSceneInput],
+    images: list[str],
+    videos: list[str],
+    audios: list[str],
+) -> Tuple[list[str], list[str], list[str]]:
+    """Resolve and normalize the effective references for one scene.
+
+    A field left at ``None`` inherits the sequence-level list; a list overrides
+    that kind for the scene (``[]`` explicitly removes it). Raises
+    ``ValueError`` when the effective set violates the H3 reference-to-video
+    limits or has no visual reference, including when the scene inherits a
+    shared set that has no visual reference.
+    """
+    if scene is None:
+        return _normalize_sequence_references(
+            input_images=images,
+            input_videos=videos,
+            input_audios=audios,
+            input_video=None,
+            input_audio=None,
+        )
+    # A legacy singular alias is a per-scene override for that kind too: the
+    # sequence-level list is inherited only when neither the plural list nor the
+    # singular alias was supplied. Otherwise a singular-only video/audio field
+    # would inherit the shared list and append to it.
+    inherit_videos = scene.input_videos is None and not scene.input_video
+    inherit_audios = scene.input_audios is None and not scene.input_audio
+    return _normalize_sequence_references(
+        input_images=images if scene.input_images is None else scene.input_images,
+        input_videos=videos if inherit_videos else (scene.input_videos or []),
+        input_audios=audios if inherit_audios else (scene.input_audios or []),
+        input_video=scene.input_video,
+        input_audio=scene.input_audio,
     )
 
 
@@ -189,7 +256,22 @@ def validate_h3_sequence_request(
         input_audios=req.input_audios,
         input_video=req.input_video,
         input_audio=req.input_audio,
+        require_visual=False,
     )
+    request_bytes = _encoded_reference_bytes(images, videos, audios)
+    for idx, scene in enumerate(req.scenes):
+        try:
+            resolve_h3_sequence_scene_references(scene, images, videos, audios)
+        except ValueError as exc:
+            raise ValueError(f"Scene {idx + 1}: {exc}") from exc
+        request_bytes += _scene_supplied_reference_bytes(scene)
+        if request_bytes > cfg.max_reference_total_bytes:
+            raise ValueError(
+                "H3 sequence reference media is too large: "
+                f"{request_bytes / (1024 * 1024):.1f} MB of encoded data exceeds "
+                f"the {cfg.max_reference_total_bytes / (1024 * 1024):.0f} MB "
+                "request limit across the shared and per-scene references"
+            )
 
     scenes = [
         {

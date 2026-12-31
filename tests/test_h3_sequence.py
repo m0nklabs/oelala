@@ -23,6 +23,7 @@ from generation.h3_sequence import (  # noqa: E402
     max_sequence_scenes,
     new_sequence_state,
     normalize_h3_sequence_scene_references,
+    resolve_h3_sequence_scene_references,
     sequence_eta,
     snap_h3_frames,
     stitch_videos,
@@ -137,6 +138,307 @@ def test_scene_input_loras_default_none_and_accept_stack_items():
 
     disabled = H3SequenceSceneInput(prompt="Scene one", duration_seconds=5, loras=[])
     assert disabled.loras == []
+
+
+def test_scene_input_media_defaults_none_and_accepts_overrides():
+    inherited = H3SequenceSceneInput(prompt="Scene one", duration_seconds=5)
+    assert inherited.input_images is None
+    assert inherited.input_videos is None
+    assert inherited.input_audios is None
+
+    overridden = H3SequenceSceneInput(
+        prompt="Scene one",
+        duration_seconds=5,
+        input_images=[_image(0)],
+        input_videos=["data:video/mp4;base64,AAAA"],
+        input_audios=["data:audio/wav;base64,AAAA"],
+    )
+    assert overridden.input_images == [_image(0)]
+    assert overridden.input_videos == ["data:video/mp4;base64,AAAA"]
+    assert overridden.input_audios == ["data:audio/wav;base64,AAAA"]
+
+    disabled = H3SequenceSceneInput(
+        prompt="Scene one",
+        duration_seconds=5,
+        input_images=[],
+        input_videos=[],
+        input_audios=[],
+    )
+    assert disabled.input_images == []
+    assert disabled.input_videos == []
+    assert disabled.input_audios == []
+
+
+def test_resolve_scene_references_inherits_overrides_and_explicit_empty():
+    shared_images = [_image(0)]
+    shared_videos = ["data:video/mp4;base64,AAAA"]
+    shared_audios = ["data:audio/wav;base64,AAAA"]
+
+    inherited = H3SequenceSceneInput(prompt="Scene one", duration_seconds=5)
+    assert resolve_h3_sequence_scene_references(
+        inherited, shared_images, shared_videos, shared_audios
+    ) == (shared_images, shared_videos, shared_audios)
+
+    # Override images only; videos/audio inherit the sequence-level lists.
+    override_images = H3SequenceSceneInput(
+        prompt="Scene two", duration_seconds=5, input_images=[_image(1)]
+    )
+    assert resolve_h3_sequence_scene_references(
+        override_images, shared_images, shared_videos, shared_audios
+    ) == ([_image(1)], shared_videos, shared_audios)
+
+    # An explicit empty list removes that kind while other kinds inherit.
+    drop_images = H3SequenceSceneInput(
+        prompt="Scene two", duration_seconds=5, input_images=[]
+    )
+    assert resolve_h3_sequence_scene_references(
+        drop_images, shared_images, shared_videos, shared_audios
+    ) == ([], shared_videos, shared_audios)
+
+    # Every kind explicitly empty leaves no visual reference: rejected like R2V.
+    no_media = H3SequenceSceneInput(
+        prompt="Scene two",
+        duration_seconds=5,
+        input_images=[],
+        input_videos=[],
+        input_audios=[],
+    )
+    with pytest.raises(ValueError, match="image or video"):
+        resolve_h3_sequence_scene_references(
+            no_media, shared_images, shared_videos, shared_audios
+        )
+
+    # Legacy singular aliases merge through the existing normalization.
+    singular = H3SequenceSceneInput(
+        prompt="Scene two",
+        duration_seconds=5,
+        input_videos=[],
+        input_video="data:video/mp4;base64,BBBB",
+    )
+    assert resolve_h3_sequence_scene_references(
+        singular, shared_images, shared_videos, shared_audios
+    ) == (shared_images, ["data:video/mp4;base64,BBBB"], shared_audios)
+
+    # A singular-only alias is a per-scene override for that kind: it replaces
+    # the shared list instead of inheriting and appending to it.
+    singular_video_only = H3SequenceSceneInput(
+        prompt="Scene two",
+        duration_seconds=5,
+        input_video="data:video/mp4;base64,BBBB",
+    )
+    assert resolve_h3_sequence_scene_references(
+        singular_video_only, shared_images, shared_videos, shared_audios
+    ) == (shared_images, ["data:video/mp4;base64,BBBB"], shared_audios)
+
+    singular_audio_only = H3SequenceSceneInput(
+        prompt="Scene two",
+        duration_seconds=5,
+        input_audio="data:audio/wav;base64,BBBB",
+    )
+    assert resolve_h3_sequence_scene_references(
+        singular_audio_only, shared_images, shared_videos, shared_audios
+    ) == (shared_images, shared_videos, ["data:audio/wav;base64,BBBB"])
+
+    # An explicit plural list still merges the singular alias first.
+    plural_and_singular = H3SequenceSceneInput(
+        prompt="Scene two",
+        duration_seconds=5,
+        input_videos=["data:video/mp4;base64,CCCC"],
+        input_video="data:video/mp4;base64,BBBB",
+    )
+    assert resolve_h3_sequence_scene_references(
+        plural_and_singular, shared_images, shared_videos, shared_audios
+    ) == (
+        shared_images,
+        ["data:video/mp4;base64,BBBB", "data:video/mp4;base64,CCCC"],
+        shared_audios,
+    )
+
+
+def test_validate_sequence_request_singular_scene_alias_overrides_shared_kind():
+    shared_videos = [
+        "data:video/mp4;base64,AAAA",
+        "data:video/mp4;base64,AAAB",
+        "data:video/mp4;base64,AAAC",
+    ]
+    scene_video = "data:video/mp4;base64,BBBB"
+    req = _request(
+        input_videos=shared_videos,
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two", duration_seconds=5, input_video=scene_video
+            ),
+        ],
+    )
+    images, videos, audios, _scenes = validate_h3_sequence_request(req)
+    assert videos == shared_videos
+    assert resolve_h3_sequence_scene_references(
+        req.scenes[1], images, videos, audios
+    ) == ([_image(0)], [scene_video], [])
+
+
+def test_validate_sequence_request_accepts_per_scene_reference_media():
+    req = _request(
+        input_images=[_image(0)],
+        input_videos=["data:video/mp4;base64,AAAA"],
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                input_images=[_image(1)],
+                input_videos=[],
+                input_audios=[],
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene three", duration_seconds=5, input_images=[]
+            ),
+        ],
+    )
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+
+    assert images == [_image(0)]
+    assert videos == ["data:video/mp4;base64,AAAA"]
+    assert audios == []
+    for scene in scenes:
+        assert "input_images" not in scene
+        assert "input_videos" not in scene
+        assert "input_audios" not in scene
+
+
+def test_validate_sequence_request_accepts_all_overrides_without_shared_media():
+    req = _request(
+        input_images=[],
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one", duration_seconds=5, input_images=[_image(1)]
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                input_videos=["data:video/mp4;base64,BBBB"],
+            ),
+        ],
+    )
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+    assert images == []
+    assert videos == []
+    assert audios == []
+    assert len(scenes) == 2
+
+    # A scene that inherits the empty shared set still fails with its index.
+    with pytest.raises(ValueError, match=r"Scene 1: .*image or video"):
+        validate_h3_sequence_request(
+            _request(
+                input_images=[],
+                scenes=[
+                    H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+                    H3SequenceSceneInput(
+                        prompt="Scene two",
+                        duration_seconds=5,
+                        input_images=[_image(1)],
+                    ),
+                ],
+            )
+        )
+
+
+def test_validate_sequence_request_caps_aggregate_reference_bytes(monkeypatch):
+    monkeypatch.setenv("H3_REFERENCE_MAX_TOTAL_BYTES", "200")
+    shared_image = "data:image/png;base64," + "A" * 60
+    scene_image = "data:image/png;base64," + "B" * 60
+
+    ok_req = _request(
+        input_images=[shared_image],
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two", duration_seconds=5, input_images=[scene_image]
+            ),
+        ],
+    )
+    assert validate_h3_sequence_request(ok_req)[0] == [shared_image]
+
+    too_big_req = _request(
+        input_images=[shared_image],
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one", duration_seconds=5, input_images=[scene_image]
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene two", duration_seconds=5, input_images=[scene_image]
+            ),
+        ],
+    )
+    with pytest.raises(
+        ValueError,
+        match="request limit across the shared and per-scene references",
+    ):
+        validate_h3_sequence_request(too_big_req)
+
+
+def test_validate_sequence_request_rejects_invalid_per_scene_references(monkeypatch):
+    with pytest.raises(ValueError, match=r"Scene 2: .*at most 9 reference images"):
+        validate_h3_sequence_request(
+            _request(
+                scenes=[
+                    H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+                    H3SequenceSceneInput(
+                        prompt="Scene two",
+                        duration_seconds=5,
+                        input_images=[_image(i) for i in range(10)],
+                    ),
+                ]
+            )
+        )
+
+    with pytest.raises(ValueError, match=r"Scene 2: .*image or video"):
+        validate_h3_sequence_request(
+            _request(
+                scenes=[
+                    H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+                    H3SequenceSceneInput(
+                        prompt="Scene two",
+                        duration_seconds=5,
+                        input_images=[],
+                        input_audios=["data:audio/wav;base64,AAAA"],
+                    ),
+                ]
+            )
+        )
+
+    with pytest.raises(ValueError, match=r"Scene 2: .*12 reference files in total"):
+        validate_h3_sequence_request(
+            _request(
+                scenes=[
+                    H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+                    H3SequenceSceneInput(
+                        prompt="Scene two",
+                        duration_seconds=5,
+                        input_images=[_image(i) for i in range(9)],
+                        input_videos=[f"data:video/mp4;base64,{i}" for i in range(3)],
+                        input_audios=["data:audio/wav;base64,AAAA"],
+                    ),
+                ]
+            )
+        )
+
+    monkeypatch.setenv("H3_REFERENCE_MAX_TOTAL_BYTES", "200")
+    with pytest.raises(ValueError, match=r"Scene 2: .*too large"):
+        validate_h3_sequence_request(
+            _request(
+                input_images=["data:image/png;base64,AAAA"],
+                scenes=[
+                    H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+                    H3SequenceSceneInput(
+                        prompt="Scene two",
+                        duration_seconds=5,
+                        input_images=["data:image/png;base64," + "A" * 300],
+                    ),
+                ],
+            )
+        )
 
 
 def test_validate_sequence_request_persists_scene_lora_overrides():
@@ -347,6 +649,41 @@ def test_sequence_state_does_not_persist_reference_media(tmp_path):
     assert store.get("h3seq-test000001", "other-user") is None
     assert store.active_for_user("user-1")["sequence_id"] == "h3seq-test000001"
     assert len(images) == 1 and not videos and not audios
+
+
+def test_sequence_state_does_not_persist_per_scene_reference_media(tmp_path):
+    req = _request(
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                input_images=[_image(1)],
+                input_videos=[],
+                input_audios=[],
+            ),
+        ]
+    )
+    _images, _videos, _audios, scenes = validate_h3_sequence_request(req)
+    state = new_sequence_state(
+        sequence_id="h3seq-scene-media",
+        user_id="user-1",
+        req=req,
+        scenes=scenes,
+    )
+    state_file = tmp_path / "h3_sequence_jobs.json"
+    store = H3SequenceStore(state_file)
+    store.create(state)
+    raw = state_file.read_text()
+
+    assert "input_images" not in raw
+    assert "input_videos" not in raw
+    assert "input_audios" not in raw
+    assert "data:image" not in raw
+    for scene in state["scenes"]:
+        assert "input_images" not in scene
+        assert "input_videos" not in scene
+        assert "input_audios" not in scene
 
 
 def test_create_if_no_active_guards_per_user_atomically(tmp_path):
