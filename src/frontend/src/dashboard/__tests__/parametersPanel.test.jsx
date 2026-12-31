@@ -309,6 +309,24 @@ describe('Dashboard Parameters panel resize', () => {
     expect(panelWidthStyle(getPanel())).toBe('700px')
   })
 
+  it('keeps a clamped stored preference when a keyboard resize hits the viewport cap', async () => {
+    localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '700')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1024 })
+    await renderDashboard()
+    const separator = getSeparator()
+    expect(separator.getAttribute('aria-valuenow')).toBe('614')
+
+    separator.focus()
+    fireEvent.keyDown(separator, { key: 'ArrowRight' })
+
+    expect(separator.getAttribute('aria-valuenow')).toBe('614')
+    expect(localStorage.getItem(PARAMETERS_PANEL_STORAGE_KEY)).toBe('700')
+
+    setViewportWidth(1440)
+    expect(separator.getAttribute('aria-valuenow')).toBe('700')
+    expect(panelWidthStyle(getPanel())).toBe('700px')
+  })
+
   it('reclamps the live width when the viewport shrinks', async () => {
     localStorage.setItem(PARAMETERS_PANEL_STORAGE_KEY, '700')
     await renderDashboard()

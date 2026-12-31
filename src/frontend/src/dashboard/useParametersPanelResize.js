@@ -175,8 +175,9 @@ export function useParametersPanelResize() {
         return
     }
     event.preventDefault()
-    if (next !== panelWidth) commitPanelWidth(next)
-  }, [panelWidth, maxPanelWidth, commitPanelWidth])
+    const clamped = clampPanelWidth(next, viewportWidth)
+    if (clamped !== panelWidth) commitPanelWidth(clamped)
+  }, [panelWidth, maxPanelWidth, commitPanelWidth, viewportWidth])
 
   const resetPanelWidth = useCallback(() => {
     commitPanelWidth(PARAMETERS_PANEL_DEFAULT_WIDTH)
