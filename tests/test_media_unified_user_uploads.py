@@ -20,6 +20,7 @@ sys.path.insert(0, str(backend_dir))
 import app as app_module  # noqa: E402
 from app import app as backend_app  # noqa: E402
 from auth import User, get_current_user  # noqa: E402
+from storage_client import StorageClient  # noqa: E402
 
 
 USER_ID = "11111111-2222-3333-4444-555555555555"
@@ -38,22 +39,21 @@ def _obj(media_type, filename, *, size=1, content_type="", modified_at=None):
 
 
 class FakeStorage:
-    """Mimics the list_user_media output shape without MinIO."""
+    """Mimics the list_user_media output shape without MinIO, scoped per user."""
 
-    def __init__(self, objects_by_type, *, all_user_keys=None):
-        self.objects_by_type = objects_by_type
+    def __init__(self, objects_by_user, *, all_user_keys=None):
+        self.objects_by_user = objects_by_user
         self.all_user_keys = all_user_keys or []
         self.calls = []
 
     def list_user_media(self, user_id, media_type=None):
         self.calls.append((user_id, media_type))
+        objects_by_type = self.objects_by_user.get(user_id, {})
         if media_type is None:
             return [
-                dict(obj)
-                for objects in self.objects_by_type.values()
-                for obj in objects
+                dict(obj) for objects in objects_by_type.values() for obj in objects
             ]
-        return [dict(obj) for obj in self.objects_by_type.get(media_type, [])]
+        return [dict(obj) for obj in objects_by_type.get(media_type, [])]
 
     def list(self, bucket, prefix=""):
         assert bucket == "users"
@@ -77,6 +77,24 @@ def _objects():
     }
 
 
+def _other_objects():
+    return {
+        "images": [_obj("images", "other-generated.png")],
+        "videos": [_obj("videos", "other-generated.mp4")],
+        "uploads": [
+            _obj("uploads", "other-upload.png"),
+            _obj("uploads", "other-upload.mp4"),
+        ],
+    }
+
+
+def _fake_storage(*, all_user_keys=None):
+    return FakeStorage(
+        {USER_ID: _objects(), OTHER_USER_ID: _other_objects()},
+        all_user_keys=all_user_keys,
+    )
+
+
 @pytest.fixture
 def client_with_user():
     backend_app.dependency_overrides[get_current_user] = lambda: User(
@@ -90,7 +108,7 @@ def client_with_user():
 
 @pytest.fixture
 def storage(monkeypatch):
-    fake = FakeStorage(_objects())
+    fake = _fake_storage()
 
     async def _not_admin(_user):
         return False
@@ -200,21 +218,24 @@ def test_admin_user_filter_includes_uploads_for_the_filtered_user(
     assert response.status_code == 200
     media = response.json()["media"]
     assert {item["filename"] for item in media} == {
-        "generated.png",
-        "upload-image.png",
+        "other-generated.png",
+        "other-upload.png",
     }
     for item in media:
         assert item["owner_id"] == OTHER_USER_ID
     assert (OTHER_USER_ID, "images") in storage.calls
     assert (OTHER_USER_ID, "uploads") in storage.calls
+    assert all(user_id == OTHER_USER_ID for user_id, _type in storage.calls)
 
 
 def test_admin_all_users_includes_uploads_with_admin_urls(
     client_with_user, monkeypatch
 ):
-    fake = FakeStorage(
-        _objects(),
-        all_user_keys=[{"key": f"{USER_ID}/images/generated.png"}],
+    fake = _fake_storage(
+        all_user_keys=[
+            {"key": f"{USER_ID}/images/generated.png"},
+            {"key": f"{OTHER_USER_ID}/images/other-generated.png"},
+        ],
     )
 
     async def _is_admin(_user):
@@ -231,7 +252,13 @@ def test_admin_all_users_includes_uploads_with_admin_urls(
     assert response.status_code == 200
     media = response.json()["media"]
     by_name = {item["filename"]: item for item in media}
-    assert set(by_name) == {"generated.mp4", "upload-video.mp4", "upload-raw.bin"}
+    assert set(by_name) == {
+        "generated.mp4",
+        "upload-video.mp4",
+        "upload-raw.bin",
+        "other-generated.mp4",
+        "other-upload.mp4",
+    }
     assert by_name["upload-video.mp4"]["owner_id"] == USER_ID
     assert (
         by_name["upload-video.mp4"]["url"]
@@ -240,3 +267,59 @@ def test_admin_all_users_includes_uploads_with_admin_urls(
     assert by_name["generated.mp4"]["url"] == (
         f"/admin/user-media/{USER_ID}/videos/generated.mp4"
     )
+    assert by_name["other-upload.mp4"]["owner_id"] == OTHER_USER_ID
+    assert by_name["other-upload.mp4"]["url"] == (
+        f"/admin/user-media/{OTHER_USER_ID}/uploads/other-upload.mp4"
+    )
+
+
+def test_real_storage_client_list_user_media_row_shape():
+    """Pin the real list_user_media normalization the uploads merge relies on.
+
+    The fake above mirrors this shape; this test keeps the mirror honest: upload rows
+    carry ``media_type == "uploads"``, filenames lose the user-id prefix, and a
+    ``media_type=None`` listing includes uploads from the single whole-bucket walk.
+    """
+    client = object.__new__(StorageClient)
+    bucket = StorageClient.user_bucket(USER_ID)
+    entries = [
+        {
+            "key": f"{USER_ID}/uploads/photo.png",
+            "size": 1,
+            "content_type": "",
+            "modified_at": "2026-12-30T12:00:00+00:00",
+        },
+        {
+            "key": f"{USER_ID}/images/generated.png",
+            "size": 2,
+            "content_type": "",
+            "modified_at": "2026-12-30T12:00:00+00:00",
+        },
+        {
+            "key": f"{USER_ID}/videos/clip.mp4",
+            "size": 3,
+            "content_type": "",
+            "modified_at": "2026-12-30T12:00:00+00:00",
+        },
+    ]
+
+    def fake_list(bucket_arg, prefix=""):
+        assert bucket_arg == bucket
+        full_prefix = f"{USER_ID}/{prefix}"
+        return [
+            dict(entry) for entry in entries if entry["key"].startswith(full_prefix)
+        ]
+
+    client.list = fake_list
+
+    uploads = client.list_user_media(USER_ID, "uploads")
+    assert [(obj["media_type"], obj["filename"]) for obj in uploads] == [
+        ("uploads", "photo.png")
+    ]
+
+    whole_bucket = client.list_user_media(USER_ID)
+    assert {(obj["media_type"], obj["filename"]) for obj in whole_bucket} == {
+        ("uploads", "photo.png"),
+        ("images", "generated.png"),
+        ("videos", "clip.mp4"),
+    }

@@ -231,8 +231,20 @@ describe('MyMediaTool picker uploads', () => {
   })
 
   it('aggregates progress across a multi-file upload and selects every uploaded file', async () => {
-    const firstItem = { ...freshItem, filename: 'first.png', name: 'first.png', mtime: 7 }
-    const secondItem = { ...freshItem, filename: 'second.png', name: 'second.png', mtime: 8 }
+    const firstItem = {
+      ...freshItem,
+      filename: 'first.png',
+      name: 'first.png',
+      url: '/user/media/images/first.png',
+      mtime: 7,
+    }
+    const secondItem = {
+      ...freshItem,
+      filename: 'second.png',
+      name: 'second.png',
+      url: '/user/media/images/second.png',
+      mtime: 8,
+    }
     listUnifiedMediaMock
       .mockResolvedValueOnce(emptyResponse)
       .mockResolvedValueOnce({
@@ -351,5 +363,95 @@ describe('MyMediaTool picker uploads', () => {
     expect(uploadUserMediaMock.mock.calls[0][0]).toBe('images')
     await screen.findByText('photo.heic')
     expect(screen.getByText('1 selected')).toBeTruthy()
+  })
+
+  it('selects the new upload, not an older upload that shares its filename', async () => {
+    const oldUpload = {
+      ...freshItem,
+      filename: 'cat.jpg',
+      name: 'cat.jpg',
+      url: '/user/media/uploads/cat.jpg',
+      mtime: 10,
+    }
+    const newUpload = {
+      ...freshItem,
+      filename: 'cat.jpg',
+      name: 'cat.jpg',
+      url: '/user/media/images/cat.jpg',
+      mtime: 11,
+    }
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [oldUpload, newUpload],
+        stats: { videos: 0, images: 2, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock.mockResolvedValue({
+      success: true,
+      filename: 'cat.jpg',
+      url: '/user/media/images/cat.jpg',
+    })
+
+    const { container, onSelectItems } = renderPicker()
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['cat'], 'cat.jpg', { type: 'image/jpeg' })],
+      },
+    })
+
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2))
+    expect(screen.getByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add selected' }))
+    expect(onSelectItems).toHaveBeenCalledTimes(1)
+    expect(onSelectItems.mock.calls[0][0].map((item) => item.url)).toEqual([
+      '/user/media/images/cat.jpg',
+    ])
+  })
+
+  it('auto-delivers the new upload, not an older same-named upload, in single-select', async () => {
+    const oldUpload = {
+      ...freshItem,
+      filename: 'cat.jpg',
+      name: 'cat.jpg',
+      url: '/user/media/uploads/cat.jpg',
+      mtime: 10,
+    }
+    const newUpload = {
+      ...freshItem,
+      filename: 'cat.jpg',
+      name: 'cat.jpg',
+      url: '/user/media/images/cat.jpg',
+      mtime: 11,
+    }
+    listUnifiedMediaMock
+      .mockResolvedValueOnce(emptyResponse)
+      .mockResolvedValueOnce({
+        media: [oldUpload, newUpload],
+        stats: { videos: 0, images: 2, audio: 0 },
+        source_stats: {},
+      })
+    uploadUserMediaMock.mockResolvedValue({
+      success: true,
+      filename: 'cat.jpg',
+      url: '/user/media/images/cat.jpg',
+    })
+    const onSelectItem = vi.fn()
+
+    const { container } = renderPicker({ multiSelect: false, onSelectItem })
+    await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
+
+    const input = container.querySelector('input[type="file"]')
+    fireEvent.change(input, {
+      target: {
+        files: [new File(['cat'], 'cat.jpg', { type: 'image/jpeg' })],
+      },
+    })
+
+    await waitFor(() => expect(onSelectItem).toHaveBeenCalledTimes(1))
+    expect(onSelectItem.mock.calls[0][0].url).toBe('/user/media/images/cat.jpg')
   })
 })

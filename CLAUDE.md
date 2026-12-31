@@ -280,7 +280,9 @@ When touching an area, read its detail-skill:
   filter must not override), pass `audio` through to `listUnifiedMedia`, and upload new
   picker files to the typed `images`/`videos`/`audio` prefix so they appear under the
   active filter. Keep the picker's extension allowlist in step with the backend classifier
-  (a file with an empty browser MIME falls back to its extension). Evidence: issue #401, PR #405, 2026-12-30.
+  (a file with an empty browser MIME falls back to its extension). Multi-select picker keys
+  are `item.url || item.filename` so same-named `uploads/` and typed rows stay distinct.
+  Evidence: issue #401, PR #405, 2026-12-30.
 
 ## Maintenance
 

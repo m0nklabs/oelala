@@ -51,6 +51,9 @@ const UPLOAD_KIND_BY_EXT = {
 }
 const UPLOAD_MEDIA_TYPE = { image: 'images', video: 'videos', audio: 'audio' }
 
+/** Stable media-row identity: the URL keeps same-named uploads/images rows apart. */
+const mediaKey = (item) => item?.url || item?.filename || ''
+
 /** Classify a picked file by MIME type first, then filename extension. */
 const uploadKindForFile = (file) => {
   const mime = String(file?.type || '').toLowerCase()
@@ -615,18 +618,26 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
     setUploading(true)
     setUploadError('')
     setUploadProgress(0)
-    const uploadedFilenames = []
+    const uploadedTargets = []
     const refreshAndSelect = async () => {
-      if (uploadedFilenames.length === 0) return
+      if (uploadedTargets.length === 0) return
       const refreshed = await fetchMedia()
+      const items = Array.isArray(refreshed) ? refreshed : []
+      // Match on the stored URL when the upload response carries it: a same-named file in
+      // another prefix (uploads/cat.jpg vs images/cat.jpg) must not be selected instead.
+      const uploadedItems = uploadedTargets
+        .map((target) =>
+          target.url
+            ? items.find((item) => item.url === target.url)
+            : items.find((item) => item.filename === target.filename)
+        )
+        .filter(Boolean)
+      if (uploadedItems.length === 0) return
       if (multiPick) {
         // Let the caller's "Add selected" apply its own limits to the new file(s).
-        setSelectedKeys(new Set(uploadedFilenames))
-      } else if (selectionMode && onSelectItem && Array.isArray(refreshed)) {
-        const uploadedItem = refreshed.find((item) =>
-          uploadedFilenames.includes(item.filename)
-        )
-        if (uploadedItem) onSelectItem(uploadedItem)
+        setSelectedKeys(new Set(uploadedItems.map(mediaKey)))
+      } else if (selectionMode && onSelectItem) {
+        onSelectItem(uploadedItems[0])
       }
     }
     try {
@@ -635,14 +646,17 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
         const result = await uploadUserMedia(UPLOAD_MEDIA_TYPE[kind], file, (pct) => {
           setUploadProgress(Math.round(((i + pct / 100) / picks.length) * 100))
         })
-        uploadedFilenames.push(result?.filename || file.name)
+        uploadedTargets.push({
+          url: result?.url || '',
+          filename: result?.filename || file.name,
+        })
       }
       await refreshAndSelect()
     } catch (err) {
       setUploadError(err?.message || 'Upload failed')
       // A multi-file batch can fail after earlier files already landed on the server:
       // refresh the list so the persisted uploads are visible and selectable.
-      if (uploadedFilenames.length > 0) {
+      if (uploadedTargets.length > 0) {
         try {
           await refreshAndSelect()
         } catch {
@@ -777,11 +791,12 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
 
   const toggleKeySelection = (item, e) => {
     e?.stopPropagation()
-    if (!item?.filename) return
+    const key = mediaKey(item)
+    if (!key) return
     setSelectedKeys(prev => {
       const next = new Set(prev)
-      if (next.has(item.filename)) next.delete(item.filename)
-      else next.add(item.filename)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
       return next
     })
   }
@@ -791,7 +806,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
   }
 
   const selectAllKeys = () => {
-    setSelectedKeys(new Set(sortedMediaList.map(item => item.filename)))
+    setSelectedKeys(new Set(sortedMediaList.map(mediaKey).filter(Boolean)))
   }
 
   const clearSelection = () => {
@@ -1885,7 +1900,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
                 className="header-btn"
                 onClick={() => {
                   const items = Array.from(selectedKeys)
-                    .map(filename => mediaList.find(item => item.filename === filename))
+                    .map(key => mediaList.find(item => mediaKey(item) === key))
                     .filter(Boolean)
                   if (items.length > 0) onSelectItems(items)
                 }}
@@ -2408,10 +2423,10 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
           }}
         >
           {sortedMediaList.slice(0, visibleCount).map((item, idx) => (
-            <div key={item.filename} className="media-card-wrapper">
+            <div key={mediaKey(item)} className="media-card-wrapper">
             <div
               className={`thumb-card ${
-                (multiPick ? selectedKeys.has(item.filename) : selectedItems.has(idx))
+                (multiPick ? selectedKeys.has(mediaKey(item)) : selectedItems.has(idx))
                   ? 'selected'
                   : ''
               }`}
@@ -2425,7 +2440,7 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
                   else toggleSelection(idx, e)
                 }}
               >
-                {(multiPick ? selectedKeys.has(item.filename) : selectedItems.has(idx)) && (
+                {(multiPick ? selectedKeys.has(mediaKey(item)) : selectedItems.has(idx)) && (
                   <Check size={14} color="#fff" />
                 )}
               </div>

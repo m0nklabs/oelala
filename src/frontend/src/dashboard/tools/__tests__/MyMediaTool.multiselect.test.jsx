@@ -209,7 +209,7 @@ describe('MyMediaTool multi-select picker', () => {
     ])
   })
 
-  it('keeps selections keyed by filename across search changes', async () => {
+  it('keeps selections keyed by media identity across search changes', async () => {
     const onSelectItems = vi.fn()
     const { container } = render(
       <MyMediaTool
