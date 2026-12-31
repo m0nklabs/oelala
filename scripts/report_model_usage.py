@@ -181,6 +181,107 @@ def _file_key(dev: int, ino: int, resolved: str) -> tuple[int, int] | str:
     return (dev, ino) if ino else resolved
 
 
+def _scan_linked_tree(
+    root: Path,
+    seen_dirs: set[str] | None = None,
+    seen_files: set[tuple[int, int] | str] | None = None,
+    aliases: set[tuple[str, str]] | None = None,
+    *,
+    collect_sizes: bool = True,
+) -> int:
+    """Walk one linked directory tree once: unique regular-file bytes plus weight aliases.
+
+    Regular files count once per inode (resolved path when ``st_ino == 0``) through
+    ``seen_files``; ``seen_dirs`` stops a directory reached twice or through a cycle, and both
+    sets may be shared across linked entries so overlapping targets are walked only once.
+    Symlinked files are never counted: their targets would double a weight already present in
+    the tree or in the scanned roots. Directory symlinks inside the tree are followed manually
+    with the same cycle guard.
+
+    With ``aliases`` supplied, symlinked weight files inside the tree add
+    ``(basename, resolved_target)`` pairs to that set for reference propagation. With
+    ``collect_sizes=False`` only that alias metadata is gathered (``_linked_weight_aliases``);
+    otherwise regular-file sizes are measured as well.
+    """
+    if seen_dirs is None:
+        seen_dirs = set()
+    if seen_files is None:
+        seen_files = set()
+    total = 0
+
+    def walk(directory: Path) -> None:
+        nonlocal total
+        if _path_is_missing(directory):
+            return
+        for dirpath, dirnames, filenames in os.walk(
+            directory, followlinks=False, onerror=_warn_walk_error
+        ):
+            current = Path(dirpath)
+            try:
+                real = str(current.resolve())
+            except (OSError, RuntimeError) as exc:
+                _warn_unresolved_symlink(current, exc)
+                dirnames[:] = []
+                continue
+            if real in seen_dirs:
+                # The same real directory reached through another link (or a cycle): prune it
+                # here instead of relying on the check at the next level.
+                dirnames[:] = []
+                continue
+            seen_dirs.add(real)
+            for name in filenames:
+                path = current / name
+                if not collect_sizes and path.suffix.lower() not in WEIGHT_SUFFIXES:
+                    continue
+                try:
+                    info = path.lstat()
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as exc:
+                    _warn_walk_error(exc)
+                    continue
+                if stat.S_ISLNK(info.st_mode):
+                    if aliases is not None and path.suffix.lower() in WEIGHT_SUFFIXES:
+                        try:
+                            target = path.resolve()
+                        except (OSError, RuntimeError) as exc:
+                            _warn_unresolved_symlink(path, exc)
+                            continue
+                        if (
+                            target.suffix.lower() in WEIGHT_SUFFIXES
+                            and target.name != path.name
+                        ):
+                            aliases.add((path.name, str(target)))
+                    continue
+                if not collect_sizes:
+                    continue
+                try:
+                    real_file = str(path.resolve())
+                except (OSError, RuntimeError) as exc:
+                    _warn_unresolved_symlink(path, exc)
+                    continue
+                key = _file_key(info.st_dev, info.st_ino, real_file)
+                if key in seen_files:
+                    continue
+                seen_files.add(key)
+                total += info.st_size
+            for name in list(dirnames):
+                entry = current / name
+                try:
+                    is_link = entry.is_symlink()
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as exc:
+                    _warn_walk_error(exc)
+                    continue
+                if is_link:
+                    dirnames.remove(name)
+                    walk(entry)
+
+    walk(root)
+    return total
+
+
 def _tree_size(
     root: Path,
     seen_dirs: set[str] | None = None,
@@ -188,56 +289,13 @@ def _tree_size(
 ) -> int:
     """Total size of regular files under ``root``, summing each inode through links once.
 
-    Symlinked files are skipped: counting their target's size would double a weight that is also
-    present in the tree, or include bytes already counted under the scanned model roots.
-    ``seen_dirs``/``seen_files`` may be shared across calls so overlapping link targets (the same
-    directory, or a file link into a linked directory) count each real file only once, and hard
-    links to one inode are counted once; without them this call keeps its own sets.
+    Size-only view of :func:`_scan_linked_tree`; symlinked files are skipped without resolving
+    them. ``seen_dirs``/``seen_files`` may be shared across calls so overlapping link targets
+    (the same directory, or a file link into a linked directory) count each real file only
+    once, and hard links to one inode are counted once; without them this call keeps its own
+    sets.
     """
-    if seen_dirs is None:
-        seen_dirs = set()
-    if seen_files is None:
-        seen_files = set()
-    if _path_is_missing(root):
-        return 0
-    total = 0
-    for dirpath, _dirnames, filenames in os.walk(
-        root, followlinks=True, onerror=_warn_walk_error
-    ):
-        try:
-            real = str(Path(dirpath).resolve())
-        except (OSError, RuntimeError) as exc:
-            _warn_unresolved_symlink(Path(dirpath), exc)
-            _dirnames[:] = []
-            continue
-        if real in seen_dirs:
-            # A symlink cycle comes back to a directory already summed: stop descending here
-            # rather than relying on the `seen` check at the next level.
-            _dirnames[:] = []
-            continue
-        seen_dirs.add(real)
-        for name in filenames:
-            path = Path(dirpath) / name
-            try:
-                info = path.lstat()
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-            except OSError as exc:
-                _warn_walk_error(exc)
-                continue
-            if stat.S_ISLNK(info.st_mode):
-                continue
-            try:
-                real_file = str(path.resolve())
-            except (OSError, RuntimeError) as exc:
-                _warn_unresolved_symlink(path, exc)
-                continue
-            key = _file_key(info.st_dev, info.st_ino, real_file)
-            if key in seen_files:
-                continue
-            seen_files.add(key)
-            total += info.st_size
-    return total
+    return _scan_linked_tree(root, seen_dirs, seen_files)
 
 
 def _claim_symlink_size(described, seen_files: set[tuple[int, int] | str]):
@@ -269,8 +327,13 @@ def _linked_target_size(
     target: str | None,
     seen_dirs: set[str],
     seen_files: set[tuple[int, int] | str],
+    aliases: set[tuple[str, str]] | None = None,
 ) -> int:
-    """Regular-file bytes behind one symlink target that were not already counted."""
+    """Regular-file bytes behind one symlink target that were not already counted.
+
+    A directory target is walked through :func:`_scan_linked_tree`; when ``aliases`` is
+    supplied the same walk also records weight-alias pairs found inside that tree.
+    """
     if not target:
         return 0
     path = Path(target)
@@ -283,7 +346,7 @@ def _linked_target_size(
         return 0
     try:
         if stat.S_ISDIR(info.st_mode):
-            return _tree_size(path, seen_dirs, seen_files)
+            return _scan_linked_tree(path, seen_dirs, seen_files, aliases)
         if stat.S_ISREG(info.st_mode):
             real = str(path.resolve())
             key = _file_key(info.st_dev, info.st_ino, real)
@@ -434,61 +497,20 @@ def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
     """
     aliases: set[tuple[str, str]] = set()
     seen_dirs: set[str] = set()
-
-    def scan_linked_tree(directory: Path) -> None:
-        if _path_is_missing(directory):
-            return
-        try:
-            identity = str(directory.resolve())
-        except (OSError, RuntimeError) as exc:
-            _warn_unresolved_symlink(directory, exc)
-            return
-        if identity in seen_dirs:
-            return
-        seen_dirs.add(identity)
-        for dirpath, dirnames, filenames in os.walk(
-            directory, followlinks=False, onerror=_warn_walk_error
-        ):
-            current = Path(dirpath)
-            for name in filenames:
-                path = current / name
-                if path.suffix.lower() not in WEIGHT_SUFFIXES:
-                    continue
-                try:
-                    info = path.lstat()
-                except (FileNotFoundError, NotADirectoryError):
-                    continue
-                except OSError as exc:
-                    _warn_walk_error(exc)
-                    continue
-                if not stat.S_ISLNK(info.st_mode):
-                    continue
-                try:
-                    target = path.resolve()
-                except (OSError, RuntimeError) as exc:
-                    _warn_unresolved_symlink(path, exc)
-                    continue
-                if target.suffix.lower() in WEIGHT_SUFFIXES and target.name != path.name:
-                    aliases.add((path.name, str(target)))
-            for name in list(dirnames):
-                entry = current / name
-                try:
-                    is_link = entry.is_symlink()
-                except (FileNotFoundError, NotADirectoryError):
-                    continue
-                except OSError as exc:
-                    _warn_walk_error(exc)
-                    continue
-                if is_link:
-                    scan_linked_tree(entry)
-                    dirnames.remove(name)
+    seen_files: set[tuple[int, int] | str] = set()
 
     for root in model_roots:
         root = Path(root)
         try:
             if root.is_symlink():
                 if root.is_dir():
-                    scan_linked_tree(root)
+                    _scan_linked_tree(
+                        root,
+                        seen_dirs,
+                        seen_files,
+                        aliases,
+                        collect_sizes=False,
+                    )
                 continue
         except OSError as exc:
             _warn_walk_error(exc)
@@ -514,7 +536,13 @@ def _linked_weight_aliases(model_roots) -> set[tuple[str, str]]:
                     _warn_walk_error(exc)
                     continue
                 if is_link:
-                    scan_linked_tree(candidate)
+                    _scan_linked_tree(
+                        candidate,
+                        seen_dirs,
+                        seen_files,
+                        aliases,
+                        collect_sizes=False,
+                    )
                     dirnames.remove(name)
     return aliases
 
@@ -845,6 +873,7 @@ def _tokens_in(text: str) -> set[str]:
 
 def _weight_inventory(
     model_roots,
+    aliases_out: set[tuple[str, str]] | None = None,
 ) -> list[tuple[Path, int, int, bool, str | None, int, int, int]]:
     """One consistent snapshot of the weight files under the roots, deduplicated by path.
 
@@ -855,7 +884,9 @@ def _weight_inventory(
     already named it. Symlink entries are sized after all regular inventory weights are known, so
     bytes already counted as regular inventory (a link to a weight under a root, or a linked
     directory pointing at a real directory inside a root) are excluded; a shared seen-set across
-    symlink entries keeps external targets counted once.
+    symlink entries keeps external targets counted once. The same linked-tree walk also fills
+    ``aliases_out`` (when supplied) with the weight-alias pairs behind those links, so callers do
+    not traverse the linked trees a second time for alias metadata.
     """
     seen: set[str] = set()
     raw_entries: list[tuple[Path, int, int, bool, str | None, int, int, int]] = []
@@ -890,7 +921,9 @@ def _weight_inventory(
     inventory: list[tuple[Path, int, int, bool, str | None, int, int, int]] = []
     for path, size, allocated, is_link, target, dev, ino, nlink in raw_entries:
         if is_link:
-            size = _linked_target_size(target, seen_linked_dirs, seen_linked_files)
+            size = _linked_target_size(
+                target, seen_linked_dirs, seen_linked_files, aliases=aliases_out
+            )
         inventory.append((path, size, allocated, is_link, target, dev, ino, nlink))
     return inventory
 
@@ -926,15 +959,28 @@ def classify(
 
     ``inventory``, when supplied, is the already-captured snapshot from ``_weight_inventory``
     so classification cannot see a different tree than the searches did. ``aliases``, when
-    supplied, is the matching ``_linked_weight_aliases`` result of
-    ``(alias_basename, resolved_target_path)`` pairs so ``main`` reuses the single linked-tree
-    walk it already performed for the candidate names; propagation is limited to targets that are
-    regular inventory weights.
+    supplied, is the matching ``(alias_basename, resolved_target_path)`` pairs: ``main`` gets
+    them from the single linked-tree walk inside ``_weight_inventory`` and passes both into
+    classification, so classification never traverses linked trees again. Without a supplied
+    inventory, ``_weight_inventory`` collects the aliases in the same pass unless the caller
+    supplies the alias map; propagation is limited to targets that are regular inventory
+    weights.
     """
     buckets = {"workflow": [], "code": [], "none": [], "symlink": []}
-    entries = inventory if inventory is not None else _weight_inventory(model_roots)
+    aliases_from_inventory: set[tuple[str, str]] | None = None
+    if inventory is not None:
+        entries = inventory
+    elif aliases is None:
+        aliases_from_inventory = set()
+        entries = _weight_inventory(model_roots, aliases_out=aliases_from_inventory)
+    else:
+        entries = _weight_inventory(model_roots)
     if aliases is None:
-        aliases = _linked_weight_aliases(model_roots)
+        aliases = (
+            aliases_from_inventory
+            if aliases_from_inventory is not None
+            else _linked_weight_aliases(model_roots)
+        )
     # A referenced symlink alias names the weight its target provides. Propagate the reference
     # to the resolved target's basename before classifying regular weights, otherwise the target
     # is reported unreferenced and "reclaimable" while deleting it breaks the referenced alias.
@@ -1154,9 +1200,10 @@ def main(argv=None) -> int:
         )
 
     # One inventory snapshot serves both the candidate names and the final classification, so a
-    # weight appearing mid-run can never be classified without having been searched.
-    inventory = _weight_inventory(model_roots)
-    aliases = _linked_weight_aliases(model_roots)
+    # weight appearing mid-run can never be classified without having been searched. The same
+    # linked-tree walk also returns the alias pairs, so no linked directory is traversed twice.
+    aliases: set[tuple[str, str]] = set()
+    inventory = _weight_inventory(model_roots, aliases_out=aliases)
     candidates = {path.name for path, *_rest in inventory} | {
         alias for alias, _target in aliases
     }
