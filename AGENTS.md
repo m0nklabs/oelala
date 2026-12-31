@@ -296,9 +296,10 @@ When touching an area, read its detail-skill:
   Evidence: issue #342.
 - **Shared git-config origins**: `scan_git_config_semantics()` sees system/global config for
   every repository, and its local config origin is the literal `file:.git/config` in every
-  checkout. `scan_repos()` shares `seen_origins` keyed on the absolute origin path and records
-  only origins that produced findings, so a global entry is reported once while a later repo's
-  local config or repo-relative hook path is still inspected. Evidence: issue #333.
+  checkout. `scan_repos()` shares `seen_origins` as origin-scoped finding fingerprints, so
+  identical origin/symlink/payload hits are reported once while every repository's local config
+  and repo-relative resolutions (e.g. relative `core.hooksPath`) still run and report their own
+  hits. Evidence: issue #333.
 
 ## Maintenance
 

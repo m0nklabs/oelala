@@ -5668,8 +5668,8 @@ def test_a_shared_global_config_origin_is_reported_once_across_repositories(
     root = tmp_path / "repos"
     first = _repo_with_commit(root / "one")
     second = _repo_with_commit(root / "two")
-    _git(first, "config", "core.excludesFile", str(old / "ignore-one"))
-    _git(second, "config", "core.excludesFile", str(old / "ignore-two"))
+    _git(first, "config", "core.excludesFile", str(old / "ignore"))
+    _git(second, "config", "core.excludesFile", str(old / "ignore"))
 
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
 
@@ -5685,19 +5685,12 @@ def test_a_shared_global_config_origin_is_reported_once_across_repositories(
         hit
         for hit in hits
         if hit.get("file") == "file:.git/config"
-        and any(
-            str(path) in str(hit.get("text", ""))
-            for path in (old / "ignore-one", old / "ignore-two")
-        )
+        and str(old / "ignore") in str(hit.get("text", ""))
     ]
     assert len(shared) == 1, hits
+    # Both repositories' own local configs are distinct files, even though Git prints the
+    # same literal origin `file:.git/config` for each; the shared dedupe must keep both hits.
     assert len(local) == 2, hits
-    assert any(
-        str(old / "ignore-one") in str(hit.get("text", "")) for hit in local
-    ), hits
-    assert any(
-        str(old / "ignore-two") in str(hit.get("text", "")) for hit in local
-    ), hits
 
 
 def test_a_shared_global_config_symlink_origin_is_reported_once_across_repositories(
@@ -5724,11 +5717,11 @@ def test_a_shared_global_config_symlink_origin_is_reported_once_across_repositor
 def test_a_clean_shared_origin_does_not_suppress_a_later_repositorys_hit(
     tmp_path, monkeypatch
 ):
-    """Only origins that produced findings are shared: a repo-relative value must still be judged.
+    """A clean shared origin records no findings, so a later repository's value is still judged.
 
     A shared global `core.hooksPath = relative-hooks` resolves against each checkout. The clean
     repository reports nothing for it, so a later repository's hooks directory must still be
-    scanned (adding every seen origin to the shared set would skip it).
+    scanned.
     """
     old = tmp_path / "old-checkout"
     old.mkdir()
@@ -5750,6 +5743,43 @@ def test_a_clean_shared_origin_does_not_suppress_a_later_repositorys_hit(
 
     assert not any(hit.get("file") == str(marker) for hit in first), first
     assert any(hit.get("file") == str(marker) for hit in second), second
+
+
+def test_a_shared_origin_reports_each_repositories_own_relative_hooks_hit(
+    tmp_path, monkeypatch
+):
+    """Both repositories' hooks under their own relative hook dir are reported.
+
+    A shared global `core.hooksPath = relative-hooks` resolves to a different directory in each
+    checkout. Once the first repository's hit is reported, deduping the whole shared origin would
+    drop the second repository's hook, letting the gate certify a tree still referenced by it.
+    """
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text("[core]\n\thooksPath = relative-hooks\n")
+    root = tmp_path / "repos"
+    markers: list[Path] = []
+    repos: list[Path] = []
+    for name in ("one", "two"):
+        repo = _repo_with_commit(root / name)
+        repos.append(repo)
+        markers.append(
+            _write(
+                repo / "relative-hooks" / "pre-commit",
+                f"#!/bin/sh\necho {old}/bin/notify\n",
+            )
+        )
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    seen_origins: set[str] = set()
+
+    for repo, marker in zip(repos, markers):
+        hits = audit.scan_git_config_semantics(
+            repo, str(old), seen_origins=seen_origins
+        )
+        marker_hits = [hit for hit in hits if hit.get("file") == str(marker)]
+        assert len(marker_hits) == 1, (repo, hits)
 
 
 def test_a_tilde_dotfile_reference_is_reported(tmp_path, capsys):
