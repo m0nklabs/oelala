@@ -142,29 +142,43 @@ def _existing_user_runtime_dirs(runtime_root=None) -> list[str]:
 
     Only directories that exist are returned: enumerating ``/run/user/*`` must
     not invent candidate paths for uids without a running user manager.
+    An unreadable runtime tree is passed on as its top-level path so
+    ``scan_units`` reports it as a NOT-audited status note instead of silently
+    dropping a user's runtime units.
     """
     base = Path(runtime_root if runtime_root is not None else USER_RUNTIME_ROOT)
     try:
         if not base.is_dir():
             return []
         children = sorted(base.iterdir(), key=lambda path: path.name)
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError:
+        # Cannot list /run/user at all: hand the root to scan_units for a note.
+        return [str(base)]
     directories: list[str] = []
     for child in children:
         try:
             if not child.is_dir():
                 continue
         except OSError:
-            # Another user's 0700 runtime dir is unreadable to this audit; skip it.
+            # Can't inspect this user's runtime tree: report it as unaudited.
+            directories.append(str(child))
             continue
+        denied = False
         for suffix in USER_RUNTIME_UNIT_SUFFIXES:
             candidate = child / suffix
             try:
                 if candidate.is_dir():
                     directories.append(str(candidate))
-            except OSError:
+            except FileNotFoundError:
                 continue
+            except OSError:
+                denied = True
+                break
+        if denied:
+            # One status entry per unreadable user, not one per suffix.
+            directories.append(str(child))
     return directories
 
 
@@ -174,9 +188,10 @@ def default_unit_dirs(home_root=None, runtime_root=None) -> list[str]:
     This is a conservative union: an audit must not miss inactive units simply because another
     manager uses the standard path while this shell overrides it. --units-dir still replaces all.
 
-    When XDG_RUNTIME_DIR is unset (root/sudo/cron), existing
-    ``/run/user/<uid>/systemd/...`` directories are appended so a logged-in
-    user's transient or generator units are scanned too.
+    Existing ``/run/user/<uid>/systemd/...`` directories are always appended
+    (deduplicated with the env-driven XDG_RUNTIME_DIR paths), so root/sudo/cron
+    runs, or a stale XDG_RUNTIME_DIR inherited from another user, still scan
+    logged-in users' transient or generator units.
     """
     directories: list[str] = []
     for root in DEFAULT_UNIT_DIRS:
@@ -195,8 +210,7 @@ def default_unit_dirs(home_root=None, runtime_root=None) -> list[str]:
                     directories.extend(
                         str(Path(expanded) / suffix) for suffix in suffixes
                     )
-    if not os.environ.get("XDG_RUNTIME_DIR"):
-        directories.extend(_existing_user_runtime_dirs(runtime_root))
+    directories.extend(_existing_user_runtime_dirs(runtime_root))
     return list(dict.fromkeys(directories))
 
 

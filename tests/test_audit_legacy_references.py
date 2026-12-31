@@ -8604,12 +8604,15 @@ def test_default_unit_dirs_include_existing_run_user_dirs_when_xdg_unset(
     ), hits
 
 
-def test_default_unit_dirs_keep_xdg_runtime_dir_behaviour_when_set(
+def test_default_unit_dirs_include_run_user_dirs_even_when_xdg_runtime_dir_is_set(
     tmp_path, monkeypatch
 ):
-    """XDG_RUNTIME_DIR wins: its dirs stay unconditionally included as before."""
+    """A stale XDG_RUNTIME_DIR must not hide other users' runtime unit dirs."""
     run_user = tmp_path / "run" / "user"
-    (run_user / "1000" / "systemd" / "user").mkdir(parents=True)
+    user_dir = run_user / "1000" / "systemd" / "user"
+    user_dir.mkdir(parents=True)
+    other_dir = run_user / "1001" / "systemd" / "transient"
+    other_dir.mkdir(parents=True)
     xdg = tmp_path / "xdg"
     xdg_user = xdg / "systemd" / "user"
     xdg_user.mkdir(parents=True)
@@ -8621,8 +8624,23 @@ def test_default_unit_dirs_keep_xdg_runtime_dir_behaviour_when_set(
     # The env-driven paths remain unconditional (not limited to existing dirs).
     assert str(xdg / "systemd" / "transient") in directories
     assert str(xdg / "systemd" / "generator.late") in directories
-    # /run/user/* is only enumerated when XDG_RUNTIME_DIR is unset.
-    assert str(run_user / "1000" / "systemd" / "user") not in directories
+    assert str(user_dir) in directories
+    assert str(other_dir) in directories
+
+
+def test_default_unit_dirs_dedupe_xdg_runtime_dir_against_run_user_dirs(
+    tmp_path, monkeypatch
+):
+    run_user = tmp_path / "run" / "user"
+    user_dir = run_user / "1000" / "systemd" / "user"
+    user_dir.mkdir(parents=True)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(run_user / "1000"))
+
+    directories = audit.default_unit_dirs(runtime_root=str(run_user))
+
+    assert directories.count(str(user_dir)) == 1
+    # Env-driven suffixes that do not exist are still included exactly once.
+    assert directories.count(str(run_user / "1000" / "systemd" / "generator.late")) == 1
 
 
 def test_default_unit_dirs_without_run_user_root_add_no_runtime_dirs(
@@ -8644,23 +8662,89 @@ def test_default_unit_dirs_without_run_user_root_add_no_runtime_dirs(
         assert all(not entry.startswith(str(root)) for entry in directories)
 
 
-def test_default_unit_dirs_skip_unreadable_run_user_entries(tmp_path, monkeypatch):
-    """Another user's 0700 /run/user/<uid> raises PermissionError on stat; never abort."""
+def test_default_unit_dirs_report_unreadable_run_user_entries(tmp_path, monkeypatch):
+    """Unreadable runtime dirs are handed to scan_units as NOT-audited, never dropped."""
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     run_user = tmp_path / "run-user"
-    blocked = run_user / "1002"
-    (blocked / "systemd" / "user").mkdir(parents=True)
     readable = run_user / "1000" / "systemd" / "user"
     readable.mkdir(parents=True)
-    blocked.chmod(0o000)
-    try:
-        directories = audit.default_unit_dirs(runtime_root=str(run_user))
-    finally:
-        blocked.chmod(0o755)
+    # Candidate-level denial: the uid dir can be stat-ed, its subtree cannot.
+    blocked_leaf = run_user / "1002"
+    blocked_leaf.mkdir(parents=True)
+    # Child-level denial: even the uid dir itself cannot be stat-ed.
+    blocked_child = run_user / "1003"
+    blocked_child.mkdir(parents=True)
+    real_is_dir = Path.is_dir
+
+    def denied(self):
+        if (
+            self == blocked_child
+            or blocked_child in self.parents
+            or blocked_leaf in self.parents
+        ):
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", denied)
+
+    directories = audit.default_unit_dirs(runtime_root=str(run_user))
 
     assert str(readable) in directories
-    assert str(blocked / "systemd" / "user") not in directories
-    assert str(blocked / "systemd" / "user.control") not in directories
+    # Each unreadable user is reported once via its uid dir, not one note per suffix.
+    assert str(blocked_leaf) in directories
+    assert str(blocked_child) in directories
+    assert not any(
+        entry.startswith(str(blocked_leaf) + os.sep) for entry in directories
+    )
+    assert not any(
+        entry.startswith(str(blocked_child) + os.sep) for entry in directories
+    )
+
+    real_scandir = os.scandir
+
+    def denied_scandir(path):
+        if Path(path) in (blocked_leaf, blocked_child):
+            raise PermissionError(13, "Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(audit.os, "scandir", denied_scandir)
+    hits = audit.scan_units([str(blocked_leaf), str(blocked_child)], NEEDLE)
+
+    assert any(
+        hit.get("status")
+        and "NOT audited" in hit.get("text", "")
+        and hit["file"] == str(blocked_leaf)
+        for hit in hits
+    ), hits
+    assert any(
+        hit.get("status")
+        and "NOT audited" in hit.get("text", "")
+        and hit["file"] == str(blocked_child)
+        for hit in hits
+    ), hits
+
+
+def test_default_unit_dirs_report_unlistable_run_user_root(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    run_user = tmp_path / "run-user"
+    run_user.mkdir()
+    real_scandir = os.scandir
+
+    def denied(path):
+        if Path(path) == run_user:
+            raise PermissionError(13, "Permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(audit.os, "scandir", denied)
+
+    directories = audit.default_unit_dirs(runtime_root=str(run_user))
+
+    assert str(run_user) in directories
+    hits = audit.scan_units([str(run_user)], NEEDLE)
+    assert any(
+        hit.get("status") and "NOT audited" in hit.get("text", "")
+        for hit in hits
+    ), hits
 
 
 def test_cli_scans_run_user_runtime_units_when_xdg_runtime_dir_is_unset(
