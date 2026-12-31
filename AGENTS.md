@@ -265,6 +265,12 @@ When touching an area, read its detail-skill:
   `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
   mid-iteration failing iterator. Evidence: issue #354.
 
+- **Deferred symlink sizing has one stat owner**: `report_model_usage._describe_weight(...,
+  defer_symlink_sizes=True)` must not stat a symlink target (the entry carries size 0); the
+  single target stat and unreadable-target warning belong to `_linked_target_size`. Statting
+  eagerly and again in the deferred pass double-counts stats and emits duplicate warnings.
+  Evidence: issue #342.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
