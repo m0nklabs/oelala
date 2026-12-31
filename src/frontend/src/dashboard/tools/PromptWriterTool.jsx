@@ -1381,7 +1381,7 @@ export default function PromptWriterTool({
             )}
           </div>
 
-          {negativeText && (
+          {result.negative_prompt && (
             <div className="pw-negative">
               <label htmlFor="pw-negative" className="pw-label">
                 Negative prompt

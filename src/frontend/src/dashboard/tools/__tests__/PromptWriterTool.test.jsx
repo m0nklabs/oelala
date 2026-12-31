@@ -236,6 +236,73 @@ describe('PromptWriterTool', () => {
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
   })
 
+  it('keeps the negative prompt field mounted when cleared for a replacement', async () => {
+    installApi({
+      job: () => completedJob({ prompt: 'Base prompt', negative_prompt: 'blurry, low quality' }),
+    })
+
+    renderTool()
+    await openTool()
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    const field = await screen.findByLabelText('Negative prompt')
+    expect(field).toHaveValue('blurry, low quality')
+
+    fireEvent.change(field, { target: { value: '' } })
+
+    const stillThere = screen.getByLabelText('Negative prompt')
+    expect(stillThere).toHaveValue('')
+    fireEvent.change(stillThere, { target: { value: 'soft focus' } })
+    expect(screen.getByLabelText('Negative prompt')).toHaveValue('soft focus')
+  })
+
+  it('flags reference limits after a mode switch, blocks generate and filters the payload', async () => {
+    const bodies = []
+    installApi({
+      generate: (options) => {
+        bodies.push(JSON.parse(options.body))
+        return jsonResponse({ job_id: 'job-1', queue_position: 1 })
+      },
+      job: () => completedJob({ prompt: 'Prompt', negative_prompt: '', mode: 'h3_video_i2va' }),
+    })
+
+    renderTool()
+    await openTool()
+    selectMode('H3 Video Reference')
+    uploadFile('Add images', pngFile('first.png'))
+    expect(await screen.findByLabelText('Name for <Picture 1>')).toHaveValue('first.png')
+    uploadFile('Add images', pngFile('second.png'))
+    expect(await screen.findByLabelText('Name for <Picture 2>')).toHaveValue('second.png')
+
+    // H3 Video I2VA accepts only one image in total, so the retained pair exceeds the limit.
+    selectMode('H3 Video I2VA')
+    expect(
+      await screen.findByText('H3 Video I2VA allows at most 1 images. Remove 1 to continue.')
+    ).toBeInTheDocument()
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    expect(bodies).toHaveLength(0)
+
+    // Removing the excess reference unblocks generation; accepted refs are sent.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove <Picture 2>' }))
+    await waitFor(() =>
+      expect(screen.queryByText(/allows at most 1 images/)).not.toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await screen.findByLabelText('Generated prompt')
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0].references).toEqual([
+      { kind: 'image', url: '/user/media/images/first.png', role: null, name: 'first.png' },
+    ])
+
+    // A mode that accepts no media keeps the refs on screen but sends none.
+    selectMode('H3 Video T2VA')
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1].references).toEqual([])
+  })
+
   it('uploads, tags, reorders, roles and removes references and enforces mode limits', async () => {
     renderTool()
     await openTool()
