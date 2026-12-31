@@ -89,6 +89,7 @@ def test_admin_ai_settings_exposes_per_purpose_defaults_and_models(admin_client)
     assert data["default_llm_model"] == ""
     assert data["llm_model"] == ""
     assert "available_models" in data
+    assert data["models_error"] is None
     assert "available_llm_models" in data
     assert "gpu2-local/qwen/qwen4-35b-a3b" in data["available_llm_models"]
     assert "openrouter/paid/model" in data["available_llm_models"]
@@ -109,6 +110,46 @@ def test_admin_ai_settings_requires_a_configured_guardian_base(
     response = client.get("/api/admin/ai-settings")
     assert response.status_code == 503
     assert "GUARDIAN_BASE_URL" in response.json()["detail"]
+
+
+def test_admin_ai_settings_reports_model_listing_http_failure(
+    admin_client, monkeypatch
+):
+    client, _settings_file = admin_client
+
+    class _FailingListingClient(_FakeAsyncClient):
+        async def get(self, url, **kwargs):
+            return _FakeResponse({}, status_code=502)
+
+    monkeypatch.setattr(admin_api.httpx, "AsyncClient", _FailingListingClient)
+    data = client.get("/api/admin/ai-settings").json()
+    assert data["available_prompt_models"] == []
+    assert data["available_vision_models"] == []
+    assert data["models_error"] == "Guardian model listing failed (HTTP 502)."
+
+
+def test_admin_ai_settings_reports_unavailable_model_listing(admin_client, monkeypatch):
+    client, _settings_file = admin_client
+
+    class _UnavailableListingClient(_FakeAsyncClient):
+        async def get(self, url, **kwargs):
+            raise admin_api.httpx.ConnectError("guardian down")
+
+    monkeypatch.setattr(admin_api.httpx, "AsyncClient", _UnavailableListingClient)
+    data = client.get("/api/admin/ai-settings").json()
+    assert data["models_error"] == "Guardian model listing is unavailable."
+
+
+def test_admin_ai_settings_reports_invalid_model_listing(admin_client, monkeypatch):
+    client, _settings_file = admin_client
+
+    class _InvalidListingClient(_FakeAsyncClient):
+        async def get(self, url, **kwargs):
+            return _FakeResponse({"data": "not-a-list"})
+
+    monkeypatch.setattr(admin_api.httpx, "AsyncClient", _InvalidListingClient)
+    data = client.get("/api/admin/ai-settings").json()
+    assert data["models_error"] == "Guardian returned an invalid model list."
 
 
 def test_admin_ai_settings_saves_non_default_per_purpose_models(admin_client):
@@ -312,6 +353,7 @@ data = asyncio.run(admin_api.get_ai_settings(user=user))
 print(json.dumps({{
     "has_models": "available_prompt_models" in data,
     "has_vision": "available_vision_models" in data,
+    "models_error": data.get("models_error"),
 }}))
 """
     proc = subprocess.run(
@@ -322,4 +364,8 @@ print(json.dumps({{
     )
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert payload == {"has_models": True, "has_vision": True}
+    assert payload == {
+        "has_models": True,
+        "has_vision": True,
+        "models_error": "Guardian model listing failed (HTTP 500).",
+    }

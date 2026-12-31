@@ -1235,14 +1235,34 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
         {"Authorization": f"Bearer {_guardian_api_key}"} if _guardian_api_key else {}
     )
     available_models = []
+    models_error = None
     try:
         async with httpx.AsyncClient(timeout=5.0, headers=_auth_headers) as client:
             res = await client.get(f"{_guardian_base}/v1/models")
             if res.status_code == 200:
-                models = res.json().get("data", [])
-                available_models = [m.get("id", "") for m in models]
+                try:
+                    payload = res.json()
+                    models = (
+                        payload.get("data", []) if isinstance(payload, dict) else None
+                    )
+                except (TypeError, ValueError):
+                    models = None
+                if not isinstance(models, list):
+                    models_error = "Guardian returned an invalid model list."
+                else:
+                    available_models = [
+                        model["id"]
+                        for model in models
+                        if isinstance(model, dict)
+                        and isinstance(model.get("id"), str)
+                        and model["id"]
+                    ]
+            else:
+                models_error = (
+                    f"Guardian model listing failed (HTTP {res.status_code})."
+                )
     except Exception:
-        pass
+        models_error = "Guardian model listing is unavailable."
 
     try:
         from generation.prompt_writer.catalog import (
@@ -1272,6 +1292,7 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
 
     return {
         **settings,
+        "models_error": models_error,
         "available_models": available_models,
         "available_llm_models": llm_models,
         "available_prompt_models": prompt_models,

@@ -91,9 +91,9 @@ export default function AdminSystemTab() {
         const data = await res.json()
         setAiSettings(data)
         setEditedPromptSystem(data.prompt_system || '')
-        setEditedLlmModel(data.llm_model || data.default_llm_model || '')
-        setEditedH3PromptModel(data.h3_prompt_model || data.default_h3_prompt_model || '')
-        setEditedVisionModel(data.vision_model || data.default_vision_model || '')
+        setEditedLlmModel(data.llm_model || data.default_llm_model || data.available_llm_models?.[0] || '')
+        setEditedH3PromptModel(data.h3_prompt_model || data.default_h3_prompt_model || data.available_prompt_models?.[0] || '')
+        setEditedVisionModel(data.vision_model || data.default_vision_model || data.available_vision_models?.[0] || '')
       } else {
         const body = await res.json().catch(() => ({}))
         const detail = typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`
@@ -151,9 +151,9 @@ export default function AdminSystemTab() {
       if (res.ok) {
         const data = await res.json()
         setEditedPromptSystem(data.settings.prompt_system)
-        setEditedLlmModel(data.settings.llm_model || data.settings.default_llm_model || '')
-        setEditedH3PromptModel(data.settings.h3_prompt_model || data.settings.default_h3_prompt_model || '')
-        setEditedVisionModel(data.settings.vision_model || data.settings.default_vision_model || '')
+        setEditedLlmModel(data.settings.llm_model || data.settings.default_llm_model || aiSettings?.available_llm_models?.[0] || '')
+        setEditedH3PromptModel(data.settings.h3_prompt_model || data.settings.default_h3_prompt_model || aiSettings?.available_prompt_models?.[0] || '')
+        setEditedVisionModel(data.settings.vision_model || data.settings.default_vision_model || aiSettings?.available_vision_models?.[0] || '')
         setAiSettings((prev) => ({
           ...(prev || {}),
           ...data.settings,
@@ -772,6 +772,26 @@ function AISettingsTab({
         <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
           🤖 Guardian Models
         </h3>
+        {aiSettings?.models_error && (
+          <div
+            role="alert"
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '0.5rem',
+              padding: '0.75rem',
+              marginBottom: '1rem',
+              background: '#f59e0b18',
+              border: '1px solid #f59e0b55',
+              borderRadius: '6px',
+              color: '#f59e0b',
+              fontSize: '0.85rem',
+            }}
+          >
+            <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '0.15rem' }} />
+            <span>{aiSettings.models_error}</span>
+          </div>
+        )}
         <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
           H3 Prompt Writer model (MiniMax H3 prompts)
         </label>
