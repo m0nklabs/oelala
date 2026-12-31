@@ -43,7 +43,11 @@ _RUNPOD_BODY_LIMIT_DETAIL = (
 def _is_runpod_body_size_rejection(message: str) -> bool:
     """True when a rejection message reports RunPod's request-body size limit."""
     text = (message or "").lower()
-    return "max body size" in text or "request entity too large" in text
+    return (
+        "max body size" in text
+        or "request entity too large" in text
+        or "rejects request bodies above" in text
+    )
 
 
 def init_v2_api(

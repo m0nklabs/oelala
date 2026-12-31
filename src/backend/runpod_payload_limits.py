@@ -115,15 +115,22 @@ def _flatten_to_rgb(img: Image.Image) -> Image.Image:
     return img.convert("RGB")
 
 
-def _encode_jpeg_data_url(raw: bytes, max_edge: int, quality: int) -> str:
-    """Downscale a decoded image to ``max_edge`` and encode it as a JPEG data URL."""
+def _load_rgb_image(raw: bytes) -> Image.Image:
+    """Decode image bytes once, apply EXIF orientation and flatten transparency."""
     with Image.open(io.BytesIO(raw)) as opened:
         img = ImageOps.exif_transpose(opened)
         img = _flatten_to_rgb(img)
-        if max(img.size) > max_edge:
-            img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
-        buffer = io.BytesIO()
-        img.save(buffer, format="JPEG", quality=quality)
+        img.load()
+    return img.copy()
+
+
+def _encode_jpeg_from_image(source: Image.Image, max_edge: int, quality: int) -> str:
+    """Downscale a decoded RGB image to ``max_edge`` and encode a JPEG data URL."""
+    img = source.copy()
+    if max(img.size) > max_edge:
+        img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    img.save(buffer, format="JPEG", quality=quality)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     return f"data:image/jpeg;base64,{encoded}"
 
@@ -152,13 +159,40 @@ def _oversize_summary(payload: Dict[str, Any]) -> str:
     return "; ".join(parts) or "no media fields"
 
 
-def _too_large_message(payload: Dict[str, Any], total_bytes: int, limit: int) -> str:
-    return (
-        f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; "
-        f"this job body is {total_bytes / 1_048_576:.1f} MiB "
-        f"({_oversize_summary(payload)}). Input images are downscaled automatically; "
-        "shorten or remove oversized reference videos/audio and retry."
+def _too_large_message(
+    payload: Dict[str, Any], total_bytes: int, limit: int, *, downscaled: bool = False
+) -> str:
+    input_data = payload.get("input")
+    has_other_media = isinstance(input_data, dict) and any(
+        isinstance(input_data.get(key), dict) and input_data.get(key)
+        for key in ("videos", "audios")
     )
+    if downscaled:
+        prefix = (
+            f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; even after "
+            f"downscaling the input image(s) the job body is "
+            f"{total_bytes / 1_048_576:.1f} MiB "
+        )
+        if has_other_media:
+            advice = "Shorten or remove oversized reference videos/audio and retry."
+        else:
+            advice = "Remove or reduce the number of input images and retry."
+    else:
+        prefix = (
+            f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; "
+            f"this job body is {total_bytes / 1_048_576:.1f} MiB "
+        )
+        if has_other_media:
+            advice = (
+                "Input images are downscaled automatically; shorten or remove oversized "
+                "reference videos/audio and retry."
+            )
+        else:
+            advice = (
+                "Input images are downscaled automatically; reduce the number or size of "
+                "input images and retry."
+            )
+    return f"{prefix}({_oversize_summary(payload)}). {advice}"
 
 
 def _replace_images(payload: Dict[str, Any], images: Dict[str, str]) -> Dict[str, Any]:
@@ -198,38 +232,44 @@ def enforce_runpod_payload_limit(
                 "is not a base64 string, so it cannot be downscaled."
             )
 
-    decoded: Dict[str, bytes] = {}
-    for name, value in image_values.items():
-        try:
-            decoded[name] = _decode_media(value)
-        except Exception as exc:
-            raise PayloadTooLargeError(
-                f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; "
-                f"this job body is {total / 1_048_576:.1f} MiB and input.images[{name!r}] "
-                f"is not valid base64: {exc}"
-            ) from exc
-
     fixed_chars = total - sum(len(value) for value in image_values.values())
     if fixed_chars > target:
         raise PayloadTooLargeError(_too_large_message(payload, total, limit))
+
+    # Leave small images untouched: re-encoding a mask or icon that is nowhere near
+    # the budget only loses alpha/quality.
+    skip_below = max(target // 20, min(64 * 1024, target))
+    small_images = {
+        name: value for name, value in image_values.items() if len(value) <= skip_below
+    }
+    if len(small_images) == len(image_values):
+        raise PayloadTooLargeError(_too_large_message(payload, total, limit))
+
+    loaded: Dict[str, Image.Image] = {}
+    for name, value in image_values.items():
+        if name in small_images:
+            continue
+        try:
+            loaded[name] = _load_rgb_image(_decode_media(value))
+        except Exception as exc:
+            raise PayloadTooLargeError(
+                f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; "
+                f"this job body is {total / 1_048_576:.1f} MiB and "
+                f"input.images[{name!r}] cannot be decoded as an image: {exc}. "
+                "Use a smaller or valid PNG/JPEG/WebP input image."
+            ) from exc
 
     best_payload: Optional[Dict[str, Any]] = None
     best_total = total
     for max_edge, quality in _IMAGE_LADDER:
         candidate: Dict[str, str] = {}
-        for name, raw in decoded.items():
-            try:
-                candidate[name] = _encode_jpeg_data_url(raw, max_edge, quality)
-            except Exception as exc:
-                raise PayloadTooLargeError(
-                    f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; "
-                    f"this job body is {total / 1_048_576:.1f} MiB and "
-                    f"input.images[{name!r}] cannot be decoded as an image: {exc}. "
-                    "Use a smaller or valid PNG/JPEG/WebP input image."
-                ) from exc
-        projected = fixed_chars + sum(len(value) for value in candidate.values())
-        if projected > target:
-            continue
+        for name, value in image_values.items():
+            if name in small_images:
+                candidate[name] = value
+            else:
+                candidate[name] = _encode_jpeg_from_image(
+                    loaded[name], max_edge, quality
+                )
         candidate_payload = _replace_images(payload, candidate)
         candidate_total = payload_json_bytes(candidate_payload)
         if candidate_total < best_total:
@@ -237,20 +277,19 @@ def enforce_runpod_payload_limit(
         if candidate_total <= target:
             logger.info(
                 "🖼️ RunPod payload recompressed: %.2f MiB → %.2f MiB (limit %.2f MiB); "
-                "input image(s) resized to max edge %dpx, JPEG q%d",
+                "%d image(s) resized to max edge %dpx, JPEG q%d (%d left untouched)",
                 total / 1_048_576,
                 candidate_total / 1_048_576,
                 limit / 1_048_576,
+                len(loaded),
                 max_edge,
                 quality,
+                len(small_images),
             )
             return candidate_payload
 
     if best_payload is not None:
         raise PayloadTooLargeError(
-            f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; even after "
-            f"downscaling the input image(s) the job body is {best_total / 1_048_576:.1f} MiB "
-            f"({_oversize_summary(best_payload)}). Shorten or remove oversized reference "
-            "videos/audio and retry."
+            _too_large_message(best_payload, best_total, limit, downscaled=True)
         )
     raise PayloadTooLargeError(_too_large_message(payload, total, limit))

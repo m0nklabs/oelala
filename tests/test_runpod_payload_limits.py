@@ -197,6 +197,42 @@ def test_oversized_video_raises_actionable_error(monkeypatch):
     assert "shorten or remove oversized reference videos/audio" in message
 
 
+def test_small_image_stays_untouched_when_another_image_overflows(
+    monkeypatch, noisy_1000_data_url
+):
+    monkeypatch.delenv(MAX_REQUEST_ENV, raising=False)
+    mask = _noisy_png_data_url(16, 16, mode="RGBA", alpha=0)
+    payload = {
+        "input": {
+            "workflow": {"1": {}},
+            "images": {"input.png": noisy_1000_data_url, "mask.png": mask},
+        }
+    }
+    limit = 1_500_000
+    assert payload_json_bytes(payload) > limit
+
+    result = enforce_runpod_payload_limit(payload, limit_bytes=limit)
+
+    assert payload_json_bytes(result) < limit
+    assert result["input"]["images"]["mask.png"] == mask
+    assert result["input"]["images"]["input.png"].startswith("data:image/jpeg;base64,")
+
+
+def test_unshrinkable_images_report_downscaled_size_and_image_advice(monkeypatch):
+    monkeypatch.delenv(MAX_REQUEST_ENV, raising=False)
+    payload = _payload(_noisy_png_data_url(600, 600))
+    limit = 100_000
+    assert payload_json_bytes(payload) > limit
+
+    with pytest.raises(PayloadTooLargeError) as excinfo:
+        enforce_runpod_payload_limit(payload, limit_bytes=limit)
+
+    message = str(excinfo.value)
+    assert "even after downscaling the input image(s)" in message
+    assert "Remove or reduce the number of input images" in message
+    assert "videos/audio" not in message
+
+
 def test_env_limit_override_lowers_budget(monkeypatch, noisy_1000_data_url):
     monkeypatch.setenv(MAX_REQUEST_ENV, "1500000")
     payload = _payload(noisy_1000_data_url)
@@ -228,7 +264,7 @@ async def test_submit_workflow_posts_downscaled_payload(
     monkeypatch.setenv(MAX_REQUEST_ENV, "1500000")
     monkeypatch.setenv("RUNPOD_ENDPOINT_ID", "")
     monkeypatch.setenv("RUNPOD_ENDPOINT_IDS", "")
-    client = RunPodClient(api_key="test-key")
+    client = RunPodClient(api_key="test-key-0123456789")
     fake_http = _FakeHttp(_FakeResponse({"id": "job-1", "status": "IN_QUEUE"}))
     client._http = fake_http
 
@@ -253,7 +289,7 @@ async def test_submit_workflow_sync_posts_downscaled_payload(
     monkeypatch.setenv(MAX_REQUEST_ENV, "1500000")
     monkeypatch.setenv("RUNPOD_ENDPOINT_ID", "")
     monkeypatch.setenv("RUNPOD_ENDPOINT_IDS", "")
-    client = RunPodClient(api_key="test-key")
+    client = RunPodClient(api_key="test-key-0123456789")
     fake_http = _FakeHttp(
         _FakeResponse(
             {
@@ -327,3 +363,20 @@ async def test_v2_generate_keeps_generic_500_for_other_errors(monkeypatch):
 
     assert excinfo.value.status_code == 500
     assert excinfo.value.detail == "Internal generation error"
+
+
+@pytest.mark.asyncio
+async def test_v2_generate_maps_wrapped_payload_phrase_to_413(monkeypatch):
+    from fastapi import HTTPException
+    from generation import v2_api
+
+    error = RuntimeError(
+        "Adapter failed: RunPod rejects request bodies above 10.0 MiB; "
+        "this job body is 12.0 MiB."
+    )
+    monkeypatch.setattr(v2_api, "_router", _RaisingRouter(error))
+
+    with pytest.raises(HTTPException) as excinfo:
+        await v2_api.v2_generate(_v2_request(), user=None)
+
+    assert excinfo.value.status_code == 413
