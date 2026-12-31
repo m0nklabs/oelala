@@ -217,17 +217,45 @@ describe('ImageToVideoTool H3 settings and LoRA stack', () => {
     fireEvent.change(steps, { target: { value: '30' } })
     expect(steps).toHaveValue('30')
 
+    const seed = screen.getByLabelText('Seed')
+    fireEvent.change(seed, { target: { value: '42' } })
+    expect(seed).toHaveValue(42)
+
     const loraSelect = openH3LoraStack()
     await within(loraSelect).findByRole('option', { name: /MMH3_AllInOne-000004\.comfy/ })
     fireEvent.change(loraSelect, { target: { value: H3_LORA_PATH } })
     expect(loraSelect).toHaveValue(H3_LORA_PATH)
+
+    // Strength 0 must stay 0 rather than snap back to the 1.0 fallback.
+    const strength = screen.getByLabelText('H3 LoRA 1 strength')
+    fireEvent.change(strength, { target: { value: '0' } })
+    expect(strength).toHaveValue('0')
+    expect(screen.getByText('0.00')).toBeTruthy()
 
     submit()
     await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
 
     const payload = generateMock.mock.calls[0][0]
     expect(payload.steps).toBe(30)
-    expect(payload.loras).toEqual([{ name: H3_LORA_PATH, strength: 1.0 }])
+    expect(payload.seed).toBe(42)
+    expect(payload.loras).toEqual([{ name: H3_LORA_PATH, strength: 0 }])
+  })
+
+  it('clamps an out-of-range H3 steps value to the adapter range', async () => {
+    render(<ImageToVideoTool />)
+    const steps = openH3Settings()
+    fireEvent.change(steps, { target: { value: '6' } })
+    await waitFor(() => expect(steps).toHaveValue('8'))
+  })
+
+  it('ignores non-numeric intermediate seed input', async () => {
+    render(<ImageToVideoTool />)
+    openH3Settings()
+    const seed = screen.getByLabelText('Seed')
+    fireEvent.change(seed, { target: { value: '42' } })
+    fireEvent.change(seed, { target: { value: '' } })
+    fireEvent.change(seed, { target: { value: '-' } })
+    expect(seed).toHaveValue(42)
   })
 
   it('does not render the H3 settings block in LTX mode', async () => {

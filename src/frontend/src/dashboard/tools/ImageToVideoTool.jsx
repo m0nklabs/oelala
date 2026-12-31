@@ -284,6 +284,16 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
     }
   }, [modelMode, computeTarget])
 
+  // MiniMax-H3 adapters require steps in [8, 50]; clamp legacy saved profiles
+  // (e.g. a stored 6) so the H3 range input, state and payload agree. LTX keeps
+  // its own 1-30 steps range and is not clamped here.
+  useEffect(() => {
+    if (!isH3Mode(modelMode)) return
+    const parsed = Number(steps)
+    const clamped = Math.min(50, Math.max(8, Number.isFinite(parsed) ? Math.round(parsed) : 20))
+    if (clamped !== steps) setSteps(clamped)
+  }, [modelMode, steps])
+
   // Camera motion preset
   const [cameraMotion, setCameraMotion] = useState('')
   const [isEnhancing, setIsEnhancing] = useState(false)
@@ -2426,7 +2436,10 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                     <input
                       aria-label="Seed"
                       type="number" value={seed}
-                      onChange={(e) => setSeed(parseInt(e.target.value, 10))}
+                      onChange={(e) => {
+                        const parsed = parseInt(e.target.value, 10)
+                        if (!Number.isNaN(parsed)) setSeed(parsed)
+                      }}
                       placeholder="-1 for random"
                       style={{
                         flex: 1, padding: '8px 12px',
@@ -2521,11 +2534,11 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                           <div>
                             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                               <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Strength</label>
-                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{(config.strength || 1.0).toFixed(2)}</span>
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{(config.strength ?? 1.0).toFixed(2)}</span>
                             </div>
                             <input
                               aria-label={`H3 LoRA ${idx + 1} strength`}
-                              type="range" min="0" max="2" step="0.05" value={config.strength || 1.0}
+                              type="range" min="0" max="2" step="0.05" value={config.strength ?? 1.0}
                               onChange={(e) => { const nc = [...loraConfigs]; nc[idx] = { ...config, strength: parseFloat(e.target.value) }; setLoraConfigs(nc) }}
                               style={{ width: '100%' }}
                             />
