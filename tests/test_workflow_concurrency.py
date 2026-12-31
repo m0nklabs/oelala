@@ -72,6 +72,13 @@ def test_pr_workflows_have_concurrency_group_keyed_on_ref():
         )
         message = f"{name}: concurrency.group must be keyed on github.ref or the PR number, got {group!r}"
         assert keyed, message
+        # Concurrency groups are repository-wide, so each workflow needs its own
+        # namespace; legacy pr-piet.yml already prefixes its group with "pr-piet-".
+        namespaced = "github.workflow" in group or name == "pr-piet.yml"
+        message = (
+            f"{name}: concurrency.group must be namespaced per workflow, got {group!r}"
+        )
+        assert namespaced, message
 
 
 def test_multi_trigger_pr_workflows_distinguish_event_name_in_group():
