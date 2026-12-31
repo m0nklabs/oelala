@@ -5787,6 +5787,8 @@ def scan_cron(
             try:
                 resolved = path.resolve()
             except (OSError, RuntimeError):
+                # An unresolvable root cannot be placed against the tree; the lexical spelling
+                # decides, and scan_file reports the link/stat failure as NOT audited.
                 pass
             if excluded(path) or excluded(resolved):
                 # The cron root itself is the audited tree or inside it: its content is not a
