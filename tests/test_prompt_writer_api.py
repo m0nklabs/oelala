@@ -300,6 +300,22 @@ def test_generate_accepts_image_edit_text_only_refine(client, monkeypatch):
     assert request_data["refine_instruction"] == "Make the scarf green."
 
 
+def test_generate_accepts_sequence_null_chunk_prompt(client, monkeypatch):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={
+            "mode": "sequence",
+            "brief": "x",
+            "chunks": [{"duration": 5, "prompt": None}],
+        },
+    )
+    assert response.status_code == 200
+    request_data, _user_id = fake_queue.calls[0]
+    assert request_data["mode"] == "sequence"
+
+
 def test_generate_rejects_an_unlisted_model_override(client, monkeypatch):
     fake_queue = _FakeQueue()
     monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)

@@ -802,6 +802,69 @@ def test_sequence_generate_rejects_supplied_chunk_prompts():
     assert "chunk prompts" in raised.value.message.lower()
 
 
+def test_sequence_null_chunk_prompt_is_accepted():
+    normalized = validate_writer_request(
+        {
+            "mode": "sequence",
+            "brief": "x",
+            "chunks": [{"duration": 5, "prompt": None}],
+        }
+    )
+    assert normalized["mode"] == "sequence"
+
+
+def test_reference_role_and_name_are_length_bounded():
+    base = {
+        "mode": "h3_video_reference",
+        "brief": "x",
+        "duration_s": 5,
+        "aspect_ratio": "16:9",
+    }
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                **base,
+                "references": [
+                    {
+                        "kind": "image",
+                        "url": "/user/media/images/a.png",
+                        "role": "x" * 201,
+                    }
+                ],
+            }
+        )
+    assert "200" in raised.value.message
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                **base,
+                "references": [
+                    {
+                        "kind": "image",
+                        "url": "/user/media/images/a.png",
+                        "name": "x" * 256,
+                    }
+                ],
+            }
+        )
+    assert "255" in raised.value.message
+    accepted = validate_writer_request(
+        {
+            **base,
+            "references": [
+                {
+                    "kind": "image",
+                    "url": "/user/media/images/a.png",
+                    "role": "x" * 200,
+                    "name": "x" * 255,
+                }
+            ],
+        }
+    )
+    assert accepted["references"][0]["role"] == "x" * 200
+    assert accepted["references"][0]["name"] == "x" * 255
+
+
 @pytest.mark.parametrize(
     ("body", "fragment"),
     [

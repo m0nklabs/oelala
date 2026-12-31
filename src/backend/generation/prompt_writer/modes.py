@@ -32,6 +32,8 @@ FIRST_FRAME_ROLES = {
 }
 MAX_CHUNK_INSTRUCTION_CHARS = 8_000
 MAX_CHUNK_PROMPT_CHARS = 32_000
+MAX_REFERENCE_ROLE_CHARS = 200
+MAX_REFERENCE_NAME_CHARS = 255
 _MISSING_MEDIA_TAG = re.compile(r"<Missing (?:Picture|Video|Audio) [1-9]\d*>")
 LAST_FRAME_ROLES = {
     "last",
@@ -443,6 +445,18 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
             raise _invalid(
                 f"references[{index}].name must be text or null.", "references.name"
             )
+        if isinstance(role, str) and len(role.strip()) > MAX_REFERENCE_ROLE_CHARS:
+            raise _invalid(
+                f"references[{index}].role cannot exceed "
+                f"{MAX_REFERENCE_ROLE_CHARS} characters.",
+                "references.role",
+            )
+        if isinstance(name, str) and len(name.strip()) > MAX_REFERENCE_NAME_CHARS:
+            raise _invalid(
+                f"references[{index}].name cannot exceed "
+                f"{MAX_REFERENCE_NAME_CHARS} characters.",
+                "references.name",
+            )
         counts[kind] += 1
         normalized_references.append(
             {
@@ -579,7 +593,10 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
             total_duration = _validate_sequence_chunk(duration)
         if not refine_instruction:
             for item in chunks or []:
-                if isinstance(item, dict) and item.get("prompt", "").strip():
+                if not isinstance(item, dict):
+                    continue
+                prompt = item.get("prompt", "") or ""
+                if isinstance(prompt, str) and prompt.strip():
                     raise _invalid(
                         "Chunk prompts cannot be supplied when generating a Sequence; "
                         "remove them or use refine_instruction with base_prompt.",
