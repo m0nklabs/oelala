@@ -2129,7 +2129,7 @@ export default function VideoToVideoTool({
                 <label className="compact-field-label" htmlFor="h3-reference-prompt">
                   Reference Prompt
                 </label>
-                <InfoTooltip text="Describe the generation in H3 prompt style: reference <Picture N>, <Video N>, <Audio N> and <Subject N>. Bind every label you use to a source reference. H3 obeys structured prompts: bind every <Picture N>, <Video N> and <Audio N> you use and keep the retention rules (camera, timing, identity) explicit. Video soundtracks are counted as audio references before standalone audio." />
+                <InfoTooltip text="Describe the generation in H3 prompt style: reference <Picture N>, <Video N>, <Audio N> and <Subject N>. Bind every label you use to a source reference. H3 obeys structured prompts: bind every <Picture N>, <Video N> and <Audio N> you use and keep the retention rules (camera, timing, identity) explicit. Video soundtracks are counted as audio references before standalone audio." ariaLabel="Reference Prompt help" />
               </div>
               <textarea
                 id="h3-reference-prompt"
@@ -2182,7 +2182,7 @@ export default function VideoToVideoTool({
               >
                 Continue from previous scene&apos;s last frame
               </label>
-              <InfoTooltip text="Default for every scene after the first: each scene starts from the previous scene's last frame via the H3 guide keyframe. Override it per scene below. No extra credits are charged." />
+              <InfoTooltip text="Default for every scene after the first: each scene starts from the previous scene's last frame via the H3 guide keyframe. Override it per scene below. No extra credits are charged." ariaLabel="Scene continuity help" />
             </div>
 
             <div className="compact-scenes">
@@ -2358,7 +2358,7 @@ export default function VideoToVideoTool({
                           >
                             <Palette size={13} aria-hidden="true" />
                             LoRA Stack — using default ({loraConfigs.length > 0 ? `${loraConfigs.length} active` : 'none'})
-                            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot. Scenes without an override use this default stack." />
+                            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot. Scenes without an override use this default stack." ariaLabel={`Scene ${idx + 1} default LoRAs help`} />
                           </span>
                           <CompactIconButton
                             icon={Wand2}
@@ -2405,7 +2405,7 @@ export default function VideoToVideoTool({
                                 )}
                               </span>
                             </button>
-                            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot." />
+                            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot." ariaLabel={`Scene ${idx + 1} LoRA override help`} />
                             <CompactIconButton
                               icon={RotateCcw}
                               label={`Use default LoRAs for scene ${idx + 1}`}
@@ -2451,7 +2451,7 @@ export default function VideoToVideoTool({
                           >
                             <ImageIcon size={13} aria-hidden="true" />
                             Shared media
-                            <InfoTooltip text="This scene uses the shared reference images, videos and audio above. Override it to give this scene its own media set." />
+                            <InfoTooltip text="This scene uses the shared reference images, videos and audio above. Override it to give this scene its own media set." ariaLabel={`Scene ${idx + 1} shared media help`} />
                           </span>
                           <CompactIconButton
                             icon={ImagePlus}
@@ -2476,7 +2476,7 @@ export default function VideoToVideoTool({
                             >
                               <ImageIcon size={13} aria-hidden="true" />
                               Scene media
-                              <InfoTooltip text="This scene uses its own reference media instead of the shared references above. Picture/Video/Audio numbers in this scene's prompt refer to these lists." />
+                              <InfoTooltip text="This scene uses its own reference media instead of the shared references above. Picture/Video/Audio numbers in this scene's prompt refer to these lists." ariaLabel={`Scene ${idx + 1} media override help`} />
                             </span>
                             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                               {sceneReferences.images.length}/{h3Config.max_reference_images} img ·{' '}
@@ -2922,7 +2922,7 @@ export default function VideoToVideoTool({
                 )}
               </span>
             </button>
-            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot. Scenes without an override use this default stack." />
+            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot. Scenes without an override use this default stack." ariaLabel="Global LoRA Stack help" />
           </div>
 
           <div id="h3-global-lora" hidden={!showLoraPanel} style={{ marginTop: '6px' }}>

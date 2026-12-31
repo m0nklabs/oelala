@@ -68,7 +68,14 @@ export function CompactCard({
         <div className="compact-card-title">
           {Icon && <Icon size={14} aria-hidden="true" />}
           <span>{title}</span>
-          {tooltip && <InfoTooltip text={tooltip} size={12} width={250} />}
+          {tooltip && (
+            <InfoTooltip
+              text={tooltip}
+              size={12}
+              width={250}
+              ariaLabel={title ? `${title} help` : undefined}
+            />
+          )}
         </div>
         {(badge != null || actions) && (
           <div className="compact-card-meta">
@@ -114,7 +121,14 @@ export function CompactField({
           ) : (
             <span className="compact-field-label">{labelContent}</span>
           )}
-          {tooltip && <InfoTooltip text={tooltip} size={12} width={240} />}
+          {tooltip && (
+            <InfoTooltip
+              text={tooltip}
+              size={12}
+              width={240}
+              ariaLabel={label ? `${label} help` : undefined}
+            />
+          )}
         </span>
         {value != null && <span className="compact-field-value">{value}</span>}
       </div>

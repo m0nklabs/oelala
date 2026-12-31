@@ -75,7 +75,7 @@ describe('CompactCard', () => {
     expect(screen.getByRole('button', { name: 'action' })).toBeTruthy()
     expect(screen.getByText('body')).toBeTruthy()
 
-    const trigger = screen.getByRole('img', { name: 'More information' })
+    const trigger = screen.getByRole('img', { name: 'Reference Images help' })
     const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
     expect(tooltip.textContent).toContain('Identity, appearance and style references.')
   })
@@ -101,7 +101,7 @@ describe('CompactField', () => {
     expect(input.id).toBe('seed-input')
     expect(screen.getByText('42')).toBeTruthy()
 
-    const trigger = screen.getByRole('img', { name: 'More information' })
+    const trigger = screen.getByRole('img', { name: 'Seed help' })
     const tooltip = document.getElementById(trigger.getAttribute('aria-describedby'))
     expect(tooltip.textContent).toContain('Seed help text')
   })
