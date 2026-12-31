@@ -337,7 +337,8 @@ When touching an area, read its detail-skill:
   post-upload matching compares the stored `<prefix>/<filename>` path so admin
   `/admin/user-media/<uid>/...` rows match the owner URL the upload response returns, and
   requires the uploader's own item (`owner_id` or the admin URL uid) so another user's
-  same-named file is never selected.
+  same-named file is never selected. Uploads stay disabled while the admin User ID filter
+  points at another user (the file always lands in the uploader's own library).
   Evidence: issue #401, PR #405, 2026-12-30.
 
 ## Maintenance

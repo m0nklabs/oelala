@@ -2,9 +2,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-const { listUnifiedMediaMock, uploadUserMediaMock } = vi.hoisted(() => ({
+const { listUnifiedMediaMock, uploadUserMediaMock, authRef } = vi.hoisted(() => ({
   listUnifiedMediaMock: vi.fn(),
   uploadUserMediaMock: vi.fn(),
+  authRef: { value: { user: { id: 'user-1' }, isAdmin: false } },
 }))
 
 vi.mock('../../../api', () => ({
@@ -14,7 +15,7 @@ vi.mock('../../../api', () => ({
   apiFetch: vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) }),
 }))
 vi.mock('../../../contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 'user-1' }, isAdmin: false }),
+  useAuth: () => authRef.value,
 }))
 vi.mock('../../../components/PublishModal', () => ({ default: () => null }))
 vi.mock('../../../components/AutoPlayVideo', () => ({ default: () => null }))
@@ -77,6 +78,7 @@ describe('MyMediaTool picker uploads', () => {
   beforeEach(() => {
     globalThis.IntersectionObserver = FakeIntersectionObserver
     window.localStorage.clear()
+    authRef.value = { user: { id: 'user-1' }, isAdmin: false }
     listUnifiedMediaMock.mockReset()
     uploadUserMediaMock.mockReset()
     listUnifiedMediaMock.mockResolvedValue({
@@ -632,5 +634,27 @@ describe('MyMediaTool picker uploads', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     expect(onSelectItem).toHaveBeenCalledTimes(1)
     expect(listUnifiedMediaMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('disables upload while an admin filters the listing to another user', async () => {
+    authRef.value = { user: { id: 'user-1' }, isAdmin: true }
+    const { container } = renderPicker()
+    await screen.findByText('upload-photo.png')
+
+    const uploadButton = screen.getByRole('button', { name: 'Upload file' })
+    expect(uploadButton.disabled).toBe(false)
+    fireEvent.click(screen.getByTitle('Toggle Admin Panel'))
+    fireEvent.change(screen.getByPlaceholderText('Filter by user...'), {
+      target: { value: 'user-b' },
+    })
+
+    await waitFor(() => expect(uploadButton.disabled).toBe(true))
+    expect(container.querySelector('input[type="file"]').disabled).toBe(true)
+    expect(uploadButton.title).toContain('clear the admin User ID filter')
+
+    fireEvent.change(screen.getByPlaceholderText('Filter by user...'), {
+      target: { value: '' },
+    })
+    await waitFor(() => expect(uploadButton.disabled).toBe(false))
   })
 })

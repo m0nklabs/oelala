@@ -385,6 +385,11 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
 
   // Get auth context for user-scoped fetching (must be declared before use in other hooks)
   const { user, isAdmin: isAdminUser } = useAuth()
+  // Uploads always land in the current user's own library, so an admin viewing a
+  // different user's media must clear the User ID filter before uploading.
+  const uploadBlockedByUserFilter = Boolean(
+    isAdminUser && filterUserId && filterUserId !== user?.id
+  )
 
   // Fetch user's published items to show published state correctly
   useEffect(() => {
@@ -623,6 +628,10 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
     if (files.length === 0) return
     if (!user) {
       setUploadError('Sign in to upload files')
+      return
+    }
+    if (uploadBlockedByUserFilter) {
+      setUploadError('Clear the admin User ID filter to upload to your own library')
       return
     }
 
@@ -1735,17 +1744,19 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
                 type="button"
                 className="sort-btn"
                 onClick={() => uploadInputRef.current?.click()}
-                disabled={uploading || !user}
+                disabled={uploading || !user || uploadBlockedByUserFilter}
                 aria-label={uploading ? `Uploading ${uploadProgress}%` : 'Upload file'}
                 title={
                   uploading
                     ? `Uploading… ${uploadProgress}%`
-                    : `Upload ${filter === 'all' ? 'media' : filter} to your library`
+                    : uploadBlockedByUserFilter
+                      ? 'Uploads go to your own library: clear the admin User ID filter to upload'
+                      : `Upload ${filter === 'all' ? 'media' : filter} to your library`
                 }
                 style={{
                   gap: '4px',
                   padding: '4px 8px',
-                  opacity: uploading || !user ? 0.6 : 1,
+                  opacity: uploading || !user || uploadBlockedByUserFilter ? 0.6 : 1,
                   cursor: uploading ? 'wait' : 'pointer',
                 }}
               >
@@ -1765,7 +1776,7 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
                 accept={UPLOAD_ACCEPT[filter] || UPLOAD_ACCEPT.all}
                 multiple={multiPick}
                 style={{ display: 'none' }}
-                disabled={uploading || !user}
+                disabled={uploading || !user || uploadBlockedByUserFilter}
                 onChange={handleUploadFiles}
               />
             </>
