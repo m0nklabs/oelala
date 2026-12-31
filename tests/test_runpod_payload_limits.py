@@ -233,6 +233,23 @@ def test_small_image_stays_untouched_when_another_image_overflows(
     assert result["input"]["images"]["input.png"].startswith("data:image/jpeg;base64,")
 
 
+def test_sub_threshold_images_are_shrunk_when_skipping_cannot_fit(monkeypatch):
+    monkeypatch.delenv(MAX_REQUEST_ENV, raising=False)
+    images = {f"img{i:02d}.png": _noisy_png_data_url(120, 120) for i in range(18)}
+    payload = {"input": {"workflow": {"1": {}}, "images": images}}
+    limit = 1_000_000
+    assert payload_json_bytes(payload) > limit
+    assert all(len(value) <= 65_536 for value in images.values())
+
+    result = enforce_runpod_payload_limit(payload, limit_bytes=limit)
+
+    assert payload_json_bytes(result) < limit
+    assert all(
+        value.startswith("data:image/jpeg;base64,")
+        for value in result["input"]["images"].values()
+    )
+
+
 def test_unshrinkable_images_report_downscaled_size_and_image_advice(monkeypatch):
     monkeypatch.delenv(MAX_REQUEST_ENV, raising=False)
     payload = _payload(_noisy_png_data_url(600, 600))

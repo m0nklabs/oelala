@@ -252,6 +252,11 @@ def enforce_runpod_payload_limit(
     small_images = {
         name: value for name, value in image_values.items() if len(value) <= skip_below
     }
+    # Leaving small images untouched only works when the rest of the body still
+    # fits; otherwise shrink every image.
+    floor = fixed_chars + sum(len(value) for value in small_images.values())
+    if floor > target:
+        small_images = {}
     if len(small_images) == len(image_values):
         raise PayloadTooLargeError(_too_large_message(payload, total, limit))
 
