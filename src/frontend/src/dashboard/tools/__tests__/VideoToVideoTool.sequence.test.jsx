@@ -1100,8 +1100,21 @@ const addGlobalLora = async (loraPath) => {
         fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
         addSceneImage(container, 2, 'scene2.png')
         fillScenePrompts()
-        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+        const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+        fireEvent.click(generate)
 
+        await waitFor(() =>
+          expect(
+            screen.getByText(
+              /The shared and per-scene reference media together are too large/
+            )
+          ).toBeTruthy()
+        )
+        expect(postBodies).toHaveLength(0)
+        // The early return runs the finally block: the lock is released and a
+        // second click retries the local check instead of staying disabled.
+        await waitFor(() => expect(generate.disabled).toBe(false))
+        fireEvent.click(generate)
         await waitFor(() =>
           expect(
             screen.getByText(
