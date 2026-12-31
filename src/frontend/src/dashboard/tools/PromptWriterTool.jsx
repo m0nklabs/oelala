@@ -1147,7 +1147,7 @@ export default function PromptWriterTool({
                             aria-label={`Remove ${tag}`}
                             title="Remove reference"
                             onClick={() => removeReference(ref.id)}
-                            disabled={loading}
+                            disabled={loading || ref.status === 'uploading'}
                           >
                             <Trash2 size={13} aria-hidden="true" />
                           </button>

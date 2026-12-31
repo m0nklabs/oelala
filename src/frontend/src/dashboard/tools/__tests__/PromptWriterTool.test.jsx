@@ -535,6 +535,28 @@ describe('PromptWriterTool', () => {
     expect(screen.getByLabelText('Name for <Picture 1>')).toHaveValue('first.png')
   })
 
+  it('disables removing a reference while its upload is in flight', async () => {
+    const uploadGate = deferred()
+    uploadUserMediaMock.mockImplementationOnce(() => uploadGate.promise)
+    renderTool()
+    await openTool()
+    selectMode('H3 Image')
+
+    uploadFile('Add images', pngFile('first.png'))
+    expect(await screen.findByText(/Uploading/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove <Picture 1>' })).toBeDisabled()
+
+    uploadGate.resolve({ url: '/user/media/images/first.png', filename: 'first.png' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Remove <Picture 1>' })).toBeEnabled()
+    )
+    expect(screen.getByLabelText('Name for <Picture 1>')).toHaveValue('first.png')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove <Picture 1>' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Remove <Picture 1>' })).not.toBeInTheDocument()
+    )
+  })
+
   it('edits, copies and sends the edited prompt to the generation tool', async () => {
     const onSendToTool = vi.fn()
     installApi({
