@@ -359,7 +359,13 @@ def _validate_duration(value: Any, spec: ModeSpec) -> float | None:
         return float(DEFAULT_DURATION_S) if spec.supports_duration else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _invalid("duration_s must be a number between 1 and 15.", "duration_s")
-    if not math.isfinite(value) or not 1 <= value <= MAX_DURATION_S:
+    if isinstance(value, int):
+        if not 1 <= value <= MAX_DURATION_S:
+            raise _invalid(
+                f"duration_s must be between 1 and {MAX_DURATION_S} seconds.",
+                "duration_s",
+            )
+    elif not math.isfinite(value) or not 1 <= value <= MAX_DURATION_S:
         raise _invalid(
             f"duration_s must be between 1 and {MAX_DURATION_S} seconds.", "duration_s"
         )

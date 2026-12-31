@@ -9275,8 +9275,11 @@ async def _generate_h3_prompt_with_writer(
     if duration_s is None:
         duration = 5.0
     elif (
-        isinstance(duration_s, (int, float))
+        isinstance(duration_s, int)
         and not isinstance(duration_s, bool)
+        and 1 <= duration_s <= 15
+    ) or (
+        isinstance(duration_s, float)
         and math.isfinite(duration_s)
         and 1 <= duration_s <= 15
     ):

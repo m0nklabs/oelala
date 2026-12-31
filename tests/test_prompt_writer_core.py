@@ -1071,6 +1071,14 @@ def test_sequence_chunk_huge_integer_duration_is_rejected(duration):
     assert "duration" in raised.value.message.lower()
 
 
+def test_single_duration_huge_integer_is_rejected():
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {"mode": "h3_video_t2va", "brief": "x", "duration_s": 10**400}
+        )
+    assert "duration" in raised.value.message.lower()
+
+
 def test_sequence_chunk_null_duration_falls_back_to_duration_s():
     normalized = validate_writer_request(
         {

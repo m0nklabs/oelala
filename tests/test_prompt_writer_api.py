@@ -584,7 +584,7 @@ def test_effective_llm_and_h3_models_read_the_current_env_after_import(monkeypat
     )
 
 
-@pytest.mark.parametrize("duration", [20, 0, float("inf"), float("nan"), True])
+@pytest.mark.parametrize("duration", [20, 0, float("inf"), float("nan"), True, 10**400])
 def test_legacy_h3_prompt_rejects_invalid_duration(client, caplog, duration):
     caplog.set_level(logging.WARNING)
     result = asyncio.run(
