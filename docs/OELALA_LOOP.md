@@ -152,10 +152,11 @@ work as possible in parallel.
   remediation (batched: one coherent tested push per PR head), review watching and merged-tree
   verification;
 - **triage every open issue every run** (§4.1, §6) and **delegate as much executable issue work
-  as possible in parallel**: spawn up to five subagents in one block — sized to the open-PR
-  headroom below — for the highest-value executable issues not already in a PR (§6), each
-  opening its own PR (`Closes #N`). There is no "one implementation" cap: the limits are the
-  host's subagent capacity (5) and the open-PR cap below;
+  as possible in parallel**: spawn issue subagents in one block — up to the host's capacity (5)
+  minus the PR-owning subagents running in that block, and sized to the open-PR headroom below
+  — for the highest-value executable issues not already in a PR (§6), each opening its own PR
+  (`Closes #N`). There is no "one implementation" cap: the limits are the host's subagent
+  capacity (5), shared with the PR-owning subagents, and the open-PR cap below;
 - **at most one** pipeline-seeding action (§6) when PRs and issues are empty;
 - **issue work does not stop because pull requests are open.** A pull request with no open
   findings is not work the agent can advance; a pull request with open findings is. So:
@@ -165,8 +166,10 @@ work as possible in parallel.
   on 2026-12-30 because up to five parallel subagents each open a PR). Subagent PRs count toward
   the cap, and the swarm is sized to the remaining headroom (`min(5, 10 - open loop PRs)`) at
   spawn time, counting spawned-but-not-yet-opened subagents toward the cap, so parallel opening
-  cannot exceed it. With ten already open it opens no eleventh: it lands or closes one first,
-  and says so in the report;
+  cannot exceed it. The block never exceeds the host's subagent capacity (5): PR-owning
+  subagents are staffed first, one per open PR, and the issue swarm takes the remaining slots.
+  With ten already open it opens no eleventh: it lands or closes one first, and says so in the
+  report;
 - **delegate by default.** Issue implementations, PR ownership of the open PR branches
   (review-finding remediation — fix or evidence reply, thread reply + resolve, push, `/review` —
   review watching and merged-tree verification), audits and independent verification passes go to
@@ -222,7 +225,7 @@ touching anything. Cheap and read-only; five commands, not an audit:
 # need number, created date, opener login, labels and title for every issue, and `gh issue list`
 # alone would show the newest 30 and hide the rest.
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
-  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.user.login)\t\([.labels[].name]|join(","))\t\(.title)"' \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.user.login // "ghost")\t\([.labels[].name]|join(","))\t\(.title)"' \
   | sort -n
 # Same truncation trap as the backlog: `gh pr list` shows the newest 30 by default, so with a
 # busy repository the OLDEST pull request — the one whose findings have been waiting longest —
@@ -443,7 +446,9 @@ Loop-specific merge practice:
 
 A §5.2-qualified pull request is merged by the loop directly: never ask the operator whether to
 merge — the rules decide, and the loop acts. Merging is not the end of the pass: once
-`origin/main` CI is green after the merge, deploy merged main as the normal flow:
+`origin/main` CI is green after the merge, deploy merged main as the normal flow. If main CI was
+still running when the previous run ended, deploy the pending merged main at the start of the
+next run before any new merge:
 
 ```bash
 git -C "$HOME/oelala-hq/oelala-prd" fetch origin
@@ -458,7 +463,8 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage
 ```
 
 - Wait for `origin/main` CI to be green on the merge commit before deploying; if it is red,
-  report it and do not deploy.
+  report it and do not deploy. If CI is still running when the run ends, report the deploy as
+  pending and deploy the merged main at the start of the next run before any new merge.
 - Rebuild the frontend when frontend sources changed; restart `oelala-backend` and
   `oelala-frontend` when runtime code changed. Restart only those units — never restart
   unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
@@ -477,7 +483,7 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage
 # Complete records, not the newest 30 — a triage over a truncated backlog silently skips the issues
 # that have waited longest, which are the ones most likely to be stale or already fixed.
 gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&direction=asc&per_page=100" \
-  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.user.login)\t\([.labels[].name]|join(","))\t\(.title)"' \
+  --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.created_at[0:10])\t\(.user.login // "ghost")\t\([.labels[].name]|join(","))\t\(.title)"' \
   | sort -n
 ```
 
@@ -578,7 +584,7 @@ otherwise the log becomes unreadable:
 - blockers / operator decisions needed: <one line or "none">
 - deploy: <merged PR(s) + §5.3 deploy result (ff-only pull, frontend rebuild, service restarts,
   health/service/bundle verification), or "none this run" / "blocked: main CI red" /
-  "blocked: <failed deploy step>">
+  "blocked: <failed deploy step>" / "pending: main CI running">
 - operator follow-ups: <worker-image rebuilds, unusual restarts or other work left to the operator, or "none">
 ```
 
