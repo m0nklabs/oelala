@@ -273,6 +273,14 @@ When touching an area, read its detail-skill:
   `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
   mid-iteration failing iterator. Evidence: issue #354.
 
+- **Link-chain shortcut**: `_link_hits()` in `scripts/audit_legacy_references.py` skips the
+  `_link_chain()` walk only when the path resolves to its lexical spelling, is not itself a
+  symlink (a loop keeps `target` set) and has no `..` component — the kernel follows an earlier
+  link before `..` while `abspath()` collapses it, so `alias/../file` can still traverse the
+  tree. Evidence: issue #364. CI's Backend job runs Python 3.12 while the local backend venv is
+  3.14: 3.12 `resolve()` raises on a symlink loop and `_link_hits()` reports "could not be
+  resolved; NOT audited", whereas 3.14 returns the looped path and the chain walk hits the
+  traversal bound — tests pinning loop notes must accept both NOT-audited explanations.
 - **Duplicate OpenCV distributions**: `opencv-python` and `opencv-python-headless` (and the
   contrib variants) all install the same `cv2` module, so pinning two in one requirements file
   makes the effective build depend on installation order. `requirements.txt` keeps only
