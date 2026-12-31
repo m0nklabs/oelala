@@ -287,13 +287,7 @@ def _validate_sequence_chunk(item: Any) -> int:
             prompt = ""
     else:
         raise _invalid("Chunks must be durations or chunk objects.", "chunks")
-    if (
-        isinstance(duration, bool)
-        or not isinstance(duration, (int, float))
-        or not math.isfinite(float(duration))
-        or not float(duration).is_integer()
-        or not 1 <= int(duration) <= 15
-    ):
+    if not _valid_chunk_duration(duration):
         raise _invalid(
             "Chunk duration must be a whole number between 1 and 15 seconds.",
             "chunks",
@@ -305,6 +299,17 @@ def _validate_sequence_chunk(item: Any) -> int:
     if len(prompt) > MAX_CHUNK_PROMPT_CHARS:
         raise _invalid("Chunk prompts cannot exceed 32,000 characters.", "chunks")
     return int(duration)
+
+
+def _valid_chunk_duration(duration: Any) -> bool:
+    """Validate a 1-15 whole-second duration without widening huge ints to float."""
+    if isinstance(duration, bool):
+        return False
+    if isinstance(duration, int):
+        return 1 <= duration <= 15
+    if isinstance(duration, float):
+        return math.isfinite(duration) and duration.is_integer() and 1 <= duration <= 15
+    return False
 
 
 def _reject_missing_media_tag(text: str, label: str) -> None:

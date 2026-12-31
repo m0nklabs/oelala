@@ -1062,6 +1062,15 @@ def test_sequence_chunk_falsy_non_string_fields_are_rejected(chunk):
     assert "must be text" in raised.value.message
 
 
+@pytest.mark.parametrize("duration", [10**400, -(10**400)])
+def test_sequence_chunk_huge_integer_duration_is_rejected(duration):
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {"mode": "sequence", "brief": "x", "chunks": [duration]}
+        )
+    assert "duration" in raised.value.message.lower()
+
+
 def test_sequence_chunk_null_duration_falls_back_to_duration_s():
     normalized = validate_writer_request(
         {
@@ -1090,6 +1099,8 @@ def test_sequence_pipeline_chunk_parsing_rejects_falsy_non_strings():
         )[0]["duration"]
         == 5
     )
+    with pytest.raises(AssemblyError):
+        pipeline._sequence_chunks({**base, "chunks": [10**400]})
 
 
 def test_reference_brief_tags_are_validated_before_queueing():

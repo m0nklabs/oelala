@@ -30,7 +30,13 @@ from .media import (
     prepare_image,
     video_analysis_prompt,
 )
-from .modes import FIRST_FRAME_ROLES, LAST_FRAME_ROLES, MODES, ModeSpec
+from .modes import (
+    FIRST_FRAME_ROLES,
+    LAST_FRAME_ROLES,
+    MODES,
+    ModeSpec,
+    _valid_chunk_duration,
+)
 from .prompt_audit import audit_prompt, camera_structure_requested
 from .prompt_repair import (
     audit_failures,
@@ -668,12 +674,7 @@ def _sequence_chunks(normalized: dict[str, Any]) -> list[dict[str, Any]]:
             raise AssemblyError(
                 "INVALID_SEQUENCE", "Chunks must be durations or chunk objects."
             )
-        if (
-            isinstance(duration, bool)
-            or not isinstance(duration, (int, float))
-            or not float(duration).is_integer()
-            or not 1 <= int(duration) <= 15
-        ):
+        if not _valid_chunk_duration(duration):
             raise AssemblyError(
                 "INVALID_SEQUENCE",
                 "Chunk duration must be a whole number between 1 and 15 seconds.",

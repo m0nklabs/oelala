@@ -510,6 +510,34 @@ def test_generate_requires_the_queue(client, monkeypatch):
     assert response.status_code == 503
 
 
+def test_generate_prompt_writer_rejects_huge_chunk_duration(client, monkeypatch):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={"mode": "sequence", "brief": "x", "chunks": [10**400]},
+    )
+    assert response.status_code == 400
+    assert "duration" in response.json()["detail"].lower()
+
+
+def test_real_queue_accepts_prompt_writer_payload_without_input(client, monkeypatch):
+    from llm_queue import LLMQueueManager
+
+    manager = LLMQueueManager()
+    monkeypatch.setattr(app_module, "llm_queue_manager", manager)
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={"mode": "h3_video_t2va", "brief": "A baker opens his shop."},
+    )
+    assert response.status_code == 200
+    job = manager.get_job(response.json()["job_id"])
+    assert job is not None
+    assert job.request_data["task"] == "prompt_writer"
+    assert "input" not in job.request_data
+    assert job.status == "queued"
+
+
 def test_llm_job_endpoint_scopes_jobs_to_their_owner(client, monkeypatch):
     from llm_queue import LLMQueueManager
 
@@ -1287,3 +1315,29 @@ def test_factory_registers_caption_adapters_without_guardian_base(monkeypatch):
     with pytest.raises(RuntimeError) as raised:
         adapter._get_guardian()
     assert "GUARDIAN_BASE_URL" in str(raised.value)
+
+
+def test_factory_caption_adapter_is_callable_when_guardian_configured(monkeypatch):
+    monkeypatch.setenv("GUARDIAN_BASE_URL", "http://guardian.test.invalid:11434")
+    monkeypatch.delenv("GUARDIAN_BASE", raising=False)
+    from src.backend.generation.factory import create_registry
+
+    registry = create_registry()
+    adapter = registry.get("local-caption-image")
+    assert callable(adapter._get_guardian)
+    with pytest.raises(RuntimeError) as raised:
+        adapter._get_guardian()
+    assert "Guardian caption client" in str(raised.value)
+
+
+def test_media_loader_matches_the_real_storage_client_contract():
+    from storage_client import StorageClient
+
+    client = object.__new__(StorageClient)
+    client.get = lambda bucket, key: f"{bucket}/{key}".encode()
+    assert client.get_user_media("user-1", "images", "a.png") == (
+        b"users/user-1/images/a.png"
+    )
+    assert client.get_user_media("user-2", "videos", "clip.mp4") == (
+        b"users/user-2/videos/clip.mp4"
+    )
