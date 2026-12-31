@@ -585,10 +585,15 @@ describe('MyMediaTool picker uploads', () => {
     window.localStorage.setItem('oelala_media_type_filter', 'prompts')
     listUnifiedMediaMock.mockResolvedValue(emptyResponse)
 
-    render(<MyMediaTool filter="all" />)
+    // No filter prop: the saved gallery filter drives the component state, so the
+    // prompts -> all mapping in fetchMedia is what this test exercises.
+    render(<MyMediaTool />)
 
     await waitFor(() =>
       expect(listUnifiedMediaMock).toHaveBeenCalledWith('all', 'all', {})
+    )
+    expect(screen.getByRole('combobox', { name: 'Media type' }).value).toBe(
+      'prompts'
     )
   })
 
