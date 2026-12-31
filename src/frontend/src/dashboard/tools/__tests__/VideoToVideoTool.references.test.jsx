@@ -799,6 +799,9 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
 
     const checkpoint = screen.getByLabelText('MiniMax-H3 checkpoint')
+    const checkpointLabel = container.querySelector('label[for="h3-checkpoint"]')
+    expect(checkpointLabel).toBeTruthy()
+    expect(checkpointLabel.textContent).toBe('Checkpoint')
     expect(checkpoint.value).toBe('eros_int8_turbo')
     expect(screen.getByText(/NSFW finetune trained for reference inputs/)).toBeTruthy()
 
@@ -819,6 +822,7 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     addFiles(container, 'image/png,image/jpeg,image/webp', images(1))
 
     expect(screen.queryByLabelText('MiniMax-H3 checkpoint')).toBeNull()
+    expect(container.querySelector('label[for="h3-checkpoint"]')).toBeNull()
     expect(
       screen.getByText(/Local mode always runs the official weights/i)
     ).toBeTruthy()

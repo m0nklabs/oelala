@@ -37,6 +37,23 @@ describe('CompactIconButton', () => {
     expect(button.getAttribute('aria-pressed')).toBe('true')
     expect(button.disabled).toBe(true)
   })
+
+  it('resolves a call-site title without letting rest props override button semantics', () => {
+    render(
+      <CompactIconButton
+        icon={Trash2}
+        label="Clear stack"
+        tooltip="Tooltip prop"
+        title="Call-site title"
+        type="submit"
+        aria-label="Forged label"
+      />
+    )
+    const button = screen.getByRole('button', { name: 'Clear stack' })
+
+    expect(button.title).toBe('Call-site title')
+    expect(button.type).toBe('button')
+  })
 })
 
 describe('CompactCard', () => {

@@ -2721,7 +2721,7 @@ export default function VideoToVideoTool({
 
         <CompactField
           label="Checkpoint"
-          htmlFor="h3-checkpoint"
+          htmlFor={modelMode === 'cloud' ? 'h3-checkpoint' : undefined}
           tooltip="Checkpoint used for cloud Reference-to-Video. Community finetunes are downloaded on demand by the cloud worker; local mode uses the official weights."
         >
           {modelMode === 'cloud' ? (
