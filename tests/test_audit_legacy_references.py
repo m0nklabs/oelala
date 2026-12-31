@@ -7511,6 +7511,27 @@ def test_repo_pointer_scan_uses_git_inventory_without_tree_walk(
     ), hits
 
 
+def test_a_binary_pointer_file_hit_is_not_lost_when_git_grep_skips_it(tmp_path):
+    """`git grep -I` skips NUL-containing files; the pointer pass must still report the hit."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    pointer = repo / "local.pth"
+    pointer.write_bytes(str(oldtree).encode() + b"\x00src\n")
+    _git(repo, "add", "local.pth")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(pointer)
+        and str(oldtree) in hit["text"]
+        for hit in report["repos"]
+    ), report
+
+
 def test_untracked_ignored_repo_pointer_file_is_still_inspected(tmp_path):
     old = tmp_path / "old-checkout"
     media = old / "media"

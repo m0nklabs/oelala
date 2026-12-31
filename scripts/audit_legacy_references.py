@@ -442,6 +442,10 @@ MAX_GITFILE_BYTES = 4096
 #: configuration with huge comments is otherwise an unbounded read; past this the parse is partial.
 MAX_METADATA_BYTES = 2 * 1024 * 1024
 
+#: Bytes Git's ``grep -I`` probes for a NUL when classifying a file as binary. A pointer file
+#: skipped by the literal grep must still report its literal hit through the pointer pass.
+GIT_BINARY_PROBE_BYTES = 8000
+
 #: Legitimate ``direct_url.json`` payloads nest a handful of levels; deeper JSON is malformed data.
 MAX_DIRECT_URL_DEPTH = 256
 
@@ -2714,6 +2718,12 @@ def _scan_pointer_file(
         )
         return hits
     text = raw.decode("utf-8", "ignore")
+    # `git grep` runs with `-I`, so it skips a file it classifies as binary (a NUL in the first
+    # 8000 bytes). Outside POINTER_DIR_NAMES the literal file scan normally reports raw matches
+    # and this pass suppresses them to avoid duplicates; for a binary pointer file that
+    # assumption is false, so report the literal match here instead of losing it.
+    if b"\x00" in raw[:GIT_BINARY_PROBE_BYTES]:
+        include_literal = True
     lines = text.splitlines()
     for number, line in enumerate(lines, start=1):
         stripped = line.strip()
