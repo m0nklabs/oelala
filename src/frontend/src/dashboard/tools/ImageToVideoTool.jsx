@@ -178,7 +178,7 @@ const I2V_DEFAULT_SETTINGS = {
   h3Quality: '0.98',
   h3Variant: 'eros',
   h3QualityMode: 'draft',
-  steps: 6,
+  steps: 20,
   cfg: 1.0,
   seed: -1,
   cameraMotion: '',
@@ -215,7 +215,20 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
     if (s.cfg !== undefined) setCfg(s.cfg)
     if (s.seed !== undefined) setSeed(s.seed)
     if (s.cameraMotion !== undefined) setCameraMotion(s.cameraMotion)
-    if (s.loraConfigs !== undefined) setLoraConfigs(s.loraConfigs)
+    if (s.loraConfigs !== undefined) {
+      const restoredMode = s.modelMode
+        ? (RETIRED_WAN22_MODES.has(s.modelMode) ? 'minimax_h3' : s.modelMode)
+        : null
+      // Mode switches clear LoRAs; a restored H3 profile keeps only
+      // minimax-h3 entries so stale Wan/LTX paths cannot take slots or be sent.
+      setLoraConfigs(
+        restoredMode && isH3Mode(restoredMode)
+          ? s.loraConfigs.filter(
+              (lora) => lora && typeof lora.name === 'string' && lora.name.startsWith('minimax-h3/')
+            )
+          : s.loraConfigs
+      )
+    }
     if (s.postUpscale !== undefined) setPostUpscale(s.postUpscale)
     if (s.postUpscaleScale !== undefined) setPostUpscaleScale(s.postUpscaleScale)
     if (s.postInterpolate !== undefined) setPostInterpolate(s.postInterpolate)
@@ -272,9 +285,10 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
   const [h3Quality, setH3Quality] = useState('0.98')
   const [h3Variant, setH3Variant] = useState('eros')
   const [h3QualityMode, setH3QualityMode] = useState('draft')
-  const [steps, setSteps] = useState(6)
+  const [steps, setSteps] = useState(20)
   const [cfg, setCfg] = useState(1.0)
   const [seed, setSeed] = useState(-1)
+  const [h3SeedDraft, setH3SeedDraft] = useState('-1')
   const [showAdvanced, setShowAdvanced] = useState(false)  // Sampling settings collapsed by default
 
   useEffect(() => {
@@ -283,6 +297,22 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
       setComputeTarget(desiredComputeTarget)
     }
   }, [modelMode, computeTarget])
+
+  // MiniMax-H3 adapters require steps in [8, 50]; clamp legacy saved profiles
+  // (e.g. a stored 6) so the H3 range input, state and payload agree. LTX keeps
+  // its own 1-30 steps range and is not clamped here.
+  useEffect(() => {
+    if (!isH3Mode(modelMode)) return
+    const parsed = Number(steps)
+    const clamped = Math.min(50, Math.max(8, Number.isFinite(parsed) ? Math.round(parsed) : 20))
+    if (clamped !== steps) setSteps(clamped)
+  }, [modelMode, steps])
+
+  // The H3 seed input edits a text draft so clearing/cutting the field is
+  // possible; only valid numbers update seed, and blur restores the last value.
+  useEffect(() => {
+    setH3SeedDraft(String(seed))
+  }, [seed])
 
   // Camera motion preset
   const [cameraMotion, setCameraMotion] = useState('')
@@ -1016,8 +1046,11 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
         }
       }
 
-      // Add LoRAs
-      if (loraConfigs.length > 0) {
+      // Add LoRAs — H3 drops untouched (empty-name) slots; LTX stays unchanged.
+      if (isH3Mode(modelMode)) {
+        const h3Loras = loraConfigs.filter((lora) => lora.name)
+        if (h3Loras.length > 0) reqPayload.loras = h3Loras
+      } else if (loraConfigs.length > 0) {
         reqPayload.loras = loraConfigs
       }
 
@@ -2371,6 +2404,219 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
           </div>
         )}
 
+
+        {/* Advanced Settings for MiniMax-H3 — steps, seed and single-stage LoRA */}
+        {isH3Mode(modelMode) && (
+          <div style={{
+            backgroundColor: 'var(--bg-tertiary)',
+            padding: '16px',
+            borderRadius: '8px',
+            marginTop: '8px'
+          }}>
+            <div
+              onClick={() => setShowAdvanced(!showAdvanced)}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                cursor: 'pointer'
+              }}
+            >
+              <div style={{
+                fontSize: '0.9rem',
+                fontWeight: 600,
+                color: 'var(--text-primary)'
+              }}>
+                🎥 MiniMax H3 Settings
+              </div>
+              <span style={{ opacity: 0.5, fontSize: '0.8rem' }}>{showAdvanced ? '▼' : '▶'}</span>
+            </div>
+
+            {showAdvanced && (
+              <div style={{ marginTop: '12px' }}>
+                {/* Steps */}
+                <div className="form-group" style={{ marginBottom: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                    <label className="grok-section-label">Sampling Steps <InfoTooltip text="Number of denoising steps (simple schedule). The base model is tuned for 20; the official template uses 20. Fewer steps = faster but softer, more = sharper but slower." /></label>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{steps}</span>
+                  </div>
+                  <input
+                    aria-label="Sampling steps"
+                    type="range" min="8" max="50" step="1"
+                    value={steps}
+                    onChange={(e) => setSteps(parseInt(e.target.value, 10))}
+                    style={{ width: '100%', cursor: 'pointer' }}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                    <span>8 (snel)</span><span>20 (rec)</span><span>50 (kwaliteit)</span>
+                  </div>
+                </div>
+
+                {/* Seed */}
+                <div className="form-group" style={{ marginBottom: '16px' }}>
+                  <label className="grok-section-label">Seed <InfoTooltip text="Random seed for reproducibility. Use -1 for random each time. Set a specific number to reproduce the exact same result." /></label>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input
+                      aria-label="Seed"
+                      type="number" value={h3SeedDraft}
+                      onChange={(e) => {
+                        const value = e.target.value
+                        setH3SeedDraft(value)
+                        const parsed = parseInt(value, 10)
+                        if (!Number.isNaN(parsed)) setSeed(parsed)
+                      }}
+                      onBlur={() => setH3SeedDraft(String(seed))}
+                      placeholder="-1 for random"
+                      style={{
+                        flex: 1, padding: '8px 12px',
+                        backgroundColor: 'var(--bg-secondary)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.9rem'
+                      }}
+                    />
+                    <button
+                      className="btn ghost sm"
+                      onClick={() => { setSeed(-1); setH3SeedDraft('-1') }}
+                      style={{ whiteSpace: 'nowrap' }}
+                    >Random</button>
+                  </div>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                    -1 = random seed each generation
+                  </div>
+                </div>
+
+                {/* LoRA Stack — single-stage (cloud worker downloads LoRAs, the
+                    local adapter uploads them to the Windows-PC ComfyUI) */}
+                <div style={{
+                  marginTop: '4px',
+                  paddingTop: '12px',
+                  borderTop: '1px solid var(--border-color)'
+                }}>
+                  <div
+                    onClick={() => setShowLoraPanel(!showLoraPanel)}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                      marginBottom: showLoraPanel ? '12px' : 0
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>🎨 LoRA Stack</span>
+                      {loraConfigs.some((lora) => lora.name) && (
+                        <span style={{
+                          fontSize: '0.7rem',
+                          padding: '2px 6px',
+                          backgroundColor: 'rgba(var(--accent-rgb), 0.2)',
+                          borderRadius: '10px',
+                          color: 'var(--accent-color)'
+                        }}>
+                          {loraConfigs.filter((lora) => lora.name).length} active
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ opacity: 0.5, fontSize: '0.8rem' }}>{showLoraPanel ? '▼' : '▶'}</span>
+                  </div>
+
+                  {showLoraPanel && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {loraConfigs.map((config, idx) => (
+                        <div key={idx} style={{
+                          padding: '10px',
+                          backgroundColor: 'var(--bg-secondary)',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-color)'
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                            <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>LoRA #{idx + 1}</span>
+                            <button
+                              onClick={() => setLoraConfigs(loraConfigs.filter((_, i) => i !== idx))}
+                              style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '0.75rem' }}
+                            >✕ Remove</button>
+                          </div>
+
+                          {/* Single LoRA selector — H3 is a single-stage model */}
+                          <div style={{ marginBottom: '8px' }}>
+                            <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>LoRA</label>
+                            <select
+                              aria-label={`H3 LoRA ${idx + 1}`}
+                              value={config.name || ''}
+                              onChange={(e) => {
+                                const nc = [...loraConfigs]
+                                nc[idx] = { ...config, name: e.target.value }
+                                setLoraConfigs(nc)
+                              }}
+                              style={{ width: '100%', padding: '6px 10px', backgroundColor: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '4px', color: 'var(--text-primary)', fontSize: '0.8rem' }}
+                            >
+                              <option value="">None</option>
+                              {filteredLoras.by_category && Object.keys(filteredLoras.by_category).sort().map((category) => (
+                                <optgroup key={category} label={category === 'root' ? 'Root' : category}>
+                                  {filteredLoras.by_category[category].map((lora) => (
+                                    <option key={lora.path} value={lora.path}>{lora.name} ({lora.size_mb}MB)</option>
+                                  ))}
+                                </optgroup>
+                              ))}
+                            </select>
+                          </div>
+
+                          {/* Strength */}
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                              <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Strength</label>
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{(config.strength ?? 1.0).toFixed(2)}</span>
+                            </div>
+                            <input
+                              aria-label={`H3 LoRA ${idx + 1} strength`}
+                              type="range" min="0" max="2" step="0.05" value={config.strength ?? 1.0}
+                              onChange={(e) => { const nc = [...loraConfigs]; nc[idx] = { ...config, strength: parseFloat(e.target.value) }; setLoraConfigs(nc) }}
+                              style={{ width: '100%' }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+
+                      <button
+                        disabled={loraConfigs.length >= 5}
+                        title={loraConfigs.length >= 5 ? 'Maximum of 5 H3 LoRAs' : undefined}
+                        onClick={() => { if (loraConfigs.length < 5) setLoraConfigs([...loraConfigs, { name: '', strength: 1.0 }]) }}
+                        style={{
+                          padding: '8px',
+                          backgroundColor: 'transparent',
+                          border: '1px dashed var(--border-color)',
+                          borderRadius: '6px',
+                          color: 'var(--text-secondary)',
+                          cursor: loraConfigs.length >= 5 ? 'not-allowed' : 'pointer',
+                          opacity: loraConfigs.length >= 5 ? 0.5 : 1,
+                          fontSize: '0.85rem'
+                        }}
+                      >+ Add LoRA</button>
+
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                        💡 Single-stage model — one LoRA selector per slot. Max 5 LoRA's.
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Download/upload note */}
+                <div style={{
+                  marginTop: '16px',
+                  padding: '10px 12px',
+                  backgroundColor: 'rgba(34, 211, 238, 0.08)',
+                  borderRadius: '6px',
+                  border: '1px solid rgba(34, 211, 238, 0.2)',
+                  fontSize: '0.75rem',
+                  color: 'var(--text-muted)'
+                }}>
+                  {modelMode === 'minimax_h3_local'
+                    ? '🪟 MiniMax H3 draait lokaal op je Windows-PC ComfyUI • 24 fps • native stereo audio • LoRA′s worden automatisch geüpload naar die server'
+                    : '💰 MiniMax H3 draait op de RunPod 80GB+ worker • 24 fps • native stereo audio • LoRA′s worden automatisch naar de worker gedownload'}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Advanced Settings for LTX-2.3 — single-stage LoRA */}
         {modelMode === 'ltx2' && (

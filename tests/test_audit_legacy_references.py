@@ -5872,6 +5872,55 @@ def test_tilde_user_spellings_are_derived_for_home_roots():
     )
 
 
+def test_repeated_tuple_needle_matches_use_the_cached_expansion():
+    cache = audit._expand_tuple_needle_with_homes
+    cache.cache_clear()
+    needles = audit._expand_needle(NEEDLE)
+    try:
+        assert audit._matches(f"WorkingDirectory={NEEDLE}/bin", needles)
+        first = cache.cache_info()
+        assert first.misses == 1
+        assert first.hits == 0
+
+        assert audit._matches(f"ExecStart=-{NEEDLE}/app", needles)
+        second = cache.cache_info()
+        assert second.misses == 1
+        assert second.hits == 1
+    finally:
+        cache.cache_clear()
+
+
+def test_tuple_needle_cache_is_keyed_on_the_home_roots(tmp_path, monkeypatch):
+    home_alpha = tmp_path / "home-alpha"
+    home_beta = tmp_path / "home-beta"
+    home_alpha.mkdir()
+    home_beta.mkdir()
+    needle = (str(home_alpha / "oelala"),)
+    cache = audit._expand_tuple_needle_with_homes
+    cache.cache_clear()
+    monkeypatch.setattr(audit, "_AUDITED_HOME", "")
+    try:
+        monkeypatch.setenv("HOME", str(home_alpha))
+        assert audit._matches("WorkingDirectory=~/oelala/bin", needle)
+        first = cache.cache_info()
+        assert first.misses == 1
+        assert first.hits == 0
+
+        monkeypatch.setenv("HOME", str(home_beta))
+        assert not audit._matches("WorkingDirectory=~/oelala/bin", needle)
+        second = cache.cache_info()
+        assert second.misses == 2
+        assert second.hits == 0
+
+        monkeypatch.setenv("HOME", str(home_alpha))
+        assert audit._matches("ExecStart=~/oelala/bin/app", needle)
+        third = cache.cache_info()
+        assert third.misses == 2
+        assert third.hits == 1
+    finally:
+        cache.cache_clear()
+
+
 def test_a_tilde_user_crontab_reference_is_reported():
     home = "/home/alice"
     old = home + "/oelala"

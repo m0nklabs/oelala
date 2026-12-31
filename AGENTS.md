@@ -352,6 +352,10 @@ When touching an area, read its detail-skill:
   the file always lands in the uploader's own library. `svg` stays out of both allowlists:
   `/user/media` serves it inline without `nosniff`.
   Evidence: issue #401, PR #405, 2026-12-30.
+- **Changelog fragment newline**: every new `changelog/*.md` fragment must end with a trailing
+  newline; the pre-commit `end-of-file-fixer` hook rewrites the file and fails CI otherwise.
+  Check `tail -c1 file | od -c` before pushing. Evidence: PR #416 and PR #431 pre-commit
+  failures, 2026-12-31.
 
 ## Maintenance
 

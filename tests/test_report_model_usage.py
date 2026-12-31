@@ -331,6 +331,11 @@ def test_overlapping_roots_are_not_counted_twice(tmp_path):
     expected = _allocated(models / "a.safetensors") + _allocated(models / "sub" / "b.safetensors")
     assert once["total_bytes"] == twice["total_bytes"] == expected
     assert len(twice["unreferenced"]) == 2
+    assert [entry["reclaimable"] for entry in twice["unreferenced"]] == [
+        _allocated(models / "a.safetensors"),
+        _allocated(models / "sub" / "b.safetensors"),
+    ]
+    assert all("nlink" not in entry for entry in twice["unreferenced"])
 
 
 def test_a_symlinked_model_directory_is_reported_not_silently_skipped(tmp_path):
@@ -1182,10 +1187,14 @@ def test_hardlinked_unreferenced_alias_is_listed_but_reclaims_nothing(tmp_path):
     assert result["total_bytes"] == _allocated(used)
     assert result["unreferenced"][0]["size"] == 100
     assert result["unreferenced"][0]["reclaimable"] == 0
+    assert result["unreferenced"][0]["nlink"] == 2
+    assert result["unreferenced"][0]["shared_with"] == [str(used)]
+    assert result["by_workflow"][0]["nlink"] == 2
+    assert result["by_workflow"][0]["shared_with"] == [str(alias)]
 
 
 def test_two_unreferenced_hardlinks_count_their_data_once(tmp_path):
-    """Deleting both unreferenced links frees one inode's data, not twice."""
+    """Two unreferenced hard links: no single link is credited with freeing the inode's data."""
     models = tmp_path / "models"
     first = _write(models / "first.safetensors", "x" * 60)
     second = models / "second.safetensors"
@@ -1199,7 +1208,58 @@ def test_two_unreferenced_hardlinks_count_their_data_once(tmp_path):
     ]
     assert result["bytes"]["none"] == _allocated(first)
     assert result["total_bytes"] == _allocated(first)
-    assert sum(entry["reclaimable"] for entry in result["unreferenced"]) == _allocated(first)
+    assert [entry["reclaimable"] for entry in result["unreferenced"]] == [0, 0]
+    assert [entry["nlink"] for entry in result["unreferenced"]] == [2, 2]
+    assert [entry["shared_with"] for entry in result["unreferenced"]] == [
+        [str(second)],
+        [str(first)],
+    ]
+    for entry in result["unreferenced"]:
+        assert set(entry) == {
+            "path",
+            "size",
+            "allocated",
+            "reclaimable",
+            "nlink",
+            "shared_with",
+        }
+
+
+def test_deleting_one_unreferenced_hardlink_frees_nothing_until_the_last_link(tmp_path):
+    """One surviving link still owns the inode's data; only removing the last link reclaims it."""
+    models = tmp_path / "models"
+    first = _write(models / "first.safetensors", "x" * 60)
+    second = models / "second.safetensors"
+    os.link(first, second)
+    allocated = _allocated(first)
+    before = report.classify([models], set(), set())
+
+    os.unlink(first)
+    after = report.classify([models], set(), set())
+
+    assert [entry["reclaimable"] for entry in before["unreferenced"]] == [0, 0]
+    assert [Path(entry["path"]).name for entry in after["unreferenced"]] == [
+        "second.safetensors"
+    ]
+    assert before["bytes"]["none"] == allocated
+    assert after["bytes"]["none"] == allocated
+    assert after["total_bytes"] == allocated
+    entry = after["unreferenced"][0]
+    assert entry["reclaimable"] == allocated
+    assert set(entry) == {"path", "size", "allocated", "reclaimable"}
+
+
+def test_single_link_unreferenced_entry_keeps_its_json_shape(tmp_path):
+    """Single-link inodes behave exactly as before: no link metadata, full reclaimable."""
+    models = tmp_path / "models"
+    weight = _write(models / "weight.safetensors", "x" * 40)
+
+    result = report.classify([models], set(), set())
+
+    entry = result["unreferenced"][0]
+    assert set(entry) == {"path", "size", "allocated", "reclaimable"}
+    assert entry["reclaimable"] == _allocated(weight)
+    assert result["bytes"]["none"] == _allocated(weight)
 
 
 def test_unreferenced_weight_with_external_hardlink_reclaims_nothing(tmp_path):
@@ -1212,7 +1272,10 @@ def test_unreferenced_weight_with_external_hardlink_reclaims_nothing(tmp_path):
 
     assert [Path(entry["path"]).name for entry in result["unreferenced"]] == ["inside.safetensors"]
     assert result["bytes"]["none"] == 0
-    assert result["unreferenced"][0]["reclaimable"] == 0
+    entry = result["unreferenced"][0]
+    assert entry["reclaimable"] == 0
+    assert entry["nlink"] == 2
+    assert entry["shared_with"] == []
     assert result["total_bytes"] == _allocated(inside)
 
 
@@ -1716,13 +1779,13 @@ def test_sparse_weight_reclaims_allocated_bytes_not_logical_size(tmp_path):
     assert result["total_logical_bytes"] == 8 * 1024 * 1024
 
 
-def _run_human_report(tmp_path, models):
+def _run_human_report(tmp_path, models, *extra_args):
     workflows = tmp_path / "workflows"
-    workflows.mkdir()
+    workflows.mkdir(exist_ok=True)
     code = tmp_path / "code"
-    code.mkdir()
+    code.mkdir(exist_ok=True)
     registry = tmp_path / "registry"
-    registry.mkdir()
+    registry.mkdir(exist_ok=True)
     return report.main(
         [
             "--models-root",
@@ -1733,6 +1796,7 @@ def _run_human_report(tmp_path, models):
             str(code),
             "--registry",
             str(registry),
+            *extra_args,
         ]
     )
 
@@ -1754,25 +1818,104 @@ def test_human_summary_omits_reclaim_note_for_ordinary_sub_gb_entry(tmp_path, ca
     assert "0.0 GB" not in out
 
 
-def test_human_summary_keeps_reclaim_note_when_hardlink_reclaimable_is_below_allocated(
+def test_human_summary_lists_hardlink_group_and_frees_bytes_only_when_all_links_removed(
     tmp_path, capsys
 ):
-    """A hard-linked entry that frees less than its allocated bytes keeps the reclaim note."""
+    """Two unreferenced hard links: list both paths and state the all-links condition."""
     models = tmp_path / "models"
     first = models / "first.safetensors"
     first.parent.mkdir(parents=True)
     first.write_bytes(b"x" * (2 * 1024 * 1024 + 123))
     second = models / "second.safetensors"
     os.link(first, second)
+    allocated = _allocated(first)
 
     status = _run_human_report(tmp_path, models)
     out = capsys.readouterr().out
 
     assert status == 0
+    lines = [
+        line
+        for line in out.splitlines()
+        if "first.safetensors" in line or "second.safetensors" in line
+    ]
+    assert len(lines) == 1
+    line = lines[0]
+    assert f"{report._gb(allocated)}  {first} + {second}" in line
+    assert "shared inode, 2 hard links: freed only when all 2 links are removed" in line
+    # Neither path is presented by itself as reclaimable.
+    assert f"  {report._gb(allocated)}  {first}\n" not in out
+    assert f"  {report._gb(allocated)}  {second}\n" not in out
+    assert "reclaimable" not in line
+
+
+def test_human_summary_ranks_shared_group_by_group_bytes_not_per_link_zero(
+    tmp_path, capsys
+):
+    """A reclaimable shared inode must outrank a smaller single file in the top list."""
+    models = tmp_path / "models"
+    first = models / "first.safetensors"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(b"x" * (2 * 1024 * 1024 + 123))
+    second = models / "second.safetensors"
+    os.link(first, second)
+    _write(models / "small.safetensors", "y" * 100)
+
+    status = _run_human_report(tmp_path, models, "--top", "1")
+    out = capsys.readouterr().out
+
+    assert status == 0
+    assert str(first) in out and str(second) in out
+    assert "small.safetensors" not in out
+
+
+def test_human_summary_does_not_group_hardlinks_with_a_referenced_sibling(
+    tmp_path, capsys
+):
+    """A referenced hard link protects the inode: the unreferenced alias frees nothing."""
+    models = tmp_path / "models"
+    used = models / "used.safetensors"
+    used.parent.mkdir(parents=True)
+    used.write_bytes(b"x" * (2 * 1024 * 1024 + 123))
+    alias = models / "alias.safetensors"
+    os.link(used, alias)
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    _write(workflows / "wf.json", '{"ckpt": "used.safetensors"}')
+
+    status = _run_human_report(tmp_path, models)
+    out = capsys.readouterr().out
+
+    assert status == 0
+    assert "shared inode" not in out
+    assert "freed only when" not in out
+    alias_line = next(line for line in out.splitlines() if "alias.safetensors" in line)
+    assert "reclaimable 0.0 MB" in alias_line
+    assert "used.safetensors" not in alias_line
+
+
+def test_human_summary_does_not_group_hardlinks_with_a_link_outside_the_roots(
+    tmp_path, capsys
+):
+    """A link outside the scanned roots survives pruning: the scanned pair frees nothing."""
+    models = tmp_path / "models"
+    first = models / "first.safetensors"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(b"x" * (2 * 1024 * 1024 + 123))
+    second = models / "second.safetensors"
+    os.link(first, second)
+    os.link(first, tmp_path / "outside.safetensors")
+
+    status = _run_human_report(tmp_path, models)
+    out = capsys.readouterr().out
+
+    assert status == 0
+    assert "shared inode" not in out
     first_line = next(line for line in out.splitlines() if "first.safetensors" in line)
     second_line = next(line for line in out.splitlines() if "second.safetensors" in line)
-    assert "reclaimable" not in first_line
-    assert "(file 2.0 MB, reclaimable 0.0 MB)" in second_line
+    assert "reclaimable 0.0 MB" in first_line
+    assert "reclaimable 0.0 MB" in second_line
+    assert "referenced nowhere       : 0.0 MB" in out
 
 
 def test_human_summary_omits_reclaim_note_for_sparse_entry(tmp_path, capsys):
