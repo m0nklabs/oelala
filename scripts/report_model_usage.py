@@ -249,7 +249,13 @@ def _claim_symlink_size(described, seen_files: set[tuple[int, int] | str]):
         except OSError:
             info = None
         if info is not None and stat.S_ISREG(info.st_mode):
-            key = _file_key(info.st_dev, info.st_ino, target)
+            real = target
+            if not info.st_ino:
+                try:
+                    real = str(Path(target).resolve())
+                except (OSError, RuntimeError):
+                    real = target
+            key = _file_key(info.st_dev, info.st_ino, real)
         else:
             key = target
         if key in seen_files:
@@ -877,7 +883,7 @@ def _weight_inventory(
         try:
             resolved = str(path.resolve())
         except (OSError, RuntimeError):
-            continue
+            resolved = str(path)
         seen_linked_files.add(_file_key(dev, ino, resolved))
 
     seen_linked_dirs: set[str] = set()
