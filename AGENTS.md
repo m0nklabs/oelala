@@ -262,12 +262,15 @@ When touching an area, read its detail-skill:
 - **H3 per-scene reference media**: a scene's `input_images`/`input_videos`/`input_audios` are
   tri-state per field — `None` inherits the sequence-level list, a list overrides that kind for
   the scene (`[]` explicitly uses none). Resolve the effective set with
-  `resolve_h3_sequence_scene_references` (normalizes and enforces the R2V limits); validate it
-  per scene in `validate_h3_sequence_request`, and resolve it again in `_run_h3_sequence` and
-  `_h3_sequence_estimate_credits`. Never persist references in sequence state: regeneration
-  still takes the client's resupplied effective references. The frontend omits per-scene fields
-  for inheriting scenes, copies the shared media on override, and guards regeneration with the
-  scene's effective references.
+  `resolve_h3_sequence_scene_references` (normalizes and enforces the R2V limits and visual
+  requirement on the effective set); validate it per scene in `validate_h3_sequence_request`
+  (the shared set is limit-checked with `require_visual=False`, so all-override sequences without
+  shared media are valid), and resolve it again in `_run_h3_sequence` and
+  `_h3_sequence_estimate_credits`. The combined request payload (shared set plus all per-scene
+  supplied media) is capped at `H3_REFERENCE_MAX_TOTAL_BYTES`. Never persist references in
+  sequence state: regeneration still takes the client's resupplied effective references. The
+  frontend omits per-scene fields for inheriting scenes, copies the shared media on override,
+  and guards submit and regeneration with the scene's effective references.
   Evidence: PR #404, 2026-12-30.
 
 - **Directory listing errors**: `os.scandir()` can raise `OSError` while advancing the iterator,

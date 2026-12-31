@@ -15,3 +15,5 @@
 - Sequence per-scene media lookups map submitted editor scenes by id, so shortening the editor list cannot shift another scene's override, and the sequence result card shows a restored-sequence notice to re-add shared or per-scene references before regenerating after a page refresh.
 - A batch of My Creations picks for one scene accumulates per-kind limit/format messages so a later kind that fits cannot clear an earlier rejection, and download warnings are appended without clobbering them.
 - Legacy singular `input_video` / `input_audio` aliases on a sequence scene now override that reference kind for the scene instead of being appended to the inherited shared list.
+- Sequences whose scenes all override their own media are accepted without shared references: the shared set is limit-checked without the visual requirement, which is enforced on each scene's effective references, and the frontend sequence guard counts per-scene overrides.
+- A sequence request's combined reference payload (shared set plus all per-scene overrides) shares the existing `H3_REFERENCE_MAX_TOTAL_BYTES` budget, bounding request size amplification.

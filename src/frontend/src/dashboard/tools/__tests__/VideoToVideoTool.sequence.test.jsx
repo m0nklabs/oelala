@@ -652,6 +652,32 @@ const addGlobalLora = async (loraPath) => {
         expect(postBodies[0].scenes[1].continue_from_previous_frame).toBeNull()
       })
 
+      it('enables and submits a sequence whose scenes all override media without shared references', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 1'))
+        addSceneImage(container, 1, 'scene1.png')
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fillScenePrompts()
+
+        const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+        expect(generate.disabled).toBe(false)
+        fireEvent.click(generate)
+
+        await waitFor(() => expect(postBodies).toHaveLength(1))
+        const body = postBodies[0]
+        expect(body.input_images).toEqual([])
+        expect(body.input_videos).toEqual([])
+        expect(body.input_audios).toEqual([])
+        expect(body.scenes[0].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+        expect(body.scenes[1].input_images).toEqual([
+          `data:image/png;base64,${btoa('scene-img')}`,
+        ])
+      })
+
       it('gives the first scene no continuity control and only a muted note', () => {
         const { container } = render(<VideoToVideoTool />)
         addImage(container)

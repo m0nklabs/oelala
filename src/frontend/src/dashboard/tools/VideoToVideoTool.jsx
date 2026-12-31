@@ -563,8 +563,16 @@ export default function VideoToVideoTool({
     !busy &&
     !sequenceActive &&
     !regeneratingScene
+  const sequenceHasVisualReferences = scenes.every((scene) => {
+    const refs = scene.references ?? {
+      images: refImages,
+      videos: refVideos,
+      audios: refAudios,
+    }
+    return refs.images.length + refs.videos.length > 0
+  })
   const canSubmitSequence =
-    hasVisualReference &&
+    (hasVisualReference || sequenceHasVisualReferences) &&
     !referenceLimitExceeded &&
     !busy &&
     !sequenceActive &&
@@ -1465,10 +1473,6 @@ export default function VideoToVideoTool({
     if (busy || submittingRef.current || sequenceActive) return
     if (!user) {
       requestLogin('Log in to generate videos')
-      return
-    }
-    if (!hasVisualReference) {
-      setError('Add at least one reference image or video')
       return
     }
     if (referenceLimitExceeded) {

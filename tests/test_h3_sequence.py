@@ -307,6 +307,77 @@ def test_validate_sequence_request_accepts_per_scene_reference_media():
         assert "input_audios" not in scene
 
 
+def test_validate_sequence_request_accepts_all_overrides_without_shared_media():
+    req = _request(
+        input_images=[],
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one", duration_seconds=5, input_images=[_image(1)]
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene two",
+                duration_seconds=5,
+                input_videos=["data:video/mp4;base64,BBBB"],
+            ),
+        ],
+    )
+    images, videos, audios, scenes = validate_h3_sequence_request(req)
+    assert images == []
+    assert videos == []
+    assert audios == []
+    assert len(scenes) == 2
+
+    # A scene that inherits the empty shared set still fails with its index.
+    with pytest.raises(ValueError, match=r"Scene 1: .*image or video"):
+        validate_h3_sequence_request(
+            _request(
+                input_images=[],
+                scenes=[
+                    H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+                    H3SequenceSceneInput(
+                        prompt="Scene two",
+                        duration_seconds=5,
+                        input_images=[_image(1)],
+                    ),
+                ],
+            )
+        )
+
+
+def test_validate_sequence_request_caps_aggregate_reference_bytes(monkeypatch):
+    monkeypatch.setenv("H3_REFERENCE_MAX_TOTAL_BYTES", "200")
+    shared_image = "data:image/png;base64," + "A" * 60
+    scene_image = "data:image/png;base64," + "B" * 60
+
+    ok_req = _request(
+        input_images=[shared_image],
+        scenes=[
+            H3SequenceSceneInput(prompt="Scene one", duration_seconds=5),
+            H3SequenceSceneInput(
+                prompt="Scene two", duration_seconds=5, input_images=[scene_image]
+            ),
+        ],
+    )
+    assert validate_h3_sequence_request(ok_req)[0] == [shared_image]
+
+    too_big_req = _request(
+        input_images=[shared_image],
+        scenes=[
+            H3SequenceSceneInput(
+                prompt="Scene one", duration_seconds=5, input_images=[scene_image]
+            ),
+            H3SequenceSceneInput(
+                prompt="Scene two", duration_seconds=5, input_images=[scene_image]
+            ),
+        ],
+    )
+    with pytest.raises(
+        ValueError,
+        match="request limit across the shared and per-scene references",
+    ):
+        validate_h3_sequence_request(too_big_req)
+
+
 def test_validate_sequence_request_rejects_invalid_per_scene_references(monkeypatch):
     with pytest.raises(ValueError, match=r"Scene 2: .*at most 9 reference images"):
         validate_h3_sequence_request(

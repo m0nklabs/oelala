@@ -106,7 +106,9 @@ and `COMFYUI_PATH` — the worker container does not read the repo `.env`.
     `input_videos` and `input_audios` are `null` to inherit the shared list, or a list to
     override that kind for the scene (`[]` explicitly removes it). Effective references are
     normalized and validated per scene with the R2V limits; sequence state stays media-free, so
-    regeneration takes the client's resupplied effective references. The sequence editor has a
+    regeneration takes the client's resupplied effective references. Sequences where every scene
+    overrides its media need no shared visual reference, and the combined shared plus per-scene
+    media payload is capped by `H3_REFERENCE_MAX_TOTAL_BYTES`. The sequence editor has a
     compact per-scene media row (icon add buttons, chips and override/reset) that defaults to
     "using shared references".
 
