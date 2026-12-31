@@ -260,6 +260,7 @@ export default function PromptWriterTool({
 }) {
   const mountedRef = useRef(true)
   const copyTimerRef = useRef(null)
+  const pollAbortRef = useRef(null)
   const refIdRef = useRef(0)
   const objectUrlsRef = useRef(new Set())
   const briefRef = useRef(null)
@@ -313,6 +314,10 @@ export default function PromptWriterTool({
     const objectUrls = objectUrlsRef.current
     return () => {
       mountedRef.current = false
+      if (pollAbortRef.current) {
+        pollAbortRef.current.abort()
+        pollAbortRef.current = null
+      }
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
       for (const url of objectUrls) {
         if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
@@ -748,6 +753,7 @@ export default function PromptWriterTool({
       while (mountedRef.current) {
         const remaining = Math.max(1, deadline - Date.now())
         const pollController = new AbortController()
+        pollAbortRef.current = pollController
         const pollTimer = setTimeout(() => pollController.abort(), remaining)
         let job
         try {
@@ -769,6 +775,7 @@ export default function PromptWriterTool({
           throw error
         } finally {
           clearTimeout(pollTimer)
+          if (pollAbortRef.current === pollController) pollAbortRef.current = null
         }
         if (!mountedRef.current) return
         polls += 1

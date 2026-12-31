@@ -763,6 +763,36 @@ describe('PromptWriterTool', () => {
     )
   })
 
+  it('aborts an in-flight poll request when the tool unmounts', async () => {
+    let pollSignal = null
+    installApi({
+      job: (url, options = {}) => {
+        pollSignal = options.signal
+        return new Promise((resolve, reject) => {
+          const abort = () => {
+            const error = new Error('Aborted')
+            error.name = 'AbortError'
+            reject(error)
+          }
+          if (options.signal?.aborted) abort()
+          else options.signal?.addEventListener('abort', abort)
+        })
+      },
+    })
+
+    const { unmount } = render(
+      <PromptWriterTool pollIntervalMs={1} pollTimeoutMs={60000} />
+    )
+    await openTool()
+    fillBrief('A paper boat')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await waitFor(() => expect(pollSignal).toBeTruthy())
+    expect(pollSignal.aborted).toBe(false)
+
+    unmount()
+    expect(pollSignal.aborted).toBe(true)
+  })
+
   it('falls back to the default poll interval when pollIntervalMs is zero', async () => {
     let jobCalls = 0
     installApi({
