@@ -442,6 +442,10 @@ MAX_GITFILE_BYTES = 4096
 #: configuration with huge comments is otherwise an unbounded read; past this the parse is partial.
 MAX_METADATA_BYTES = 2 * 1024 * 1024
 
+#: Bytes Git's ``grep -I`` probes for a NUL when classifying a file as binary. A pointer file
+#: skipped by the literal grep must still report its literal hit through the pointer pass.
+GIT_BINARY_PROBE_BYTES = 8000
+
 #: Legitimate ``direct_url.json`` payloads nest a handful of levels; deeper JSON is malformed data.
 MAX_DIRECT_URL_DEPTH = 256
 
@@ -451,6 +455,10 @@ MAX_GIT_CONFIG_OUTPUT = 2 * 1024 * 1024
 #: Bound on a ``git ls-files`` inventory capture. A checkout with millions of ignored files
 #: otherwise captures the whole list in memory and duplicates it through ``split`` and ``set``.
 MAX_INVENTORY_OUTPUT = 8 * 1024 * 1024
+
+#: Paths passed to one ``git check-attr`` batch. A checkout can track thousands of pointer
+#: files; batching keeps each command's argument list bounded.
+MAX_GIT_ATTR_BATCH = 200
 
 #: Hard cap on the bytes ``git grep`` may return. ``capture_output=True`` buffers everything, so an
 #: ignored multi-gigabyte log with the needle on every line exhausted memory before the timeout
@@ -2714,6 +2722,12 @@ def _scan_pointer_file(
         )
         return hits
     text = raw.decode("utf-8", "ignore")
+    # `git grep` runs with `-I`, so it skips a file it classifies as binary (a NUL in the first
+    # 8000 bytes). Outside POINTER_DIR_NAMES the literal file scan normally reports raw matches
+    # and this pass suppresses them to avoid duplicates; for a binary pointer file that
+    # assumption is false, so report the literal match here instead of losing it.
+    if b"\x00" in raw[:GIT_BINARY_PROBE_BYTES]:
+        include_literal = True
     lines = text.splitlines()
     for number, line in enumerate(lines, start=1):
         stripped = line.strip()
@@ -3129,6 +3143,188 @@ def _repo_pointer_paths(repo: Path) -> tuple[list[str] | None, list[dict]]:
     return listed, hits
 
 
+def _git_binary_attribute_paths(
+    repo: Path, relative_paths: list[str]
+) -> tuple[set[str], list[dict]]:
+    """Paths Git's ``grep -I`` treats as binary through attributes rather than content.
+
+    ``git grep -I`` skips a path whose ``diff`` attribute is unset (the ``binary`` macro or
+    ``-diff``) or names a userdiff driver configured with ``diff.<driver>.binary=true``, even
+    when the file is plain text. The pointer pass normally suppresses literal hits because the
+    literal grep reports them; ask Git for this classification so a skipped pointer file
+    reports its own literal hit instead of losing it. NUL-containing files are detected from
+    their bytes in ``_scan_pointer_file()``.
+    """
+    binary: set[str] = set()
+    hits: list[dict] = []
+    if not relative_paths:
+        return binary, hits
+    attributes: dict[str, str] = {}
+    for start in range(0, len(relative_paths), MAX_GIT_ATTR_BATCH):
+        batch = relative_paths[start : start + MAX_GIT_ATTR_BATCH]
+        try:
+            code, text, error, truncated = _run_capture_bounded(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "check-attr",
+                    "-z",
+                    "diff",
+                    "--",
+                    *batch,
+                ],
+                limit=MAX_INVENTORY_OUTPUT,
+                errors="surrogateescape",
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            hits.append(
+                {
+                    "file": f"{repo}/<unaudited pointers>",
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"git check-attr failed ({exc.__class__.__name__}); "
+                        "binary pointer literal coverage NOT audited"
+                    ),
+                }
+            )
+            return set(relative_paths), hits
+        if truncated:
+            hits.append(
+                {
+                    "file": f"{repo}/<unaudited pointers>",
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        "git check-attr command timed out; "
+                        "binary pointer literal coverage NOT audited"
+                        if _capture_timed_out(error)
+                        else f"git check-attr output exceeded {MAX_INVENTORY_OUTPUT} bytes; "
+                        "binary pointer literal coverage NOT audited"
+                    ),
+                }
+            )
+            return set(relative_paths), hits
+        if code != 0:
+            detail = (error or "").strip().splitlines()
+            hits.append(
+                {
+                    "file": f"{repo}/<unaudited pointers>",
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"git check-attr exited {code}"
+                        + (f": {detail[0][:120]}" if detail else "")
+                        + "; binary pointer literal coverage NOT audited"
+                    ),
+                }
+            )
+            return set(relative_paths), hits
+        if error.strip():
+            hits.append(
+                {
+                    "file": f"{repo}/<unaudited pointers>",
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        "git check-attr reported diagnostics; "
+                        "binary pointer literal coverage NOT fully audited"
+                    ),
+                }
+            )
+            return set(relative_paths), hits
+        fields = text.split("\0")
+        for index in range(0, len(fields) - 2, 3):
+            path, attribute, value = fields[index : index + 3]
+            if path and attribute == "diff":
+                attributes[path] = value
+    drivers = {
+        value
+        for value in attributes.values()
+        if value not in {"set", "unset", "unspecified"}
+    }
+    binary_drivers: set[str] = set()
+    if drivers:
+        try:
+            code, text, error, truncated = _run_capture_bounded(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "config",
+                    "--type=bool",
+                    "--null",
+                    "--get-regexp",
+                    r"^diff\..+\.binary$",
+                ],
+                limit=MAX_GIT_CONFIG_OUTPUT,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            hits.append(
+                {
+                    "file": f"{repo}/<unaudited pointers>",
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"git config could not classify binary pointer files "
+                        f"({exc.__class__.__name__}); binary pointer literal coverage NOT audited"
+                    ),
+                }
+            )
+            return set(relative_paths), hits
+        if truncated:
+            hits.append(
+                {
+                    "file": f"{repo}/<unaudited pointers>",
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        "git config command timed out; "
+                        "binary pointer literal coverage NOT audited"
+                        if _capture_timed_out(error)
+                        else f"git config output exceeded {MAX_GIT_CONFIG_OUTPUT} bytes; "
+                        "binary pointer literal coverage NOT audited"
+                    ),
+                }
+            )
+            return set(relative_paths), hits
+        if code not in (0, 1):
+            detail = (error or "").strip().splitlines()
+            hits.append(
+                {
+                    "file": f"{repo}/<unaudited pointers>",
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        f"git config exited {code} while classifying binary pointer files"
+                        + (f": {detail[0][:120]}" if detail else "")
+                        + "; binary pointer literal coverage NOT audited"
+                    ),
+                }
+            )
+            return set(relative_paths), hits
+        driver_binary: dict[str, bool] = {}
+        for record in text.split("\0"):
+            key, separator, value = record.partition("\n")
+            if (
+                separator
+                and key.startswith("diff.")
+                and key.endswith(".binary")
+                and value in {"true", "false"}
+            ):
+                driver_binary[key[len("diff.") : -len(".binary")]] = value == "true"
+        binary_drivers.update(
+            driver for driver, is_binary in driver_binary.items() if is_binary
+        )
+    for path, value in attributes.items():
+        if value == "unset" or (
+            value not in {"set", "unspecified"} and value in binary_drivers
+        ):
+            binary.add(path)
+    return binary, hits
+
+
 def _scan_repo_pointers(
     repo: Path,
     needle: str,
@@ -3149,7 +3345,7 @@ def _scan_repo_pointers(
         if listed is None:
             return hits
         pointer_paths = listed
-    candidates: list[tuple[Path, bool, bool, bool]] = []
+    candidates: list[tuple[Path, bool, bool, bool, str]] = []
     seen: set[str] = set()
     budget = [MAX_POINTER_ENTRIES]
 
@@ -3211,9 +3407,25 @@ def _scan_repo_pointers(
                     is_pointer_name,
                     is_pointer_dir_name,
                     under_pointer_dir,
+                    clean,
                 )
             )
-    for entry, is_pointer_name, is_pointer_dir_name, under_pointer_dir in candidates:
+    binary_attribute_paths, attribute_hits = _git_binary_attribute_paths(
+        repo,
+        [
+            clean
+            for _entry, is_pointer_name, _is_dir, under_pointer_dir, clean in candidates
+            if is_pointer_name and not under_pointer_dir
+        ],
+    )
+    hits.extend(attribute_hits)
+    for (
+        entry,
+        is_pointer_name,
+        is_pointer_dir_name,
+        under_pointer_dir,
+        clean,
+    ) in candidates:
         info, error = _lstat_or_none(entry)
         if error is not None:
             hits.append(
@@ -3244,7 +3456,9 @@ def _scan_repo_pointers(
                     entry,
                     needle,
                     check_links=True,
-                    include_literal=under_pointer_dir,
+                    include_literal=(
+                        under_pointer_dir or clean in binary_attribute_paths
+                    ),
                     home_root=home_root,
                 )
             )
@@ -5536,6 +5750,20 @@ def scan_cron(
                 }
             )
             continue
+        if path_info is not None and not (
+            stat.S_ISDIR(path_info.st_mode) or stat.S_ISREG(path_info.st_mode)
+        ):
+            hits.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        "cron root is neither a directory nor a regular file; NOT audited"
+                    ),
+                }
+            )
+            continue
         if path_info is not None and stat.S_ISREG(path_info.st_mode):
             hits.extend(
                 scan_file(
@@ -6612,8 +6840,8 @@ def main(argv=None) -> int:
     # /etc/cron.monthly legitimately need not exist.
     # Existence is not enough: a regular FILE passed as --home / --repos-root / --units-dir exists,
     # so the check passed while the scanner returned an empty list for it — a clean result for an
-    # unscanned category. `--cron-dir` legitimately accepts files (/etc/crontab) and `--proc-root`
-    # was never validated at all.
+    # unscanned category. `--cron-dir` legitimately accepts regular files (/etc/crontab), but not
+    # FIFOs/sockets/devices, and `--proc-root` was never validated at all.
     root_errors: dict[tuple[str, str], str] = {}
     audited_home = args.home if args.home and str(args.home).strip() else None
 
@@ -6622,6 +6850,7 @@ def main(argv=None) -> int:
             return False
         entries = value if isinstance(value, list) else [value]
         wants_dir = key in {"units", "dotfiles", "repos", "processes"}
+        accepts_dir_or_file = key == "cron"
         for entry in entries:
             if entry is None or not str(entry).strip():
                 return True
@@ -6643,6 +6872,10 @@ def main(argv=None) -> int:
                 if path_info is None:
                     continue
                 if wants_dir and not stat.S_ISDIR(path_info.st_mode):
+                    continue
+                if accepts_dir_or_file and not (
+                    stat.S_ISDIR(path_info.st_mode) or stat.S_ISREG(path_info.st_mode)
+                ):
                     continue
                 entry_ok = True
                 break
@@ -6673,12 +6906,13 @@ def main(argv=None) -> int:
             if (key, str(entry)) in root_errors
         ]
         unreadable = f"; could not be examined: {', '.join(errors)}" if errors else ""
+        expected = "a directory or a regular file" if key == "cron" else "a directory"
         note = {
             "file": f"<{key} root>",
             "status": True,
             "line": 0,
             "text": (
-                f"a root you named explicitly is missing or is not a directory (blank entries are "
+                f"a root you named explicitly is missing or is not {expected} (blank entries are "
                 f"missing roots): {shown}{unreadable} — nothing was scanned there, so this is not "
                 "a clean audit"
             ),
