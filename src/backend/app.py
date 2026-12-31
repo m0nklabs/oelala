@@ -5748,7 +5748,7 @@ def _parse_mtime(val) -> float:
 # useful. The mixed ``uploads/`` library can hold any of the three kinds, and the storage
 # listing does not carry a content type, so the file extension is the remaining signal.
 _USER_MEDIA_KIND_EXTENSIONS = {
-    "video": {"mp4", "webm", "mov", "avi", "mkv", "m4v"},
+    "video": {"mp4", "webm", "mov", "avi", "mkv", "m4v", "flv"},
     "audio": {"mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"},
     "image": {
         "png",
@@ -5757,6 +5757,7 @@ _USER_MEDIA_KIND_EXTENSIONS = {
         "webp",
         "gif",
         "bmp",
+        "svg",
         "tif",
         "tiff",
         "avif",

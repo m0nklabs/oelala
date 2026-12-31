@@ -8,6 +8,7 @@ type or file extension, while keeping the stable ``/user/media/uploads/<filename
 URL the R2V picker fetches.
 """
 
+import re
 import sys
 from pathlib import Path
 import pytest
@@ -69,6 +70,9 @@ def _objects():
             _obj("uploads", "upload-image.png"),
             _obj("uploads", "upload-video.mp4"),
             _obj("uploads", "upload-audio.mp3"),
+            # Picker-accepted extensions that the backend classifier also knows.
+            _obj("uploads", "upload-legacy.flv"),
+            _obj("uploads", "upload-legacy.svg"),
             # No usable extension: the content type decides.
             _obj("uploads", "upload-raw.bin", content_type="video/mp4"),
             # Not media: must not masquerade as an image.
@@ -123,18 +127,25 @@ def storage(monkeypatch):
     [
         (
             "image",
-            {"generated.png", "upload-image.png"},
+            {"generated.png", "upload-image.png", "upload-legacy.svg"},
             {
                 "/user/media/images/generated.png",
                 "/user/media/uploads/upload-image.png",
+                "/user/media/uploads/upload-legacy.svg",
             },
         ),
         (
             "video",
-            {"generated.mp4", "upload-video.mp4", "upload-raw.bin"},
+            {
+                "generated.mp4",
+                "upload-video.mp4",
+                "upload-legacy.flv",
+                "upload-raw.bin",
+            },
             {
                 "/user/media/videos/generated.mp4",
                 "/user/media/uploads/upload-video.mp4",
+                "/user/media/uploads/upload-legacy.flv",
                 "/user/media/uploads/upload-raw.bin",
             },
         ),
@@ -204,10 +215,12 @@ def test_type_all_classifies_uploads_without_duplicating_them(
     media = response.json()["media"]
     by_name = {item["filename"]: item for item in media}
 
-    assert len(media) == len(by_name) == 7  # 3 generated + 4 media uploads
+    assert len(media) == len(by_name) == 9  # 3 generated + 6 media uploads
     assert by_name["upload-image.png"]["type"] == "image"
     assert by_name["upload-video.mp4"]["type"] == "video"
     assert by_name["upload-audio.mp3"]["type"] == "audio"
+    assert by_name["upload-legacy.flv"]["type"] == "video"
+    assert by_name["upload-legacy.svg"]["type"] == "image"
     assert by_name["upload-raw.bin"]["type"] == "video"
     assert "notes.txt" not in by_name
     assert by_name["upload-image.png"]["url"] == "/user/media/uploads/upload-image.png"
@@ -277,6 +290,7 @@ def test_admin_all_users_includes_uploads_with_admin_urls(
     assert set(by_name) == {
         "generated.mp4",
         "upload-video.mp4",
+        "upload-legacy.flv",
         "upload-raw.bin",
         "other-generated.mp4",
         "other-upload.mp4",
@@ -361,3 +375,27 @@ def test_real_storage_client_list_user_media_row_shape():
         ("videos", "clip.mp4", "application/octet-stream"),
     }
     assert all(obj["modified_at"] == created.isoformat() for obj in whole_bucket)
+
+
+def test_picker_extension_allowlist_matches_backend_classifier():
+    """The picker's UPLOAD_KIND_BY_EXT and the backend classifier must stay in step.
+
+    A legacy object under the mixed ``uploads/`` prefix with an empty content type is
+    classified by extension, so an extension the picker accepts but the backend omits
+    would be uploaded fine to a typed prefix yet vanish from the typed listings.
+    """
+    picker = (
+        Path(__file__).resolve().parents[1]
+        / "src/frontend/src/dashboard/tools/MyMediaTool.jsx"
+    ).read_text(encoding="utf-8")
+    block = re.search(r"const UPLOAD_KIND_BY_EXT = \{(.*?)\n\}", picker, re.S)
+    assert block, "UPLOAD_KIND_BY_EXT not found in MyMediaTool.jsx"
+    frontend = {"video": set(), "audio": set(), "image": set()}
+    for ext, kind in re.findall(r"(\w+):\s*'(\w+)'", block.group(1)):
+        frontend[kind].add(ext)
+
+    backend = {
+        kind: set(extensions)
+        for kind, extensions in app_module._USER_MEDIA_KIND_EXTENSIONS.items()
+    }
+    assert frontend == backend
