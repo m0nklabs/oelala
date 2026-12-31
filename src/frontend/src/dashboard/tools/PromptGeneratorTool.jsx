@@ -123,8 +123,36 @@ export default function PromptGeneratorTool({ onSendToTool }) {
   }, [targetIsH3, h3Models, h3DefaultModel, enhanceModel])
 
   // Auto-switch model list when toggling NSFW
-  const activeModels = targetIsH3 ? h3Models : (nsfwMode ? NSFW_LLM_MODELS : PROMPT_LLM_MODELS)
-  const compareSeed = [enhanceModel, h3DefaultModel].filter((id, index, ids) => id && ids.indexOf(id) === index)
+  const activeModels = useMemo(
+    () => (targetIsH3 ? h3Models : (nsfwMode ? NSFW_LLM_MODELS : PROMPT_LLM_MODELS)),
+    [targetIsH3, h3Models, nsfwMode]
+  )
+  // Distinct models currently selectable for comparison, current choice first.
+  const compareCandidates = useMemo(() => {
+    const ids = activeModels.map((model) => model.id).filter(Boolean)
+    const ordered = ids.includes(enhanceModel)
+      ? [enhanceModel, ...ids.filter((id) => id !== enhanceModel)]
+      : ids
+    return [...new Set(ordered)].slice(0, 3)
+  }, [activeModels, enhanceModel])
+  const compareSeed = useMemo(() => compareCandidates.slice(0, 2), [compareCandidates])
+
+  useEffect(() => {
+    if (!compareMode) return
+    if (compareCandidates.length < 2) {
+      setCompareMode(false)
+      setCompareModels([])
+      return
+    }
+    setCompareModels((prev) => {
+      const selected = prev.filter((id) => compareCandidates.includes(id)).slice(0, 3)
+      if (selected.length >= 2) return selected
+      const seeded = compareSeed.slice()
+      if (seeded.length === prev.length && seeded.every((id, index) => id === prev[index])) return prev
+      return seeded
+    })
+  }, [compareMode, compareCandidates, compareSeed])
+
   const activeStyles = nsfwMode ? NSFW_STYLE_PRESETS : STYLE_PRESETS
 
   const handleNsfwToggle = (enabled) => {
@@ -184,7 +212,11 @@ export default function PromptGeneratorTool({ onSendToTool }) {
   const handleCompare = async () => {
     if (!user) { requestLogin('Log in om prompts te vergelijken'); return }
     if (!input.trim()) return
-    const models = compareModels.length >= 2 ? compareModels : compareSeed
+    const models = compareModels.filter((id) => compareCandidates.includes(id)).slice(0, 3)
+    if (models.length < 2) {
+      setError('Select at least two available models to compare')
+      return
+    }
     setLoading(true); setError(null); setCompareResults(null)
     try {
       const res = await apiFetch('/generate-prompt/compare', {
@@ -481,10 +513,15 @@ export default function PromptGeneratorTool({ onSendToTool }) {
           <input
             type="checkbox"
             checked={compareMode}
+            disabled={compareCandidates.length < 2}
+            title={compareCandidates.length < 2 ? 'At least two available models are required to compare' : undefined}
             onChange={(e) => {
               setCompareMode(e.target.checked)
               setCompareResults(null)
-              if (e.target.checked && compareModels.length === 0) setCompareModels(compareSeed)
+              if (e.target.checked) {
+                const selected = compareModels.filter((id) => compareCandidates.includes(id)).slice(0, 3)
+                setCompareModels(selected.length >= 2 ? selected : compareSeed)
+              }
             }}
           />
           ⚖️ Compare models (2–3 side by side)
@@ -497,11 +534,12 @@ export default function PromptGeneratorTool({ onSendToTool }) {
                   type="checkbox"
                   checked={compareModels.includes(m.id)}
                   onChange={(e) => {
-                    setCompareModels((prev) => (
-                      e.target.checked
-                        ? (prev.length >= 3 ? prev : [...prev, m.id])
-                        : prev.filter((id) => id !== m.id)
-                    ))
+                    setCompareModels((prev) => {
+                      const current = prev.filter((id) => compareCandidates.includes(id)).slice(0, 3)
+                      if (!e.target.checked) return current.filter((id) => id !== m.id)
+                      if (current.length >= 3 || current.includes(m.id)) return current
+                      return [...current, m.id]
+                    })
                   }}
                 />
                 {m.label}
@@ -517,7 +555,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
             type="button"
             className="btn-primary"
             onClick={handleCompare}
-            disabled={loading || !input.trim()}
+            disabled={loading || !input.trim() || compareCandidates.length < 2 || compareModels.length < 2}
           >
             ⚖️ Compare {compareModels.length >= 2 ? compareModels.length : 2} models
           </button>
