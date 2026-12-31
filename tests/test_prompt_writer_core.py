@@ -747,6 +747,26 @@ def test_music3_lyrics_validation_accepts_a_valid_rewrite_and_brief():
     assert fresh["mode"] == "music3_lyrics"
 
 
+def test_music3_lyrics_instruction_only_creation_is_accepted():
+    normalized = validate_writer_request(
+        {
+            "mode": "music3_lyrics",
+            "brief": "A folk ballad about rain",
+            "refine_instruction": "Write a short chorus",
+        }
+    )
+    assert normalized["refine_instruction"] == "Write a short chorus"
+    deps, fake = _deps(["New chorus."])
+    result = asyncio.run(
+        generate_single("music3_lyrics", normalized, "model-x", deps, "user-1")
+    )
+    assert result["prompt"] == "New chorus."
+    user = fake.calls[0]["messages"][-1]["content"]
+    assert "Create complete new Lyrics." in user
+    assert "Current Lyrics:\nNone provided." in user
+    assert "Revision instruction:\nWrite a short chorus" in user
+
+
 def test_music3_request_limits_are_validated_before_queueing():
     with pytest.raises(AssemblyError) as raised:
         validate_writer_request({"mode": "music3", "brief": "x" * 2001})
@@ -1209,6 +1229,53 @@ def test_h3_image_writer_receives_reference_analyses():
     writer_user = fake.calls[0]["messages"][-1]["content"]
     assert "<Picture 1>" in writer_user
     assert "A red square on a white table." in writer_user
+
+
+def test_h3_image_briefless_describe_accepts_an_image_reference():
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_image",
+            "brief": "",
+            "references": [{"kind": "image", "url": "/user/media/images/i.png"}],
+        }
+    )
+    assert normalized["brief"] == ""
+    deps, fake = _deps(
+        ["A red square on a white table."],
+        analyses=["A red square on a white table."],
+        media={"images": {"i.png": _png_bytes()}},
+    )
+    result = asyncio.run(
+        generate_single("h3_image", normalized, "model-x", deps, "user-1")
+    )
+    assert result["prompt"] == "A red square on a white table."
+    writer_user = fake.calls[0]["messages"][-1]["content"]
+    assert "Describe the visible subject, composition and light." in writer_user
+    assert "<Picture 1>" in writer_user
+
+
+def test_h3_image_brief_rules_match_assembly():
+    refine = validate_writer_request(
+        {
+            "mode": "h3_image",
+            "brief": "",
+            "base_prompt": "A red square on a white table.",
+            "refine_instruction": "Make the square blue.",
+        }
+    )
+    assert refine["mode"] == "h3_image"
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request({"mode": "h3_image", "brief": ""})
+    assert "brief is required" in raised.value.message.lower()
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(
+            {
+                "mode": "h3_image_edit",
+                "brief": "",
+                "references": [{"kind": "image", "url": "/user/media/images/i.png"}],
+            }
+        )
+    assert "brief is required" in raised.value.message.lower()
 
 
 def test_whitespace_lyrics_fall_back_to_base_prompt():

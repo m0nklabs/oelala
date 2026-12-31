@@ -379,16 +379,23 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
 
     if not brief:
         lyrics_mode = mode == "music3_lyrics"
+        raw_references = data.get("references")
+        image_describe = mode == "h3_image" and (
+            bool(refine_instruction and base_prompt)
+            or (
+                isinstance(raw_references, list)
+                and any(
+                    isinstance(item, dict) and item.get("kind") == "image"
+                    for item in raw_references
+                )
+            )
+        )
         if not (
-            lyrics_mode and (base_prompt or refine_instruction or data.get("lyrics"))
+            (lyrics_mode and (base_prompt or refine_instruction or data.get("lyrics")))
+            or image_describe
         ):
             raise _invalid("brief is required.", "brief")
-    lyrics_as_current = (
-        mode == "music3_lyrics"
-        and isinstance(data.get("lyrics"), str)
-        and bool(data["lyrics"].strip())
-    )
-    if refine_instruction and not base_prompt and not lyrics_as_current:
+    if refine_instruction and not base_prompt and mode != "music3_lyrics":
         raise _invalid(
             "base_prompt is required when refine_instruction is given.", "base_prompt"
         )
