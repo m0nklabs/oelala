@@ -273,53 +273,69 @@ def test_admin_all_users_includes_uploads_with_admin_urls(
     )
 
 
-def test_real_storage_client_list_user_media_row_shape():
-    """Pin the real list_user_media normalization the uploads merge relies on.
+class _StubMinioObject:
+    def __init__(self, key, size, content_type, last_modified):
+        self.object_name = key
+        self.size = size
+        self.content_type = content_type
+        self.last_modified = last_modified
+        self.etag = "etag"
+        self.is_dir = False
+        self.metadata = {}
 
-    The fake above mirrors this shape; this test keeps the mirror honest: upload rows
-    carry ``media_type == "uploads"``, filenames lose the user-id prefix, and a
+
+class _StubMinio:
+    def __init__(self, objects):
+        self._objects = objects
+
+    def list_objects(self, bucket, prefix="", recursive=True):
+        return [obj for obj in self._objects if obj.object_name.startswith(prefix)]
+
+    def stat_object(self, bucket, key):
+        for obj in self._objects:
+            if obj.object_name == key:
+                return obj
+        raise AssertionError(f"unexpected stat_object for {key}")
+
+
+def test_real_storage_client_list_user_media_row_shape():
+    """Pin the real list/list_user_media shape the uploads merge relies on.
+
+    The fake above mirrors this shape; this test keeps the mirror honest. A listing row has
+    ``media_type == "uploads"``, its filename loses the user-id prefix, the per-object HEAD
+    fills ``content_type`` (the only signal an extension-less upload has), and a
     ``media_type=None`` listing includes uploads from the single whole-bucket walk.
     """
-    client = object.__new__(StorageClient)
-    bucket = StorageClient.user_bucket(USER_ID)
-    entries = [
-        {
-            "key": f"{USER_ID}/uploads/photo.png",
-            "size": 1,
-            "content_type": "",
-            "modified_at": "2026-12-30T12:00:00+00:00",
-        },
-        {
-            "key": f"{USER_ID}/images/generated.png",
-            "size": 2,
-            "content_type": "",
-            "modified_at": "2026-12-30T12:00:00+00:00",
-        },
-        {
-            "key": f"{USER_ID}/videos/clip.mp4",
-            "size": 3,
-            "content_type": "",
-            "modified_at": "2026-12-30T12:00:00+00:00",
-        },
+    from datetime import datetime, timezone
+
+    created = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    objects = [
+        _StubMinioObject(f"{USER_ID}/uploads/photo.png", 1, "image/png", created),
+        _StubMinioObject(f"{USER_ID}/uploads/raw-clip", 4, "video/mp4", created),
+        _StubMinioObject(f"{USER_ID}/images/generated.png", 2, "image/png", created),
+        _StubMinioObject(
+            f"{USER_ID}/videos/clip.mp4", 3, "application/octet-stream", created
+        ),
     ]
-
-    def fake_list(bucket_arg, prefix=""):
-        assert bucket_arg == bucket
-        full_prefix = f"{USER_ID}/{prefix}"
-        return [
-            dict(entry) for entry in entries if entry["key"].startswith(full_prefix)
-        ]
-
-    client.list = fake_list
+    client = object.__new__(StorageClient)
+    client._minio = _StubMinio(objects)
 
     uploads = client.list_user_media(USER_ID, "uploads")
-    assert [(obj["media_type"], obj["filename"]) for obj in uploads] == [
-        ("uploads", "photo.png")
-    ]
+    assert {
+        (obj["media_type"], obj["filename"], obj["content_type"]) for obj in uploads
+    } == {
+        ("uploads", "photo.png", "image/png"),
+        ("uploads", "raw-clip", "video/mp4"),
+    }
 
     whole_bucket = client.list_user_media(USER_ID)
-    assert {(obj["media_type"], obj["filename"]) for obj in whole_bucket} == {
-        ("uploads", "photo.png"),
-        ("images", "generated.png"),
-        ("videos", "clip.mp4"),
+    assert {
+        (obj["media_type"], obj["filename"], obj["content_type"])
+        for obj in whole_bucket
+    } == {
+        ("uploads", "photo.png", "image/png"),
+        ("uploads", "raw-clip", "video/mp4"),
+        ("images", "generated.png", "image/png"),
+        ("videos", "clip.mp4", "application/octet-stream"),
     }
+    assert all(obj["modified_at"] == created.isoformat() for obj in whole_bucket)
