@@ -10,6 +10,21 @@ from .sequence_output import LITERAL
 from .sequence_format import COMPACT_CONTRACT, compact_content
 
 
+SHOT_MARKER = re.compile(r"\[Shot\s+\d+\]")
+LOCAL_TIMESTAMP = re.compile(r"(?<![\d:])\d{2}:\d{2}\.\d{3}(?![\d:])")
+CUT_TIMESTAMP = re.compile(r"(?i)(?<!\w)at\s+\d{2}:\d{2}\.\d{3}(?![\d:])")
+REFERENCE_LABEL = re.compile(r"<(?:Subject|Picture|Video|Audio)\s+\d+>")
+
+
+def _without_format_syntax(text: str) -> str:
+    """Mask contract syntax the one format correction may legitimately fix."""
+    text = SHOT_MARKER.sub(" ", text)
+    text = CUT_TIMESTAMP.sub(" ", text)
+    text = LOCAL_TIMESTAMP.sub(" ", text)
+    text = REFERENCE_LABEL.sub(" <ref> ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def normalize_image_task_prefix(prompt, mode, assets):
     """Project impossible source-media task labels onto known image-only roles.
 
@@ -92,8 +107,9 @@ def assemble_repair(item, prompt, failure):
             {
                 "role": "user",
                 "content": "This is the only format correction attempt. Remove official section headings from the original prompt. "
-                "Keep all scene descriptions, dialogue, timing, sound, camera intent and style verbatim. Do not plan, add content, or rewrite the scene. "
-                "Keep overall_soundscape and non_diegetic_music as the final two fields, with their content unchanged. Return the full Compact prompt.\n"
+                "Preserve all scene descriptions, dialogue, timing intent, sound, camera intent and style. Do not plan, add content, or rewrite the scene. "
+                "Only remove the official section headings and fix format syntax such as shot markers, local timestamps or reference labels. "
+                "Keep overall_soundscape and non_diegetic_music as the final two fields, with their prose unchanged. Return the full Compact prompt.\n"
                 + json.dumps(payload, ensure_ascii=False),
             },
         ]
@@ -104,7 +120,8 @@ def assemble_repair(item, prompt, failure):
             "content": "Correct only objective H3 contract/format violations in the supplied model output. This is the sole repair attempt. "
             "Preserve scene facts, actions, progression, dialogue/monologue verbatim, timing intent, camera intent and style. "
             "Do not add events or visual facts, move actions between intervals, invent missing prose, or creatively improve the prompt. "
-            "Keep the entire narrative, overall_soundscape and non_diegetic_music fields unchanged. "
+            "Keep all narrative, overall_soundscape and non_diegetic_music prose unchanged; only format syntax "
+            "(shot markers such as [Shot 1], local timestamps, section headings, frame alignment and reference labels) may be corrected. "
             "Do not plan or generate another scene. Use existing descriptions for missing definitions; if a binding cannot be established "
             "without guessing, leave it unresolved. Return the full corrected H3 prompt only.\n"
             + media_contract(mode, item["input"]["media_manifest"]["assets"])
@@ -116,7 +133,12 @@ def assemble_repair(item, prompt, failure):
 
 
 def preserve_content(original, candidate, mode, output_format="official"):
-    """Contract repair may edit bindings and task metadata, never the actual scene."""
+    """Contract repair may fix bindings, task metadata and format syntax, never scene prose.
+
+    Shot markers, local timestamps, section headings and reference labels are
+    contract syntax, so the comparison masks them; narrative/sound prose,
+    literal dialogue and quoted text remain exact.
+    """
     fields = [
         "detailed_description"
         if mode == "Reference"
@@ -129,13 +151,18 @@ def preserve_content(original, candidate, mode, output_format="official"):
         text = re.sub(r"\n```\s*$", "", text)
         end = r"(?=^\s*" + fields[index + 1] + r"\s*:)" if index < 2 else r"\Z"
         match = re.search(r"(?ms)^\s*" + fields[index] + r"\s*:[ \t]*(.*?)" + end, text)
-        return re.sub(r"\s+", " ", match[1]).strip() if match else None
+        return _without_format_syntax(match[1]) if match else None
 
-    changed = (
-        compact_content(original) != compact_content(candidate)
-        if output_format == "compact"
-        else any(content(original, i) != content(candidate, i) for i in range(3))
-    )
+    if output_format == "compact":
+        original_fields = tuple(
+            _without_format_syntax(part) for part in compact_content(original)
+        )
+        candidate_fields = tuple(
+            _without_format_syntax(part) for part in compact_content(candidate)
+        )
+        changed = original_fields != candidate_fields
+    else:
+        changed = any(content(original, i) != content(candidate, i) for i in range(3))
     if changed or LITERAL.findall(original) != LITERAL.findall(candidate):
         raise ModelError(
             "INVALID_SEQUENCE_PROMPT",

@@ -522,6 +522,24 @@ def test_llm_job_endpoint_scopes_jobs_to_their_owner(client, monkeypatch):
     assert client.get(f"/llm-job/{job.job_id}").status_code == 404
 
 
+def test_llm_queue_marks_a_failing_prompt_writer_job_failed():
+    from llm_queue import LLMQueueManager
+
+    async def processor(_request):
+        raise RuntimeError("MEDIA_NOT_FOUND: uploaded reference is missing")
+
+    manager = LLMQueueManager()
+    job = manager.submit({"task": "prompt_writer", "input": "x"}, user_id="user-1")
+    asyncio.run(manager.process_next(processor))
+    assert job.status == "failed"
+    assert "MEDIA_NOT_FOUND" in (job.error or "")
+
+
+def test_effective_vision_model_reads_the_current_env_after_import(monkeypatch):
+    monkeypatch.setenv("VISION_MODEL", "env.test/late-vision")
+    assert app_module._effective_vision_model({}) == "env.test/late-vision"
+
+
 def test_ollama_status_alias_is_gone():
     paths = {getattr(route, "path", "") for route in app_module.app.routes}
     assert "/ollama/status" not in paths

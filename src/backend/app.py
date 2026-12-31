@@ -9077,7 +9077,9 @@ def _effective_h3_prompt_model(settings: Optional[dict] = None) -> str:
 
 def _effective_vision_model(settings: Optional[dict] = None) -> str:
     settings = settings if settings is not None else load_ai_settings()
-    return _model_or_default(settings.get("vision_model"), VISION_MODEL)
+    return _model_or_default(
+        settings.get("vision_model"), ai_settings.env_vision_model()
+    )
 
 
 def _require_vision_model(model_override: Optional[str] = None) -> str:
@@ -10105,8 +10107,6 @@ async def prompt_writer_generate(
 # ─────────────────────────────────────────────────────────────────────────────
 # Image Analysis with Vision LLM (via Guardian proxy)
 # ─────────────────────────────────────────────────────────────────────────────
-
-VISION_MODEL = ai_settings.env_vision_model()
 
 
 def _detect_image_mime(image_base64: str) -> str:

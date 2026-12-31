@@ -30,6 +30,7 @@ from generation.prompt_writer.catalog import (  # noqa: E402
     select_vision_models,
     select_writer_models,
 )
+from generation.prompt_writer.errors import PromptWriterError  # noqa: E402
 from generation.prompt_writer.context import (  # noqa: E402
     estimate_text_tokens,
     non_thinking_output_tokens,
@@ -59,7 +60,10 @@ from generation.prompt_writer.sequence import (  # noqa: E402
     timeline,
     validate_sequence,
 )
-from generation.prompt_writer.sequence_repair import media_contract  # noqa: E402
+from generation.prompt_writer.sequence_repair import (  # noqa: E402
+    media_contract,
+    preserve_content,
+)
 from generation.prompt_writer.system_prompts import (  # noqa: E402
     IMAGE_SYSTEM_WRAPPER,
     MAX_SYSTEM_PROMPT_CHARS,
@@ -1436,6 +1440,79 @@ def test_generate_single_t2va_uses_the_vendored_guide():
     )
     assert "[Shot 1]" in system
     assert fake.calls[0]["model"] == "model-x"
+
+
+def test_generate_t2va_repairs_a_missing_shot_marker_once():
+    broken = VALID_T2VA.replace("[Shot 1] ", "")
+    deps, fake = _deps([broken, VALID_T2VA])
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_video_t2va",
+            "brief": "A baker opens his shop.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+        }
+    )
+    result = asyncio.run(
+        generate_single("h3_video_t2va", normalized, "model-x", deps, "user-1")
+    )
+    assert result["prompt"] == VALID_T2VA
+    assert result["repair_attempted"] is True
+    assert result["repair_applied"] is True
+    assert [call["purpose"] for call in fake.calls] == ["generation", "repair"]
+    repair_user = fake.calls[1]["messages"][-1]["content"]
+    assert "shot markers" in repair_user
+    assert "only format syntax" in repair_user
+
+
+def test_generate_t2va_repairs_an_out_of_range_timestamp_once():
+    broken = VALID_T2VA.replace(
+        "[Shot 1] A baker opens the shop at sunrise.",
+        "[Shot 1] A baker opens the shop at sunrise. "
+        "[Shot 2] At 00:07.000 the camera pans across the shelves.",
+    )
+    repaired = broken.replace("00:07.000", "00:03.000")
+    deps, fake = _deps([broken, repaired])
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_video_t2va",
+            "brief": "A baker opens his shop.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+        }
+    )
+    result = asyncio.run(
+        generate_single("h3_video_t2va", normalized, "model-x", deps, "user-1")
+    )
+    assert result["prompt"] == repaired
+    assert result["repair_attempted"] is True
+    assert result["repair_applied"] is True
+    assert [call["purpose"] for call in fake.calls] == ["generation", "repair"]
+
+
+def test_preserve_content_allows_format_syntax_but_rejects_scene_changes():
+    original = (
+        "integrated_multimodal_description:\n"
+        "A baker opens the shop. At 00:09.000 the camera pans across the shelves.\n\n"
+        "overall_soundscape:\nWooden shutters scrape open.\n\n"
+        "non_diegetic_music:\nN/A"
+    )
+    formatted = (
+        "integrated_multimodal_description:\n"
+        "[Shot 1] A baker opens the shop. [Shot 2] At 00:03.000 the camera pans across the shelves.\n\n"
+        "overall_soundscape:\nWooden shutters scrape open.\n\n"
+        "non_diegetic_music:\nN/A"
+    )
+    preserve_content(original, formatted, "T2VA")
+    changed_scene = formatted.replace("the shop", "an empty street")
+    with pytest.raises(PromptWriterError) as raised:
+        preserve_content(original, changed_scene, "T2VA")
+    assert raised.value.code == "INVALID_SEQUENCE_PROMPT"
+    changed_dialogue = formatted.replace(
+        "A baker opens the shop.", "A baker opens the shop. <d>[English] Hello!</d>"
+    )
+    with pytest.raises(PromptWriterError):
+        preserve_content(original, changed_dialogue, "T2VA")
 
 
 def test_generate_i2va_validates_and_repairs_frame_alignment_once():
