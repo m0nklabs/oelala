@@ -593,7 +593,7 @@ export default function PromptWriterTool({
     const toUpload = files.slice(0, capacity)
     if (files.length > capacity) {
       setError(
-        `Only ${capacity} more ${capacity === 1 ? meta.singular : meta.plural} fit in ${currentMode.label}; ${files.length - capacity} were not added.`
+        `Only ${capacity} more ${capacity === 1 ? meta.singular : meta.plural} fit in ${currentMode.label}; ${files.length - capacity} ${files.length - capacity === 1 ? 'was' : 'were'} not added.`
       )
     }
     for (const file of toUpload) {
@@ -685,7 +685,22 @@ export default function PromptWriterTool({
       let polls = 0
       let finalResult = null
       while (mountedRef.current) {
-        const pollRes = await apiFetch(`/llm-job/${data.job_id}`)
+        const remaining = Math.max(1, deadline - Date.now())
+        const pollController = new AbortController()
+        const pollTimer = setTimeout(() => pollController.abort(), remaining)
+        let pollRes
+        try {
+          pollRes = await apiFetch(`/llm-job/${data.job_id}`, {
+            signal: pollController.signal,
+          })
+        } catch (error) {
+          if (error?.name === 'AbortError') {
+            throw new Error('Prompt generation timed out while waiting for the job. Try again.')
+          }
+          throw error
+        } finally {
+          clearTimeout(pollTimer)
+        }
         if (!pollRes.ok) {
           throw new Error((await readErrorDetail(pollRes, '')) || 'Could not read the prompt job.')
         }

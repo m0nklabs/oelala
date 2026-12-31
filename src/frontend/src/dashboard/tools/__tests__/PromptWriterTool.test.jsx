@@ -347,7 +347,9 @@ describe('PromptWriterTool', () => {
 
     expect(await screen.findByLabelText('Name for <Picture 1>')).toHaveValue('first.png')
     expect(await screen.findByLabelText('Name for <Picture 2>')).toHaveValue('second.png')
-    expect(screen.getByRole('alert')).toHaveTextContent(/Only 2 more images fit/)
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /Only 2 more images fit in H3 Video Reference; 1 was not added\./
+    )
     expect(uploadUserMediaMock).toHaveBeenCalledTimes(2)
     expect(uploadUserMediaMock.mock.calls[0][0]).toBe('images')
     expect(screen.queryByLabelText('Name for <Picture 3>')).not.toBeInTheDocument()
@@ -598,6 +600,30 @@ describe('PromptWriterTool', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/timed out/i)
     expect(jobCalls).toBe(1)
+  })
+
+  it('aborts a stalled poll request at the deadline', async () => {
+    installApi({
+      job: (url, options = {}) =>
+        new Promise((resolve, reject) => {
+          const signal = options.signal
+          const abort = () => {
+            const error = new Error('Aborted')
+            error.name = 'AbortError'
+            reject(error)
+          }
+          if (signal?.aborted) abort()
+          else signal?.addEventListener('abort', abort)
+        }),
+    })
+
+    render(<PromptWriterTool pollIntervalMs={1} pollTimeoutMs={50} />)
+    await openTool()
+    fillBrief('A paper boat')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/timed out/i)
   })
 
   it('falls back to the default poll interval when pollIntervalMs is zero', async () => {
