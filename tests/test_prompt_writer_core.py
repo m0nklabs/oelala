@@ -35,6 +35,7 @@ from generation.prompt_writer.context import (  # noqa: E402
 )
 from generation.prompt_writer.guides import (  # noqa: E402
     GUIDES,
+    GUIDES_DIR,
     guide_catalog,
     load_guide,
     reference_base_excerpt,
@@ -131,6 +132,15 @@ def test_guides_match_the_pinned_source_hashes():
     )
     assert "integrated_multimodal_description" in load_guide("base")["content"]
     assert "subject_definitions" in load_guide("reference")["content"]
+
+
+def test_vendored_guide_files_end_with_a_single_newline():
+    # The normalized hash tolerates trailing blank lines, but pre-commit's
+    # end-of-file-fixer rejects them; keep the vendored files hook-clean.
+    for spec in GUIDES.values():
+        data = (GUIDES_DIR / spec.filename).read_bytes()
+        assert data.endswith(b"\n")
+        assert not data.endswith(b"\n\n")
 
 
 def test_reference_base_excerpt_has_the_six_shared_sections():
