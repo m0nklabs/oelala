@@ -43,6 +43,7 @@ class _FakeAsyncClient:
         "gpu2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
         "gpu2-local/qwen/qwen3.5-9b-abliterated",
         "gpu2-local/nomic/nomic-embed-text",
+        "gpu2-local/tts/voice",
         "openrouter/paid/model",
     ]
 
@@ -88,6 +89,11 @@ def test_admin_ai_settings_exposes_per_purpose_defaults_and_models(admin_client)
     assert data["default_llm_model"] == ""
     assert data["llm_model"] == ""
     assert "available_models" in data
+    assert "available_llm_models" in data
+    assert "gpu2-local/qwen/qwen4-35b-a3b" in data["available_llm_models"]
+    assert "openrouter/paid/model" in data["available_llm_models"]
+    assert "gpu2-local/nomic/nomic-embed-text" not in data["available_llm_models"]
+    assert "gpu2-local/tts/voice" not in data["available_llm_models"]
     assert "gpu2-local/qwen/qwen4-35b-a3b" in data["available_prompt_models"]
     assert "openrouter/paid/model" not in data["available_prompt_models"]
     assert "gpu2-local/qwen/qwen3.5-9b-abliterated" in data["available_vision_models"]

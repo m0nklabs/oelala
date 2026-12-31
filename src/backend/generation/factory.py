@@ -188,16 +188,25 @@ def create_registry(
         or (os.getenv("GUARDIAN_BASE_URL") or "").strip()
         or (os.getenv("GUARDIAN_BASE") or "").strip()
     ).rstrip("/")
-    if not guardian_url:
-        raise ValueError(
-            "Guardian is not configured. Set GUARDIAN_BASE_URL (or "
-            "GUARDIAN_BASE) to the Guardian base URL."
-        )
     from .adapters.local.caption_image import ImageCaptionAdapter
     from .adapters.local.caption_video import VideoCaptionAdapter
 
-    _register(ImageCaptionAdapter, guardian_client_fn=guardian_url)
-    _register(VideoCaptionAdapter, guardian_client_fn=guardian_url)
+    if guardian_url:
+        guardian_client_fn = guardian_url
+    else:
+        logger.warning(
+            "⚠️ Guardian base URL not configured (GUARDIAN_BASE_URL); "
+            "caption adapters will fail with a configuration error at call time"
+        )
+
+        def guardian_client_fn():
+            raise RuntimeError(
+                "Guardian is not configured. Set GUARDIAN_BASE_URL (or "
+                "GUARDIAN_BASE) to the Guardian base URL."
+            )
+
+    _register(ImageCaptionAdapter, guardian_client_fn=guardian_client_fn)
+    _register(VideoCaptionAdapter, guardian_client_fn=guardian_client_fn)
 
     logger.info(
         f"🏭 Adapter factory complete: {registered} registered, {skipped} skipped"

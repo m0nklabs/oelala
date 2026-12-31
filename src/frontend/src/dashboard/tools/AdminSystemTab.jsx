@@ -725,9 +725,10 @@ function AISettingsTab({
     fontSize: '0.9rem',
   }
 
-  const llmModels = aiSettings?.available_models || []
-  const h3PromptModels = aiSettings?.available_prompt_models || llmModels
-  const visionModels = aiSettings?.available_vision_models || llmModels
+  const allModels = aiSettings?.available_models || []
+  const llmModels = aiSettings?.available_llm_models || allModels
+  const h3PromptModels = aiSettings?.available_prompt_models || allModels
+  const visionModels = aiSettings?.available_vision_models || allModels
   const withCurrent = (list, current) => (
     current && !list.includes(current) ? [current, ...list] : list
   )
@@ -788,7 +789,7 @@ function AISettingsTab({
           </select>
         </div>
         <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-          Model lists come from Guardian /v1/models with the configured defaults as fallback.
+          Model lists come from Guardian /v1/models (non-chat routes filtered), with the configured defaults as fallback.
         </p>
       </section>
 

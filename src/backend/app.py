@@ -9313,7 +9313,9 @@ async def _generate_h3_prompt_with_writer(
             if refine_instruction and refine_instruction.strip()
             else "Polish and clarify the prompt while preserving the scene, timeline, speakers, sound and intent."
         )
-        refine_brief = base_input
+        refine_brief = (
+            "Refine the existing prompt according to the revision instruction."
+        )
         for context in (style_context, motion_context):
             if context:
                 refine_brief += f"\n\n{context}"

@@ -708,6 +708,7 @@ def test_generate_prompt_minimax_h3_refine_uses_current_prompt(client, monkeypat
     user = complete.call_args.args[0][1]["content"]
     assert "Current prompt:" in user
     assert current in user
+    assert user.count(current) == 1
     assert "Make it slower." in user
 
 
@@ -1096,3 +1097,16 @@ def test_guardian_client_disables_vram_calls_without_configured_base(monkeypatch
     client = guardian_client.GuardianVRAMClient(admin_token="test-token")
     assert client.base_url == ""
     assert client._enabled is False
+
+
+def test_factory_registers_caption_adapters_without_guardian_base(monkeypatch):
+    monkeypatch.delenv("GUARDIAN_BASE_URL", raising=False)
+    monkeypatch.delenv("GUARDIAN_BASE", raising=False)
+    from src.backend.generation.factory import create_registry
+
+    registry = create_registry()
+    assert "local-caption-image" in registry
+    adapter = registry.get("local-caption-image")
+    with pytest.raises(RuntimeError) as raised:
+        adapter._get_guardian()
+    assert "GUARDIAN_BASE_URL" in str(raised.value)

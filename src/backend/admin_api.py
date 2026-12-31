@@ -1246,15 +1246,21 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
 
     try:
         from generation.prompt_writer.catalog import (
+            select_llm_models,
             select_vision_models,
             select_writer_models,
         )
     except ImportError:
         from .generation.prompt_writer.catalog import (
+            select_llm_models,
             select_vision_models,
             select_writer_models,
         )
 
+    llm_models = [
+        item["id"]
+        for item in select_llm_models(available_models, settings["llm_model"])
+    ]
     prompt_models = [
         item["id"]
         for item in select_writer_models(available_models, settings["h3_prompt_model"])
@@ -1267,6 +1273,7 @@ async def get_ai_settings(user: User = Depends(get_current_user)):
     return {
         **settings,
         "available_models": available_models,
+        "available_llm_models": llm_models,
         "available_prompt_models": prompt_models,
         "available_vision_models": vision_models,
         "default_llm_model": defaults["llm_model"],
