@@ -1350,6 +1350,52 @@ def test_a_symlinked_models_root_collects_alias_metadata(tmp_path):
     root.symlink_to(linked_source, target_is_directory=True)
 
     assert ("used.safetensors", str(target.resolve())) in report._linked_weight_aliases([root])
+    aliases: set[tuple[str, str]] = set()
+    inventory = report._weight_inventory([root], aliases_out=aliases)
+    assert [Path(entry[0]).name for entry in inventory] == ["linked-root"]
+    assert ("used.safetensors", str(target.resolve())) in aliases
+
+
+def test_a_symlinked_models_root_alias_protects_its_regular_target(tmp_path, capsys):
+    """A symlinked --models-root alias is found during inventory sizing and protects its target."""
+    models = tmp_path / "models"
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    linked_source = tmp_path / "linked-source"
+    linked_source.mkdir()
+    (linked_source / "used.safetensors").symlink_to(target)
+    root = tmp_path / "linked-root"
+    root.symlink_to(linked_source, target_is_directory=True)
+    workflows = tmp_path / "workflows"
+    _write(workflows / "wf.json", '{"name": "used.safetensors"}')
+    code = tmp_path / "code"
+    code.mkdir()
+    registry = tmp_path / "registry"
+    registry.mkdir()
+
+    status = report.main(
+        [
+            "--models-root",
+            str(models),
+            "--models-root",
+            str(root),
+            "--workflows-root",
+            str(workflows),
+            "--code-root",
+            str(code),
+            "--registry",
+            str(registry),
+            "--json",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert status == 0, payload
+    assert [Path(e["path"]).name for e in payload["by_workflow"]] == [
+        "orphan.safetensors"
+    ]
+    assert payload["unreferenced"] == []
+    assert payload["bytes"]["none"] == 0
+    assert [Path(e["path"]).name for e in payload["symlinked"]] == ["linked-root"]
 
 
 def test_an_off_root_linked_alias_does_not_protect_a_local_weight(tmp_path):
@@ -1714,13 +1760,16 @@ def test_classify_reuses_supplied_aliases_without_rewalking(tmp_path, monkeypatc
     assert result["bytes"]["none"] == 0
 
 
-def test_main_computes_linked_aliases_once(tmp_path, monkeypatch, capsys):
-    """main walks linked trees once and reuses that alias map for classification."""
+def test_main_walks_linked_trees_once_for_sizes_and_aliases(
+    tmp_path, monkeypatch, capsys
+):
+    """main gets behind-link sizes and alias pairs from one linked-tree walk, not two."""
     models = tmp_path / "models"
     target = _write(models / "orphan.safetensors", "x" * 50)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "used.safetensors").symlink_to(target)
+    _write(elsewhere / "behind.safetensors", "y" * 20)
     (models / "linked").symlink_to(elsewhere, target_is_directory=True)
     workflows = tmp_path / "workflows"
     _write(workflows / "wf.json", '{"name": "linked/used.safetensors"}')
@@ -1728,14 +1777,18 @@ def test_main_computes_linked_aliases_once(tmp_path, monkeypatch, capsys):
     code.mkdir()
     registry = tmp_path / "registry"
     registry.mkdir()
-    calls = []
-    real_aliases = report._linked_weight_aliases
+    walks = []
+    real_walk = os.walk
 
-    def counting_aliases(model_roots):
-        calls.append(list(model_roots))
-        return real_aliases(model_roots)
+    def counting_walk(top, *args, **kwargs):
+        walks.append(top)
+        return real_walk(top, *args, **kwargs)
 
-    monkeypatch.setattr(report, "_linked_weight_aliases", counting_aliases)
+    def fail_aliases(_model_roots):
+        raise AssertionError("main ran a separate linked-tree alias walk")
+
+    monkeypatch.setattr(report.os, "walk", counting_walk)
+    monkeypatch.setattr(report, "_linked_weight_aliases", fail_aliases)
 
     status = report.main(
         [
@@ -1753,10 +1806,79 @@ def test_main_computes_linked_aliases_once(tmp_path, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
 
     assert status == 0, payload
-    assert len(calls) == 1
+    linked_walks = [top for top in walks if Path(top).resolve() == elsewhere.resolve()]
+    assert len(linked_walks) == 1
+    assert [Path(e["path"]).name for e in payload["symlinked"]] == ["linked"]
+    assert payload["symlinked"][0]["size"] == 20
     assert [Path(e["path"]).name for e in payload["by_workflow"]] == [
         "orphan.safetensors"
     ]
+
+
+def test_classify_collects_linked_sizes_and_aliases_in_one_walk(tmp_path, monkeypatch):
+    """classify without supplied metadata gets sizes and aliases from one linked-tree walk."""
+    models = tmp_path / "models"
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "used.safetensors").symlink_to(target)
+    _write(elsewhere / "behind.safetensors", "y" * 20)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    walks = []
+    real_walk = os.walk
+
+    def counting_walk(top, *args, **kwargs):
+        walks.append(top)
+        return real_walk(top, *args, **kwargs)
+
+    def fail_aliases(_model_roots):
+        raise AssertionError("classify rewalked linked trees for alias metadata")
+
+    monkeypatch.setattr(report.os, "walk", counting_walk)
+    monkeypatch.setattr(report, "_linked_weight_aliases", fail_aliases)
+
+    result = report.classify([models], {"used.safetensors"}, set())
+
+    linked_walks = [top for top in walks if Path(top).resolve() == elsewhere.resolve()]
+    assert len(linked_walks) == 1
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == [
+        "orphan.safetensors"
+    ]
+    assert result["unreferenced"] == []
+    assert result["symlinked"][0]["size"] == 20
+
+
+def test_a_nested_linked_directory_alias_is_collected_in_the_same_single_walk(
+    tmp_path, monkeypatch
+):
+    """Directory symlinks inside a linked tree still give aliases and unique bytes, once."""
+    models = tmp_path / "models"
+    target = _write(models / "orphan.safetensors", "x" * 50)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    _write(nested / "behind.safetensors", "y" * 20)
+    (nested / "used.safetensors").symlink_to(target)
+    (elsewhere / "inner-link").symlink_to(nested, target_is_directory=True)
+    (models / "linked").symlink_to(elsewhere, target_is_directory=True)
+    walks = []
+    real_walk = os.walk
+
+    def counting_walk(top, *args, **kwargs):
+        walks.append(Path(top).resolve())
+        return real_walk(top, *args, **kwargs)
+
+    monkeypatch.setattr(report.os, "walk", counting_walk)
+
+    result = report.classify([models], {"used.safetensors"}, set())
+
+    assert [Path(e["path"]).name for e in result["by_workflow"]] == [
+        "orphan.safetensors"
+    ]
+    assert result["symlinked"][0]["size"] == 20
+    assert walks.count(elsewhere.resolve()) == 1
+    assert walks.count(nested.resolve()) == 1
 
 
 def test_sparse_weight_reclaims_allocated_bytes_not_logical_size(tmp_path):
