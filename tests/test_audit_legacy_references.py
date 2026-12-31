@@ -308,6 +308,34 @@ def test_scan_repos_parses_colon_containing_paths(tmp_path):
     assert found[str(digits_colon_file)]["text"] == f"also {NEEDLE}"
 
 
+def test_scan_repos_keeps_a_newline_in_a_tracked_path(tmp_path):
+    """`-z` prints paths verbatim, so a newline in a path must not split the record."""
+    repo = _repo_with_commit(tmp_path / "repo")
+    weird = _write(repo / "a\nb" / "ref.md", f"see {NEEDLE}\n")
+    _git(repo, "add", ".")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    found = [hit for hit in hits if not hit.get("status")]
+    assert found == [{"file": str(weird), "line": 1, "text": f"see {NEEDLE}"}], found
+
+
+def test_scan_repos_reports_a_non_utf8_path_verbatim(tmp_path):
+    """`git grep -z` prints non-UTF-8 path bytes raw; decoding must not replace them."""
+    repo = _repo_with_commit(tmp_path / "repo")
+    raw = os.fsencode(str(repo)) + b"/caf\xe9:old.md"
+    with open(raw, "wb") as handle:
+        handle.write(f"see {NEEDLE}\n".encode())
+    _git(repo, "add", ".")
+
+    hits = audit.scan_repos(tmp_path, NEEDLE)
+
+    found = [hit for hit in hits if not hit.get("status")]
+    assert found == [
+        {"file": os.fsdecode(raw), "line": 1, "text": f"see {NEEDLE}"}
+    ], found
+
+
 def test_repository_hits_name_the_full_checkout_path(tmp_path):
     """Two checkouts with the same basename must be tellable apart in the report."""
     repos = tmp_path / "repos"

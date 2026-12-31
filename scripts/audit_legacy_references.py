@@ -6162,8 +6162,12 @@ def _capture_timed_out(stderr: str) -> bool:
 
 
 def _run_git_grep(argv: list[str], limit: int, timeout: float = 120.0) -> tuple[int, str, str, bool]:
-    """Run ``git grep`` with a bounded capture; see ``_run_capture_bounded``."""
-    return _run_capture_bounded(argv, limit, timeout)
+    """Run ``git grep`` with a bounded capture; see ``_run_capture_bounded``.
+
+    ``-z`` prints paths verbatim, so non-UTF-8 names must decode with ``surrogateescape``
+    (like the git inventories) to keep naming the real file instead of U+FFFD.
+    """
+    return _run_capture_bounded(argv, limit, timeout, errors="surrogateescape")
 
 
 def scan_repos(
