@@ -13,7 +13,6 @@ const SOURCE_TABS = [
   { id: 'creations', label: 'From My Creations', icon: FolderOpen },
 ]
 
-import { VISION_MODELS, DEFAULT_VISION_MODEL } from '../../constants/llmModels'
 import { useAuth } from '../../contexts/AuthContext'
 import { useToolSettings } from '../../hooks/useToolSettings'
 import ResetDefaultsButton from '../../components/ResetDefaultsButton'
@@ -40,11 +39,8 @@ const NSFW_LEVELS = [
 
 const isPromptMode = (m) => m.startsWith('prompt_')
 
-// VISION_MODELS imported from shared constants/llmModels.js
-const MODELS = VISION_MODELS
-
 const I2T_DEFAULTS = {
-  model: DEFAULT_VISION_MODEL, mode: 'detailed', nsfwIntensity: 3,
+  model: '', mode: 'detailed', nsfwIntensity: 3,
   cameraMotion: '', detailLevel: 3, includeMotion: true, motionHint: '',
 }
 
@@ -72,7 +68,9 @@ export default function ImageToTextTool({ onSendToTool, pendingImport = null, on
     savedSession?.preview && savedSession.preview !== '__idb__' && !savedSession.preview.startsWith('blob:')
       ? savedSession.preview : null
   )
-  const [model, setModel] = useState(initial.model)
+  const [model, setModel] = useState(initial.model || '')
+  const [models, setModels] = useState([])
+  const [visionDefault, setVisionDefault] = useState('')
   const [mode, setMode] = useState(initial.mode)
   const [caption, setCaption] = useState(savedSession?.caption || '')
   const [negativePrompt, setNegativePrompt] = useState(savedSession?.negativePrompt || '')
@@ -142,12 +140,34 @@ export default function ImageToTextTool({ onSendToTool, pendingImport = null, on
   }), [model, mode, nsfwIntensity, cameraMotion, detailLevel, includeMotion, motionHint])
   useEffect(() => { saveSettings(settingsSnapshot) }, [settingsSnapshot, saveSettings])
 
+  useEffect(() => {
+    if (!user) return undefined
+    let active = true
+    apiFetch('/guardian/models')
+      .then(async (res) => {
+        if (!res.ok) return
+        const data = await res.json()
+        if (!active) return
+        const vision = data?.vision || {}
+        const remoteModels = Array.isArray(vision.models) ? vision.models : []
+        if (!remoteModels.length) return
+        setModels(remoteModels)
+        const preferred = vision.default || remoteModels[0].id
+        setVisionDefault(preferred)
+        setModel((current) => (
+          current && remoteModels.some((m) => m.id === current) ? current : preferred
+        ))
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [user])
+
   const handleResetDefaults = useCallback(() => {
     const d = resetDefaults()
-    setModel(d.model); setMode(d.mode); setNsfwIntensity(d.nsfwIntensity)
+    setModel(visionDefault); setMode(d.mode); setNsfwIntensity(d.nsfwIntensity)
     setCameraMotion(d.cameraMotion || ''); setDetailLevel(d.detailLevel ?? 3)
     setIncludeMotion(d.includeMotion ?? true); setMotionHint(d.motionHint || '')
-  }, [resetDefaults])
+  }, [resetDefaults, visionDefault])
 
   // Auto-open import modal when Dashboard sends a pendingImport
   useEffect(() => {
@@ -881,9 +901,12 @@ export default function ImageToTextTool({ onSendToTool, pendingImport = null, on
         <div className="form-group">
           <label className="grok-section-label">Vision Model</label>
           <select className="form-select" value={model} onChange={(e) => setModel(e.target.value)}>
-            {MODELS.map((m) => (
+            {models.length === 0 && (
+              <option value="">No vision models configured</option>
+            )}
+            {models.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.label} - {m.description}
+                {m.label}{m.description ? ` - ${m.description}` : ''}
               </option>
             ))}
           </select>

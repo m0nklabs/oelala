@@ -68,10 +68,13 @@ models are Guardian routes reached by model ID.
 - All Guardian calls are text (`/v1/chat/completions`); the Writer model does not
   need to be a vision model for reference modes because the analyses carry the
   observations.
-- Default prompt and vision model: `ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt`
-  (verified live 2026-12-30: accepts the H3 Writer guides and `image_url`
-  content; the non-abliterated `@basalt` route is text-only in Guardian). Override
-  with `H3_PROMPT_MODEL` / `VISION_MODEL` or the admin AI settings.
+- Prompt and vision model ids are configuration-driven: no Guardian route id is
+  committed. Set `H3_PROMPT_MODEL` / `VISION_MODEL` (and `GUARDIAN_MODEL` for
+  non-H3 enhancement) or choose models in the admin AI settings; the frontend
+  reads the configured defaults and choices from `GET /guardian/models`.
+  Verified live 2026-12-30: Qwen 4 35B A3B Abliterated via Basalt accepts the
+  H3 Writer guides and `image_url` content; the non-abliterated `@basalt` route
+  is text-only in Guardian.
 
 ## Manual update procedure
 

@@ -17,26 +17,26 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Verified live on 2026-12-30: Qwen 4 35B A3B Abliterated via the Basalt engine
-# accepts the H3 Writer guides and image_url content. The non-abliterated
-# @basalt route is text-only in Guardian (vision_not_configured).
-DEFAULT_H3_PROMPT_MODEL_ID = "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt"
-DEFAULT_VISION_MODEL_ID = "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt"
-DEFAULT_LLM_MODEL_ID = ""
-
+# No Guardian model id is committed: route ids are deployment-specific.
+# Configure H3_PROMPT_MODEL / VISION_MODEL / GUARDIAN_MODEL via env or choose
+# models in Admin AI settings (saved overrides apply without a restart).
 MODEL_SETTING_KEYS = ("llm_model", "h3_prompt_model", "vision_model")
 
 
+def _env_model(name: str) -> str:
+    return os.getenv(name, "").strip()
+
+
 def env_llm_model() -> str:
-    return os.getenv("GUARDIAN_MODEL") or DEFAULT_LLM_MODEL_ID
+    return _env_model("GUARDIAN_MODEL")
 
 
 def env_h3_prompt_model() -> str:
-    return os.getenv("H3_PROMPT_MODEL") or DEFAULT_H3_PROMPT_MODEL_ID
+    return _env_model("H3_PROMPT_MODEL")
 
 
 def env_vision_model() -> str:
-    return os.getenv("VISION_MODEL") or DEFAULT_VISION_MODEL_ID
+    return _env_model("VISION_MODEL")
 
 
 def model_defaults() -> dict[str, str]:

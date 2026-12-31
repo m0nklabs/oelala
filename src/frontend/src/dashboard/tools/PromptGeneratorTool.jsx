@@ -4,7 +4,7 @@ import { DEBUG } from '../../config'
 import { apiFetch } from '../../api'
 import useLLMEnhance from '../../hooks/useLLMEnhance'
 import LLMQueueIndicator from '../../components/LLMQueueIndicator'
-import { PROMPT_LLM_MODELS, NSFW_LLM_MODELS, DEFAULT_PROMPT_LLM, DEFAULT_NSFW_LLM, MINIMAX_H3_PROMPT_LLM, MINIMAX_H3_TARGET } from '../../constants/llmModels'
+import { PROMPT_LLM_MODELS, NSFW_LLM_MODELS, DEFAULT_PROMPT_LLM, DEFAULT_NSFW_LLM, MINIMAX_H3_TARGET } from '../../constants/llmModels'
 import { useNSFW } from '../../contexts/NSFWContext'
 import { useAuth } from '../../contexts/AuthContext'
 import { useToolSettings } from '../../hooks/useToolSettings'
@@ -76,6 +76,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [enhanceModel, setEnhanceModel] = useState(initial.enhanceModel)
+  const [guardianModels, setGuardianModels] = useState(null)
 
   // ── Auto-save settings ──────────────────────────────────────────
   const settingsSnapshot = useMemo(() => ({
@@ -84,6 +85,19 @@ export default function PromptGeneratorTool({ onSendToTool }) {
   }), [input, style, enhanceMode, includeNegative, includeMotion, cameraMotion,
     nsfwMode, nsfwIntensity, enhanceModel, targetModel, h3I2v, sceneMode, temperature])
   useEffect(() => { saveSettings(settingsSnapshot) }, [settingsSnapshot, saveSettings])
+
+  useEffect(() => {
+    if (!user) return undefined
+    let active = true
+    apiFetch('/guardian/models')
+      .then(async (res) => {
+        if (!res.ok) return
+        const data = await res.json()
+        if (active) setGuardianModels(data)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [user])
 
   const handleResetDefaults = useCallback(() => {
     const d = resetDefaults()
@@ -95,25 +109,38 @@ export default function PromptGeneratorTool({ onSendToTool }) {
     setSceneMode(d.sceneMode || 'off'); setTemperature(d.temperature ?? 1.2)
   }, [resetDefaults])
 
+  const h3Models = useMemo(
+    () => guardianModels?.prompt?.models || [],
+    [guardianModels]
+  )
+  const h3DefaultModel = guardianModels?.prompt?.default || h3Models[0]?.id || ''
+
+  useEffect(() => {
+    if (!targetIsH3 || !h3Models.length) return
+    if (!h3Models.some((m) => m.id === enhanceModel)) {
+      setEnhanceModel(h3DefaultModel)
+    }
+  }, [targetIsH3, h3Models, h3DefaultModel, enhanceModel])
+
   // Auto-switch model list when toggling NSFW
-  const activeModels = nsfwMode ? NSFW_LLM_MODELS : PROMPT_LLM_MODELS
+  const activeModels = targetIsH3 ? h3Models : (nsfwMode ? NSFW_LLM_MODELS : PROMPT_LLM_MODELS)
+  const compareSeed = [enhanceModel, h3DefaultModel].filter((id, index, ids) => id && ids.indexOf(id) === index)
   const activeStyles = nsfwMode ? NSFW_STYLE_PRESETS : STYLE_PRESETS
 
   const handleNsfwToggle = (enabled) => {
     setNsfwMode(enabled)
     setStyle('') // reset style when switching
     // Keep the H3 skill model when an H3 target is selected
-    setEnhanceModel(
-      targetIsH3 ? MINIMAX_H3_PROMPT_LLM : (enabled ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM)
-    )
+    if (targetIsH3) return
+    setEnhanceModel(enabled ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM)
   }
 
   const handleTargetModelChange = (value) => {
     setTargetModel(value)
     if (value === MINIMAX_H3_TARGET) {
-      // The H3 prompt-writing skill pairs with the Huihui Qwen3.5 9B model
-      // (via the Guardian 14700K route); still user-overridable below.
-      setEnhanceModel(MINIMAX_H3_PROMPT_LLM)
+      if (h3DefaultModel) setEnhanceModel(h3DefaultModel)
+    } else if (targetIsH3) {
+      setEnhanceModel(nsfwMode ? DEFAULT_NSFW_LLM : DEFAULT_PROMPT_LLM)
     }
   }
 
@@ -157,7 +184,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
   const handleCompare = async () => {
     if (!user) { requestLogin('Log in om prompts te vergelijken'); return }
     if (!input.trim()) return
-    const models = compareModels.length >= 2 ? compareModels : [enhanceModel, MINIMAX_H3_PROMPT_LLM]
+    const models = compareModels.length >= 2 ? compareModels : compareSeed
     setLoading(true); setError(null); setCompareResults(null)
     try {
       const res = await apiFetch('/generate-prompt/compare', {
@@ -418,6 +445,9 @@ export default function PromptGeneratorTool({ onSendToTool }) {
           onChange={(e) => setEnhanceModel(e.target.value)}
           className="form-select"
         >
+          {activeModels.length === 0 && (
+            <option value="">No prompt models configured</option>
+          )}
           {activeModels.map((m) => (
             <option key={m.id} value={m.id}>{m.label}</option>
           ))}
@@ -454,7 +484,7 @@ export default function PromptGeneratorTool({ onSendToTool }) {
             onChange={(e) => {
               setCompareMode(e.target.checked)
               setCompareResults(null)
-              if (e.target.checked && compareModels.length === 0) setCompareModels([enhanceModel, MINIMAX_H3_PROMPT_LLM])
+              if (e.target.checked && compareModels.length === 0) setCompareModels(compareSeed)
             }}
           />
           ⚖️ Compare models (2–3 side by side)

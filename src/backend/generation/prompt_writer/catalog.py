@@ -7,7 +7,6 @@ import re
 from typing import Iterable
 
 
-_DEFAULT_LOCAL_PREFIX = "ai-kvm2-local/"
 LOCAL_PREFIX_ENV = "GUARDIAN_LOCAL_MODEL_PREFIX"
 _EXCLUDED_MARKERS = (
     "embed",
@@ -23,11 +22,13 @@ _PROMPT_MARKERS = ("qwen4", "qwen3", "gemma", "mistral", "nemotron", "llama")
 
 
 def _local_prefixes(default_model: str) -> tuple[str, ...]:
-    """Host prefixes accepted for local routes: configured or the default model's."""
-    configured = os.getenv(LOCAL_PREFIX_ENV, "").strip() or _DEFAULT_LOCAL_PREFIX
-    if not configured.endswith("/"):
-        configured += "/"
-    prefixes = [configured]
+    """Host prefixes accepted for local routes: configured and/or the default's."""
+    prefixes = []
+    configured = os.getenv(LOCAL_PREFIX_ENV, "").strip()
+    if configured:
+        if not configured.endswith("/"):
+            configured += "/"
+        prefixes.append(configured)
     if isinstance(default_model, str) and "/" in default_model:
         prefixes.append(default_model.split("/", 1)[0] + "/")
     return tuple(dict.fromkeys(prefixes))
@@ -68,7 +69,7 @@ def _is_prompt_candidate(model_id: str, local_prefixes: tuple[str, ...]) -> bool
     low = model_id.lower()
     if any(marker in low for marker in _EXCLUDED_MARKERS):
         return False
-    if not model_id.startswith(local_prefixes):
+    if local_prefixes and not model_id.startswith(local_prefixes):
         return False
     return any(marker in low for marker in _PROMPT_MARKERS)
 
@@ -111,7 +112,7 @@ def select_vision_models(
         if not isinstance(model_id, str) or model_id in seen:
             continue
         low = model_id.lower()
-        if not model_id.startswith(local_prefixes):
+        if local_prefixes and not model_id.startswith(local_prefixes):
             continue
         if any(marker in low for marker in _EXCLUDED_MARKERS):
             continue

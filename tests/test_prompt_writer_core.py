@@ -1155,32 +1155,32 @@ def test_sequence_validate_rejects_too_many_chunks():
 
 
 def test_model_catalogue_helpers_keep_the_default_first():
-    default = "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt"
+    default = "gpu2-local/qwen/qwen4-35b-a3b-abliterated@basalt"
     models = select_writer_models(
         [
-            "ai-kvm2-local/qwen/qwen4-35b-a3b",
-            "ai-kvm2-local/qwen/qwen4-35b-a3b@basalt",
-            "ai-kvm2-local/nomic/nomic-embed-text",
+            "gpu2-local/qwen/qwen4-35b-a3b",
+            "gpu2-local/qwen/qwen4-35b-a3b@basalt",
+            "gpu2-local/nomic/nomic-embed-text",
             "openrouter/paid/model",
             default,
         ],
         default,
     )
     assert models[0]["id"] == default
-    assert "ai-kvm2-local/qwen/qwen4-35b-a3b@basalt" in [m["id"] for m in models]
-    assert "ai-kvm2-local/nomic/nomic-embed-text" not in [m["id"] for m in models]
+    assert "gpu2-local/qwen/qwen4-35b-a3b@basalt" in [m["id"] for m in models]
+    assert "gpu2-local/nomic/nomic-embed-text" not in [m["id"] for m in models]
     assert "openrouter/paid/model" not in [m["id"] for m in models]
     vision = select_vision_models(
         [
-            "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
-            "ai-kvm2-local/llama/llama-3.2-3b",
-            "ai-kvm2-local/qwen/qwen3.5-9b-abliterated",
+            "gpu2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
+            "gpu2-local/llama/llama-3.2-3b",
+            "gpu2-local/qwen/qwen3.5-9b-abliterated",
         ],
         default,
     )
     assert [m["id"] for m in vision] == [
         default,
-        "ai-kvm2-local/qwen/qwen3.5-9b-abliterated",
+        "gpu2-local/qwen/qwen3.5-9b-abliterated",
     ]
 
 
@@ -1206,6 +1206,22 @@ def test_model_catalogue_prefix_is_configurable_and_derived(monkeypatch):
     )
     assert "gpu2-local/qwen/qwen4-35b-a3b" in [m["id"] for m in vision]
     assert "openrouter/paid/model" not in [m["id"] for m in vision]
+
+
+def test_model_catalogue_without_prefix_or_default_filters_by_markers(monkeypatch):
+    monkeypatch.delenv("GUARDIAN_LOCAL_MODEL_PREFIX", raising=False)
+    models = select_writer_models(
+        [
+            "gpu3-local/qwen/qwen4-35b-a3b",
+            "gpu3-local/nomic/nomic-embed-text",
+            "openrouter/paid/model",
+        ],
+        "",
+    )
+    ids = [m["id"] for m in models]
+    assert "gpu3-local/qwen/qwen4-35b-a3b" in ids
+    assert "gpu3-local/nomic/nomic-embed-text" not in ids
+    assert "openrouter/paid/model" not in ids
 
 
 def test_context_helpers_are_provider_independent():

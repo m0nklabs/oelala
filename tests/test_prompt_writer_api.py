@@ -70,6 +70,7 @@ VALID_REFERENCE = (
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     monkeypatch.setattr(app_module, "AI_SETTINGS_FILE", tmp_path / "ai_settings.json")
+    monkeypatch.delenv("GUARDIAN_LOCAL_MODEL_PREFIX", raising=False)
     monkeypatch.setenv("H3_PROMPT_MODEL", "dummy.test/h3-model")
     monkeypatch.setenv("VISION_MODEL", "dummy.test/vision-model")
     monkeypatch.setenv("GUARDIAN_MODEL", "dummy.test/llm-model")
@@ -102,8 +103,8 @@ def test_modes_endpoint_returns_the_contract(client, monkeypatch):
         "_available_guardian_model_ids",
         AsyncMock(
             return_value=[
-                "ai-kvm2-local/qwen/qwen4-35b-a3b",
-                "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
+                "dummy.test/qwen/qwen4-35b-a3b",
+                "dummy.test/qwen/qwen4-35b-a3b-abliterated@basalt",
                 "openrouter/paid/model",
             ]
         ),
@@ -113,7 +114,7 @@ def test_modes_endpoint_returns_the_contract(client, monkeypatch):
     data = response.json()
     assert data["default_model"] == "dummy.test/h3-model"
     assert data["models"][0]["id"] == "dummy.test/h3-model"
-    assert "ai-kvm2-local/qwen/qwen4-35b-a3b" in [m["id"] for m in data["models"]]
+    assert "dummy.test/qwen/qwen4-35b-a3b" in [m["id"] for m in data["models"]]
     assert "openrouter/paid/model" not in [m["id"] for m in data["models"]]
     assert data["default_duration_s"] == 5
     assert data["max_duration_s"] == 15
@@ -167,6 +168,50 @@ def test_modes_endpoint_falls_back_when_no_guardian_models_are_listed(
     assert data["models"] == [
         {"id": "dummy.test/h3-model", "label": "H3 Model (default)"}
     ]
+
+
+def test_modes_endpoint_without_configured_default_lists_guardian_candidates(
+    client, monkeypatch
+):
+    monkeypatch.delenv("H3_PROMPT_MODEL", raising=False)
+    monkeypatch.setattr(
+        app_module,
+        "_available_guardian_model_ids",
+        AsyncMock(
+            return_value=[
+                "dummy.test/qwen/qwen4-35b-a3b",
+                "openrouter/paid/model",
+            ]
+        ),
+    )
+    response = client.get("/v2/prompt-writer/modes")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["default_model"] == ""
+    ids = [m["id"] for m in data["models"]]
+    assert "dummy.test/qwen/qwen4-35b-a3b" in ids
+    assert "openrouter/paid/model" not in ids
+
+
+def test_guardian_models_endpoint_lists_configured_defaults_and_choices(
+    client, monkeypatch
+):
+    monkeypatch.setattr(
+        app_module,
+        "_available_guardian_model_ids",
+        AsyncMock(return_value=["dummy.test/qwen/qwen4-35b-a3b"]),
+    )
+    response = client.get("/guardian/models")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["prompt"]["default"] == "dummy.test/h3-model"
+    assert [m["id"] for m in data["prompt"]["models"]][0] == "dummy.test/h3-model"
+    assert "dummy.test/qwen/qwen4-35b-a3b" in [
+        m["id"] for m in data["prompt"]["models"]
+    ]
+    assert data["vision"]["default"] == "dummy.test/vision-model"
+    assert [m["id"] for m in data["vision"]["models"]][0] == "dummy.test/vision-model"
+    assert data["llm"]["default"] == "dummy.test/llm-model"
 
 
 # ── /v2/prompt-writer/generate ───────────────────────────────────────────────
@@ -351,6 +396,75 @@ def test_generate_rejects_an_unlisted_model_override(client, monkeypatch):
     assert response.status_code == 400
     assert "model" in response.json()["detail"].lower()
     assert fake_queue.calls == []
+
+
+def test_generate_rejects_an_explicit_model_missing_from_a_successful_listing(
+    client, monkeypatch
+):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    monkeypatch.setattr(
+        app_module, "_available_guardian_model_ids", AsyncMock(return_value=[])
+    )
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={
+            "mode": "h3_video_t2va",
+            "brief": "A baker opens his shop.",
+            "model": "dummy.test/qwen4-override",
+        },
+    )
+    assert response.status_code == 400
+    assert "not available" in response.json()["detail"].lower()
+    assert fake_queue.calls == []
+
+
+def test_generate_allows_an_explicit_model_when_guardian_listing_fails(
+    client, monkeypatch
+):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    monkeypatch.setattr(
+        app_module, "_available_guardian_model_ids", AsyncMock(return_value=None)
+    )
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={
+            "mode": "h3_video_t2va",
+            "brief": "A baker opens his shop.",
+            "model": "dummy.test/qwen4-override",
+        },
+    )
+    assert response.status_code == 200
+    request_data, _user_id = fake_queue.calls[0]
+    assert request_data["model"] == "dummy.test/qwen4-override"
+
+
+def test_generate_requires_a_configured_prompt_model_when_none_requested(
+    client, monkeypatch
+):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    monkeypatch.delenv("H3_PROMPT_MODEL", raising=False)
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={"mode": "h3_video_t2va", "brief": "A baker opens his shop."},
+    )
+    assert response.status_code == 503
+    assert "no prompt model" in response.json()["detail"].lower()
+    assert fake_queue.calls == []
+
+
+def test_generate_pins_the_configured_default_model_in_the_job(client, monkeypatch):
+    fake_queue = _FakeQueue()
+    monkeypatch.setattr(app_module, "llm_queue_manager", fake_queue)
+    response = client.post(
+        "/v2/prompt-writer/generate",
+        json={"mode": "h3_video_t2va", "brief": "A baker opens his shop."},
+    )
+    assert response.status_code == 200
+    request_data, _user_id = fake_queue.calls[0]
+    assert request_data["model"] == "dummy.test/h3-model"
 
 
 def test_generate_requires_the_queue(client, monkeypatch):
@@ -659,6 +773,47 @@ def test_generate_prompt_minimax_h3_refine_assembly_errors_fall_back(
     )
     assert current_overflow is None
     assert complete.await_count == 0
+
+
+def test_generate_prompt_minimax_h3_validates_and_repairs_output(client, monkeypatch):
+    alignment = (
+        "For the target video, at 0.00 seconds into the target video, "
+        "<Picture 1> (from [Shot 1]) is fully referenced."
+    )
+    valid = (
+        f"{alignment}\n"
+        "integrated_multimodal_description:\n"
+        "[Shot 1] A baker opens the shop at sunrise.\n\n"
+        "overall_soundscape:\nWooden shutters scrape open.\n\n"
+        "non_diegetic_music:\nN/A"
+    )
+    broken = valid.replace(alignment, "A bakery at sunrise.")
+    complete = AsyncMock(
+        side_effect=[
+            {"content": broken, "finish_reason": "stop", "usage": {}},
+            {"content": valid, "finish_reason": "stop", "usage": {}},
+        ]
+    )
+    monkeypatch.setattr(app_module, "_guardian_chat_completion", complete)
+    result = asyncio.run(
+        app_module.generate_prompt_with_llm(
+            "A baker opens his shop.",
+            None,
+            "expand",
+            False,
+            target_model="minimax_h3",
+            target_i2v=True,
+            duration_s=5.0,
+        )
+    )
+    assert result["prompt"] == valid
+    assert result["llm_model"] == "dummy.test/h3-model"
+    assert result["llm_used"] is True
+    assert complete.await_count == 2
+    assert complete.await_args_list[0].kwargs["temperature"] == 1.0
+    assert complete.await_args_list[1].kwargs["temperature"] == 0.2
+    repair_messages = complete.await_args_list[1].args[0]
+    assert "frame-alignment instruction" in repair_messages[-1]["content"]
 
 
 # ── Vision helper (multi-image + configured model) ────────────────────────────

@@ -9124,7 +9124,14 @@ async def _generate_h3_prompt_with_writer(
         assemble_refinement,
         assemble_request,
     )
-    from generation.prompt_writer.pipeline import guardian_messages
+    from generation.prompt_writer.pipeline import (
+        WriterDependencies,
+        run_prompt_generation,
+    )
+
+    if not model:
+        logger.warning("⚠️ No H3 prompt model is configured; using template fallback")
+        return None
 
     rolled_scene: Optional[dict] = None
     seed = llm_seed if llm_seed is not None else random.randint(1, 99999)
@@ -9243,26 +9250,38 @@ async def _generate_h3_prompt_with_writer(
             logger.warning(f"⚠️ H3 Writer request rejected: {error}")
             return None
 
-    messages = guardian_messages(assembled["messages"])
-    try:
+    generation_temperature = temperature if temperature is not None else 1.0
+
+    async def complete(
+        messages, model, *, temperature=1.0, max_tokens=None, purpose="generation"
+    ):
         await _prepare_guardian_inference()
-        response = await _guardian_chat_completion(
+        call_temperature = (
+            temperature if purpose == "repair" else generation_temperature
+        )
+        return await _guardian_chat_completion(
             messages,
             model,
-            temperature=temperature if temperature is not None else 1.0,
+            temperature=call_temperature,
             top_p=0.95,
             seed=seed,
         )
+
+    async def analyze_image(*args, **kwargs):
+        raise RuntimeError("Reference analysis is not used by the legacy H3 path")
+
+    def load_media(*args, **kwargs):
+        raise RuntimeError("Media loading is not used by the legacy H3 path")
+
+    deps = WriterDependencies(
+        complete=complete, analyze_image=analyze_image, load_media=load_media
+    )
+    try:
+        generated = await run_prompt_generation(assembled, model, deps)
     except Exception as error:  # noqa: BLE001 - caller falls back to template mode
         logger.warning(f"⚠️ H3 Writer prompt generation failed: {error}")
         return None
-    prompt = (response.get("content") or "").strip()
-    if not prompt:
-        logger.warning("⚠️ H3 Writer returned an empty prompt")
-        return None
-    if response.get("finish_reason") == "length":
-        logger.warning("⚠️ H3 Writer reached its output limit before finishing")
-        return None
+    prompt = generated["prompt"]
     return {
         "prompt": prompt,
         "negative_prompt": "",
@@ -9550,10 +9569,17 @@ def generate_prompt_template(
 
 async def _process_prompt_writer_job(request_data: dict) -> dict:
     """Run one H3 Prompt Writer job through the vendored Writer pipeline."""
+    from generation.prompt_writer.errors import PromptWriterError
     from generation.prompt_writer.pipeline import WriterDependencies, run_writer_job
 
     settings = load_ai_settings()
     model = request_data.get("model") or _effective_h3_prompt_model(settings)
+    if not model:
+        raise PromptWriterError(
+            "MODEL_NOT_CONFIGURED",
+            "No prompt model is configured. Set H3_PROMPT_MODEL or choose "
+            "a model in Admin AI settings.",
+        )
     user_id = request_data.get("user_id") or ""
 
     async def complete(
@@ -9847,8 +9873,8 @@ class PromptWriterGenerateRequest(BaseModel):
     use_music_brief: Optional[bool] = None
 
 
-async def _available_guardian_model_ids() -> List[str]:
-    """List Guardian model ids without failing the endpoint when unreachable."""
+async def _available_guardian_model_ids() -> Optional[List[str]]:
+    """List Guardian model ids; None means the listing call itself failed."""
     try:
         async with httpx.AsyncClient(
             timeout=5.0, headers=_guardian_headers()
@@ -9861,9 +9887,10 @@ async def _available_guardian_model_ids() -> List[str]:
                     for model in data
                     if isinstance(model, dict) and model.get("id")
                 ]
+            return None
     except Exception as error:  # noqa: BLE001 - modes falls back to configured defaults
-        logger.debug(f"Guardian model listing unavailable for /modes: {error}")
-    return []
+        logger.debug(f"Guardian model listing unavailable: {error}")
+    return None
 
 
 @app.get("/v2/prompt-writer/modes")
@@ -9893,18 +9920,28 @@ async def prompt_writer_generate(
         normalized = validate_writer_request(req.model_dump())
     except WriterAssemblyError as error:
         raise HTTPException(status_code=400, detail=error.message)
+    settings = load_ai_settings()
+    default_model = _effective_h3_prompt_model(settings)
     requested_model = normalized["model"]
-    if requested_model:
+    resolved_model = requested_model or default_model
+    if not resolved_model:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "No prompt model is configured. Set H3_PROMPT_MODEL or choose "
+                "a model in Admin AI settings."
+            ),
+        )
+    if requested_model and requested_model != default_model:
         from generation.prompt_writer.catalog import select_writer_models
 
-        settings = load_ai_settings()
-        default_model = _effective_h3_prompt_model(settings)
-        if requested_model != default_model:
+        available_ids = await _available_guardian_model_ids()
+        # A metadata-listing outage must not reject an explicit choice; Guardian
+        # itself remains the authority when the job runs.
+        if available_ids is not None:
             allowed_models = {
                 item["id"]
-                for item in select_writer_models(
-                    await _available_guardian_model_ids(), default_model
-                )
+                for item in select_writer_models(available_ids, default_model)
             }
             if requested_model not in allowed_models:
                 raise HTTPException(
@@ -9914,6 +9951,7 @@ async def prompt_writer_generate(
     request_data = {
         "task": "prompt_writer",
         **normalized,
+        "model": resolved_model,
         "user_id": user.id,
     }
     job = llm_queue_manager.submit(request_data, user_id=user.id)
@@ -9958,6 +9996,14 @@ async def analyze_vision_content(
     reference analysis. No provider-specific code beyond Guardian's chat API.
     """
     vision_model = model_override or _effective_vision_model()
+    if not vision_model:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "No Guardian vision model is configured. Set VISION_MODEL or "
+                "choose a model in Admin AI settings."
+            ),
+        )
 
     # Wait for ComfyUI to finish any active generation before vision LLM call
     from guardian_client import (
@@ -10403,6 +10449,31 @@ async def guardian_status():
             "vision_model": vision_model,
             "error": "Guardian status check failed",
         }
+
+
+@app.get("/guardian/models")
+async def guardian_models(user: User = Depends(get_current_user)):
+    """Return configured Guardian model defaults and filtered UI choices."""
+    from generation.prompt_writer.catalog import (
+        select_vision_models,
+        select_writer_models,
+    )
+
+    settings = load_ai_settings()
+    available_ids = await _available_guardian_model_ids()
+    prompt_default = _effective_h3_prompt_model(settings)
+    vision_default = _effective_vision_model(settings)
+    return {
+        "prompt": {
+            "default": prompt_default,
+            "models": select_writer_models(available_ids, prompt_default),
+        },
+        "vision": {
+            "default": vision_default,
+            "models": select_vision_models(available_ids, vision_default),
+        },
+        "llm": {"default": _effective_llm_model(settings)},
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -38,11 +38,11 @@ class _FakeResponse:
 
 class _FakeAsyncClient:
     models = [
-        "ai-kvm2-local/qwen/qwen4-35b-a3b",
-        "ai-kvm2-local/qwen/qwen4-35b-a3b@basalt",
-        "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
-        "ai-kvm2-local/qwen/qwen3.5-9b-abliterated",
-        "ai-kvm2-local/nomic/nomic-embed-text",
+        "gpu2-local/qwen/qwen4-35b-a3b",
+        "gpu2-local/qwen/qwen4-35b-a3b@basalt",
+        "gpu2-local/qwen/qwen4-35b-a3b-abliterated@basalt",
+        "gpu2-local/qwen/qwen3.5-9b-abliterated",
+        "gpu2-local/nomic/nomic-embed-text",
         "openrouter/paid/model",
     ]
 
@@ -68,6 +68,7 @@ def admin_client(monkeypatch, tmp_path):
     monkeypatch.delenv("H3_PROMPT_MODEL", raising=False)
     monkeypatch.delenv("VISION_MODEL", raising=False)
     monkeypatch.delenv("GUARDIAN_MODEL", raising=False)
+    monkeypatch.setenv("GUARDIAN_LOCAL_MODEL_PREFIX", "gpu2-local/")
     test_app = FastAPI()
     test_app.include_router(admin_api.router)
     test_app.dependency_overrides[admin_api.get_current_user] = lambda: ADMIN
@@ -80,20 +81,16 @@ def test_admin_ai_settings_exposes_per_purpose_defaults_and_models(admin_client)
     response = client.get("/api/admin/ai-settings")
     assert response.status_code == 200
     data = response.json()
-    assert data["h3_prompt_model"] == ai_settings.DEFAULT_H3_PROMPT_MODEL_ID
-    assert data["vision_model"] == ai_settings.DEFAULT_VISION_MODEL_ID
-    assert data["default_h3_prompt_model"] == ai_settings.DEFAULT_H3_PROMPT_MODEL_ID
-    assert data["default_vision_model"] == ai_settings.DEFAULT_VISION_MODEL_ID
+    assert data["h3_prompt_model"] == ""
+    assert data["vision_model"] == ""
+    assert data["default_h3_prompt_model"] == ""
+    assert data["default_vision_model"] == ""
     assert data["default_llm_model"] == ""
     assert data["llm_model"] == ""
     assert "available_models" in data
-    assert ai_settings.DEFAULT_H3_PROMPT_MODEL_ID in data["available_prompt_models"]
-    assert "ai-kvm2-local/qwen/qwen4-35b-a3b" in data["available_prompt_models"]
+    assert "gpu2-local/qwen/qwen4-35b-a3b" in data["available_prompt_models"]
     assert "openrouter/paid/model" not in data["available_prompt_models"]
-    assert ai_settings.DEFAULT_VISION_MODEL_ID in data["available_vision_models"]
-    assert (
-        "ai-kvm2-local/qwen/qwen3.5-9b-abliterated" in data["available_vision_models"]
-    )
+    assert "gpu2-local/qwen/qwen3.5-9b-abliterated" in data["available_vision_models"]
     assert "openrouter/paid/model" not in data["available_vision_models"]
 
 
@@ -139,8 +136,8 @@ def test_admin_ai_settings_reset_restores_env_defaults(admin_client):
     reset = client.post("/api/admin/ai-settings/reset")
     assert reset.status_code == 200
     settings = reset.json()["settings"]
-    assert settings["h3_prompt_model"] == ai_settings.DEFAULT_H3_PROMPT_MODEL_ID
-    assert settings["vision_model"] == ai_settings.DEFAULT_VISION_MODEL_ID
+    assert settings["h3_prompt_model"] == ""
+    assert settings["vision_model"] == ""
     assert settings["prompt_system"] == admin_api.DEFAULT_PROMPT_SYSTEM
 
 
@@ -166,12 +163,9 @@ def test_app_effective_models_follow_saved_settings(monkeypatch, tmp_path):
     monkeypatch.delenv("GUARDIAN_MODEL", raising=False)
 
     defaults = app_module.load_ai_settings()
-    assert defaults["h3_prompt_model"] == ai_settings.DEFAULT_H3_PROMPT_MODEL_ID
-    assert (
-        app_module._effective_h3_prompt_model()
-        == ai_settings.DEFAULT_H3_PROMPT_MODEL_ID
-    )
-    assert app_module._effective_vision_model() == ai_settings.DEFAULT_VISION_MODEL_ID
+    assert defaults["h3_prompt_model"] == ""
+    assert app_module._effective_h3_prompt_model() == ""
+    assert app_module._effective_vision_model() == ""
 
     assert app_module.save_ai_settings(
         {
