@@ -7532,6 +7532,74 @@ def test_a_binary_pointer_file_hit_is_not_lost_when_git_grep_skips_it(tmp_path):
     ), report
 
 
+def test_a_sibling_binary_pointer_path_is_not_reported(tmp_path):
+    """The literal branch keeps `_matches()` path boundaries for binary pointer files too."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    pointer = repo / "local.pth"
+    pointer.write_bytes(
+        b"import "
+        + str(oldtree).encode()
+        + b"-loop\x00\nimport "
+        + str(oldtree).encode()
+        + b".bak\x00\n"
+    )
+    _git(repo, "add", "local.pth")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 0, (completed.returncode, report)
+    assert not any(
+        not hit.get("status") and hit["file"] == str(pointer)
+        for hit in report["repos"]
+    ), report
+
+
+def test_an_attribute_binary_pointer_file_hit_is_not_lost(tmp_path):
+    """`git grep -I` also skips plain text marked binary by `.gitattributes`."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    pointer = _write(repo / "local.pth", str(oldtree) + "\n")
+    _write(repo / ".gitattributes", "*.pth binary\n")
+    _git(repo, "add", "local.pth", ".gitattributes")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(pointer)
+        and str(oldtree) in hit["text"]
+        for hit in report["repos"]
+    ), report
+
+
+def test_a_driver_binary_pointer_file_hit_is_not_lost(tmp_path):
+    """A userdiff driver configured `diff.<driver>.binary=true` also makes grep skip the file."""
+    oldtree = tmp_path / "oldtree"
+    oldtree.mkdir()
+    repo = _repo_with_commit(tmp_path / "survivor")
+    pointer = _write(repo / "local.pth", str(oldtree) + "\n")
+    _write(repo / ".gitattributes", "*.pth diff=opaque\n")
+    _git(repo, "config", "diff.opaque.binary", "true")
+    _git(repo, "add", "local.pth", ".gitattributes")
+
+    completed = _cli_against_oldtree(tmp_path, path=oldtree)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 1, (completed.returncode, report)
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(pointer)
+        and str(oldtree) in hit["text"]
+        for hit in report["repos"]
+    ), report
+
+
 def test_untracked_ignored_repo_pointer_file_is_still_inspected(tmp_path):
     old = tmp_path / "old-checkout"
     media = old / "media"
