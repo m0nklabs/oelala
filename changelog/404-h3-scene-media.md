@@ -8,3 +8,8 @@
 - Sequence state stays media-free; the initial sequence run threads each scene's effective references to the adapter and credit estimate.
 - Backend version bumped to 1.0.9.
 - No H3 worker image rebuild is required: backend/frontend only.
+
+### Fixed
+
+- My Creations picks for a scene's media override re-resolve the target scene by id after the download wait: removing scenes or resetting the target to shared references while a creation loads no longer attaches the media to another scene, and the pick reports when it was not added.
+- Sequence per-scene media lookups map submitted editor scenes by id, so shortening the editor list cannot shift another scene's override, and the sequence result card shows a restored-sequence notice to re-add shared or per-scene references before regenerating after a page refresh.

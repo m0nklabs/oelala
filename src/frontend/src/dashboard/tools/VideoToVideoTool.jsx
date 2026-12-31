@@ -147,6 +147,18 @@ const EMPTY_REFERENCES = { images: [], videos: [], audios: [] }
 
 const sceneMediaInputId = (sceneId, kind) => `h3-scene-media-${sceneId}-${kind}`
 
+// Resolve the editor scene row that corresponds to a backend sequence scene.
+// A sequence submitted from this editor carries its submitted scene ids, so
+// adding or removing editor scenes afterwards cannot shift per-scene media onto
+// another scene. A restored sequence has no mapping; fall back to the editor
+// row at the same index (its reference media has to be re-added first).
+const editorSceneForSequenceIndex = (sceneList, sceneIds, sceneIndex) => {
+  if (sceneIds === null) return sceneList[sceneIndex] ?? null
+  const sceneId = sceneIds[sceneIndex]
+  if (sceneId == null) return null
+  return sceneList.find((scene) => scene.id === sceneId) ?? null
+}
+
 const SCENE_MEDIA_CHIP_STYLE = {
   display: 'inline-flex',
   alignItems: 'center',
@@ -468,6 +480,11 @@ export default function VideoToVideoTool({
   const nextSceneIdRef = useRef(3)
   const nextSceneRefIdRef = useRef(1)
   const [sequenceJob, setSequenceJob] = useState(null)
+  // Editor scene ids submitted for the sequence currently shown, in backend
+  // scene order. Null when the sequence was restored after a refresh (or
+  // adopted from an already running sequence): the editor list then does not
+  // describe the sequence's scenes and per-scene media is not restored.
+  const [sequenceSceneIds, setSequenceSceneIds] = useState(null)
   const [continueFromPreviousFrame, setContinueFromPreviousFrame] = useState(false)
   // Which scene cards currently show their expanded per-scene LoRA editor,
   // keyed by scene id so removing a scene does not shift another's state.
@@ -622,6 +639,7 @@ export default function VideoToVideoTool({
         if (res.ok) {
           const data = await res.json()
           if (!cancelled) {
+            setSequenceSceneIds(null)
             setSequenceJob(data)
             setGenerationMode('sequence')
           }
@@ -673,6 +691,7 @@ export default function VideoToVideoTool({
               // polling and release the form instead of locking the tool.
               if (!cancelled) {
                 writeStoredSequenceId(null)
+                setSequenceSceneIds(null)
                 setSequenceJob(null)
                 setSequencePollError(`Sequence status failed: ${message}`)
               }
@@ -1173,7 +1192,11 @@ export default function VideoToVideoTool({
   }
 
   // Convert My Creations picks into Files and add them to a scene override.
-  const handleSceneMediaSelectItems = async (sceneIdx, items, kind = null) => {
+  // `sceneId` is the editor scene id captured when the picker opened. The
+  // modal closes immediately, so the index is re-resolved after the download
+  // awaits: removing or resetting the target scene meanwhile must not attach
+  // the picked media to whichever scene shifted into that index.
+  const handleSceneMediaSelectItems = async (sceneId, items, kind = null) => {
     setMediaPickerKind(null)
     setMediaPickerSceneId(null)
     const picked = Array.from(items || []).filter(Boolean)
@@ -1216,6 +1239,19 @@ export default function VideoToVideoTool({
         console.warn('⚠️ H3 scene media: could not load the picked creation', err)
       }
     }
+    const sceneIdx = scenesRef.current.findIndex((scene) => scene.id === sceneId)
+    if (sceneIdx < 0) {
+      setError(
+        'The target scene was removed before its picked media finished loading; nothing was added'
+      )
+      return
+    }
+    if (!scenesRef.current[sceneIdx]?.references) {
+      setError(
+        `Scene ${sceneIdx + 1} is using shared references again; the picked media was not added — choose Override for this scene and pick again`
+      )
+      return
+    }
     for (const [itemKind, files] of Object.entries(filesByKind)) {
       if (files.length > 0) addSceneReferences(sceneIdx, itemKind, files)
     }
@@ -1233,10 +1269,12 @@ export default function VideoToVideoTool({
     if (warnings.length > 0) setError(warnings.join('; '))
   }
 
-  const effectiveSceneReferences = useCallback((sceneIndex) => {
-    const override = scenesRef.current[sceneIndex]?.references
-    return override || referencesRef.current
-  }, [])
+  const effectiveSceneReferences = useCallback(
+    (sceneIndex) =>
+      editorSceneForSequenceIndex(scenesRef.current, sequenceSceneIds, sceneIndex)
+        ?.references || referencesRef.current,
+    [sequenceSceneIds]
+  )
 
   const readReferencesPayload = async (refs) => {
     const inputImages = []
@@ -1475,9 +1513,11 @@ export default function VideoToVideoTool({
       }
     }
 
+      const submittedSceneIds = scenes.map((scene) => scene.id)
       submittingRef.current = true
       setError('')
       setSequencePollError('')
+      setSequenceSceneIds(null)
       setSequenceJob(null)
     writeStoredSequenceId(null)
     setQueued(null)
@@ -1539,6 +1579,7 @@ export default function VideoToVideoTool({
       }
       const data = await res.json()
       writeStoredSequenceId(data.sequence_id)
+      setSequenceSceneIds(submittedSceneIds)
       setSequenceJob({ ...data, status: data.status || 'queued' })
     } catch (e) {
       const message = e?.message || 'Failed to start sequence'
@@ -1827,16 +1868,11 @@ export default function VideoToVideoTool({
                 multiSelect
                 onSelectItems={(items) => {
                   if (mediaPickerSceneId != null) {
-                    const sceneIdx = scenesRef.current.findIndex(
-                      (scene) => scene.id === mediaPickerSceneId
+                    handleSceneMediaSelectItems(
+                      mediaPickerSceneId,
+                      items,
+                      mediaPickerKind === 'all' ? null : mediaPickerKind
                     )
-                    if (sceneIdx >= 0) {
-                      handleSceneMediaSelectItems(
-                        sceneIdx,
-                        items,
-                        mediaPickerKind === 'all' ? null : mediaPickerKind
-                      )
-                    }
                     return
                   }
                   handleMediaSelectItems(items, mediaPickerKind)
@@ -3037,6 +3073,26 @@ export default function VideoToVideoTool({
             </span>
           </div>
 
+          {sequenceSceneIds === null && (
+            <p
+              style={{
+                margin: '10px 0 0',
+                padding: '8px 10px',
+                borderRadius: '6px',
+                backgroundColor: 'rgba(167, 139, 250, 0.12)',
+                border: '1px solid rgba(167, 139, 250, 0.3)',
+                fontSize: '0.78rem',
+                color: 'var(--text-muted)',
+              }}
+            >
+              Restored sequence: reference media is not stored with the sequence. Re-add
+              the shared references above or set per-scene media on the matching editor
+              scenes (add scenes to match a longer sequence) before regenerating a scene.
+              Scenes that originally used their own media are not restored and fall back
+              to the shared set.
+            </p>
+          )}
+
           {sequenceJob.progress && (
             <div style={{ marginTop: '8px' }}>
               <div
@@ -3140,11 +3196,13 @@ export default function VideoToVideoTool({
                 const sceneIndex = scene.index ?? idx
                 const sceneNumber = sceneIndex + 1
                 const isEditing = editingSceneIndex === sceneIndex
-                const sceneMediaReferences = scenes[sceneIndex]?.references ?? {
-                  images: refImages,
-                  videos: refVideos,
-                  audios: refAudios,
-                }
+                const sceneMediaReferences =
+                  editorSceneForSequenceIndex(scenes, sequenceSceneIds, sceneIndex)
+                    ?.references ?? {
+                    images: refImages,
+                    videos: refVideos,
+                    audios: refAudios,
+                  }
                 const sceneHasVisualReference =
                   sceneMediaReferences.images.length +
                     sceneMediaReferences.videos.length >
