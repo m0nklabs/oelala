@@ -464,7 +464,12 @@ git -C "$HOME/oelala-hq/oelala-prd" merge --ff-only origin/main
 # when runtime code changed (with the §4 XDG_RUNTIME_DIR exported):
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 systemctl --user restart oelala-backend oelala-frontend
-curl -fsS https://api.oelala.xyz/health    # version, degraded
+# bounded readiness wait: up to 30 probes, 1 s apart, 5 s per request
+for _ in $(seq 1 30); do
+  curl -fsS --max-time 5 https://api.oelala.xyz/health >/dev/null && break
+  sleep 1
+done
+curl -fsS --max-time 5 https://api.oelala.xyz/health    # version, degraded
 systemctl --user is-active oelala-backend oelala-frontend oelala-storage
 ```
 
@@ -475,9 +480,9 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage
   `oelala-frontend` when runtime code changed. Restart only those units — never restart
   unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
 - Verify https://api.oelala.xyz/health (version and `degraded`), the service states and the
-  served frontend bundle. If the ff-only pull, the build, a restart or any verification fails,
-  stop, report it as blocked with the failing command and output, and leave recovery to the
-  operator.
+  served frontend bundle after the bounded readiness wait above (30 probes, 1 s apart, 5 s per
+  request). If the ff-only pull, the build, a restart or any verification fails, stop, report it
+  as blocked with the failing command and output, and leave recovery to the operator.
 - Document every merge and deploy on tracking issue #210 and in the Agent Activity Log (AAL).
 - Worker-image rebuilds (RunPod Docker images) and unusual restarts stay outside the loop, with
   the operator. Human-gated areas stay human-gated: auth changes, migrations, secrets and
