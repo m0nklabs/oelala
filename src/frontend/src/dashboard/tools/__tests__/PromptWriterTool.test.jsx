@@ -906,6 +906,25 @@ describe('PromptWriterTool', () => {
     expect(screen.queryByLabelText('Generated prompt')).not.toBeInTheDocument()
   })
 
+  it('extracts a readable message from FastAPI validation error lists', async () => {
+    installApi({
+      generate: () =>
+        errorResponse(422, [
+          { loc: ['body', 'brief'], msg: 'Field required', type: 'missing' },
+          { loc: ['body', 'mode'], msg: 'Input should be a valid string', type: 'string_type' },
+        ]),
+    })
+
+    renderTool()
+    await openTool()
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Field required')
+    expect(alert).not.toHaveTextContent('loc')
+  })
+
   it('surfaces a failed prompt job', async () => {
     installApi({
       job: () => jsonResponse({ status: 'failed', error: 'Model failed to answer' }),

@@ -165,6 +165,10 @@ async function readErrorDetail(res, fallback) {
   try {
     const data = await res.json()
     if (typeof data?.detail === 'string') return data.detail
+    if (Array.isArray(data?.detail)) {
+      const first = data.detail.find((item) => item && typeof item.msg === 'string')
+      return first ? first.msg : JSON.stringify(data.detail)
+    }
     if (data?.detail && typeof data.detail === 'object') {
       if (typeof data.detail.error === 'string') return data.detail.error
       return JSON.stringify(data.detail)
