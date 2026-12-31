@@ -324,3 +324,8 @@ jobs:
 - **Do not add per-project runners** — always use the org pool.
 - **No GPU work without `gpu-run.sh`** — otherwise 2 jobs compete for the same cards.
 - **Never commit secrets** in workflows.
+- **Workflow concurrency (#407):** every PR-triggered workflow needs a `concurrency` block with
+  `group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}` and
+  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`, so a push burst cancels only
+  the superseded run of that PR and main/schedule runs never cancel each other.
+  `tests/test_workflow_concurrency.py` enforces this; GPU Integration Tests is exempt (GPU lock).

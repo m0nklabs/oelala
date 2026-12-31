@@ -1,0 +1,103 @@
+"""Contract tests for PR workflow concurrency groups (issue #407).
+
+The shared m0nklabs org runner pool has four runners. Every push to a PR branch
+re-triggers each PR workflow; without a concurrency group the superseded runs
+stay queued and starve the pool for the whole org. These tests pin the contract
+for every workflow that runs on pull_request:
+
+* a concurrency group keyed on the ref, so each PR branch is its own group
+* superseded PR runs are cancelled, but only for pull_request events, so
+  pushes to main, schedules and manual dispatches are never cancelled
+"""
+
+from pathlib import Path
+
+import yaml
+
+
+WORKFLOWS_DIR = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+
+# Issue #407 explicitly leaves GPU Integration Tests out of this change: it is
+# serialized by the GPU lock and is also callable via workflow_call.
+EXCLUDED_WORKFLOWS = {"gpu-tests.yml"}
+
+# Triggers whose runs must never be cancelled by a newer event.
+NON_PR_RUN_TRIGGERS = {"push", "schedule", "workflow_dispatch"}
+
+PR_ONLY_CANCEL = "${{github.event_name=='pull_request'}}"
+
+
+def _load_workflows() -> dict[str, dict]:
+    return {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+        for path in sorted(WORKFLOWS_DIR.glob("*.y*ml"))
+    }
+
+
+def _triggers(workflow: dict) -> set[str]:
+    # PyYAML (YAML 1.1) parses the bare `on` key as the boolean True.
+    on = workflow.get("on", workflow.get(True))
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, (dict, list)):
+        return set(on)
+    return set()
+
+
+def _has_pull_request(workflow: dict) -> bool:
+    return "pull_request" in _triggers(workflow)
+
+
+def _pr_workflows() -> dict[str, dict]:
+    return {
+        name: workflow
+        for name, workflow in _load_workflows().items()
+        if name not in EXCLUDED_WORKFLOWS and _has_pull_request(workflow)
+    }
+
+
+def test_pr_workflows_have_concurrency_group_keyed_on_ref():
+    for name, workflow in _pr_workflows().items():
+        concurrency = workflow.get("concurrency")
+        assert isinstance(concurrency, dict), f"{name}: missing concurrency block"
+        group = concurrency.get("group")
+        # The issue allows either a ref-keyed group or a PR-number-keyed one
+        # (pr-piet.yml predates this change and keys on the PR/issue number).
+        keyed = isinstance(group, str) and (
+            "github.ref" in group or "github.event.pull_request.number" in group
+        )
+        message = f"{name}: concurrency.group must be keyed on github.ref or the PR number, got {group!r}"
+        assert keyed, message
+
+
+def test_multi_trigger_pr_workflows_distinguish_event_name_in_group():
+    for name, workflow in _pr_workflows().items():
+        triggers = _triggers(workflow)
+        if len(triggers) <= 1:
+            continue
+        group = workflow["concurrency"]["group"]
+        message = f"{name}: concurrency.group must distinguish {sorted(triggers)} via github.event_name"
+        assert "github.event_name" in group, message
+
+
+def test_cancel_in_progress_is_limited_to_pull_request_events():
+    for name, workflow in _pr_workflows().items():
+        triggers = _triggers(workflow)
+        if not triggers & NON_PR_RUN_TRIGGERS:
+            continue
+        cancel = workflow["concurrency"].get("cancel-in-progress")
+        message = f"{name}: cancel-in-progress must not cancel main/schedule runs"
+        assert cancel is not True, message
+        message = f"{name}: cancel-in-progress must be an expression"
+        assert isinstance(cancel, str), message
+        normalized = "".join(cancel.split())
+        message = f"{name}: cancel-in-progress must be true only for pull_request, got {cancel!r}"
+        assert normalized == PR_ONLY_CANCEL, message
+
+
+def test_covered_and_excluded_workflows_exist():
+    # Guard against a path typo turning the contract tests vacuous.
+    workflows = _load_workflows()
+    assert "gpu-tests.yml" in workflows
+    assert _has_pull_request(workflows["gpu-tests.yml"])
+    assert len(_pr_workflows()) >= 6
