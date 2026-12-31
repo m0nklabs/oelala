@@ -6738,7 +6738,7 @@ def test_malformed_percent_encoded_direct_url_json_in_pruned_venv_is_not_audited
 
 def test_line_containing_returns_zero_when_the_value_is_in_no_line():
     """A decoded value absent from every raw line is unknown (0), never line 1 (#357)."""
-    lines = ["{", '  "url": "file:///srv/old%2Dcheckout"', "}"]
+    lines = ["{", f'  "url": "file://{NEEDLE.replace("-", "%2D")}"', "}"]
     assert audit._line_containing(lines, NEEDLE) == 0
     assert audit._line_containing([], NEEDLE) == 0
 
@@ -6752,8 +6752,12 @@ def test_percent_encoded_direct_url_hit_reports_an_unknown_line(tmp_path):
     """The percent-encoded URL decodes to the needle but is not printed on any line (#357)."""
     direct_url = _write(
         tmp_path / "direct_url.json",
-        json.dumps({"url": "file:///srv/old%2Dcheckout"}, indent=2) + "\n",
+        json.dumps(
+            {"url": f"file://{NEEDLE.replace('-', '%2D')}"}, indent=2
+        )
+        + "\n",
     )
+    assert audit._direct_url_path_values(direct_url.read_text()) == ([NEEDLE], "")
 
     hits = audit._scan_pointer_file(direct_url, NEEDLE)
 
