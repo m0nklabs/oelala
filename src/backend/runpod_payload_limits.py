@@ -54,6 +54,10 @@ class PayloadTooLargeError(ValueError):
     """The RunPod job body cannot be brought under the request-size limit."""
 
 
+class InvalidMediaError(ValueError):
+    """An input image could not be decoded for payload recompression."""
+
+
 def parse_limit(limit_bytes: Optional[int] = None) -> int:
     """Return the effective body limit in bytes (argument > env > 10 MiB)."""
     if limit_bytes is not None:
@@ -234,10 +238,8 @@ def enforce_runpod_payload_limit(
     }
     for name, value in images.items():
         if not isinstance(value, str):
-            raise PayloadTooLargeError(
-                f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; "
-                f"this job body is {total / 1_048_576:.1f} MiB and input.images[{name!r}] "
-                "is not a base64 string, so it cannot be downscaled."
+            raise InvalidMediaError(
+                f"input.images[{name!r}] is not a base64 string and cannot be downscaled."
             )
 
     fixed_chars = total - sum(len(value) for value in image_values.values())
@@ -260,9 +262,7 @@ def enforce_runpod_payload_limit(
         try:
             loaded[name] = _load_rgb_image(_decode_media(value))
         except Exception as exc:
-            raise PayloadTooLargeError(
-                f"RunPod rejects request bodies above {limit / 1_048_576:.1f} MiB; "
-                f"this job body is {total / 1_048_576:.1f} MiB and "
+            raise InvalidMediaError(
                 f"input.images[{name!r}] cannot be decoded as an image: {exc}. "
                 "Use a smaller or valid PNG/JPEG/WebP input image."
             ) from exc

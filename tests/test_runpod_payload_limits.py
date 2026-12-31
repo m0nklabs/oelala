@@ -21,6 +21,7 @@ from runpod_client import RunPodClient
 from runpod_payload_limits import (
     DEFAULT_MAX_REQUEST_BYTES,
     MAX_REQUEST_ENV,
+    InvalidMediaError,
     PayloadTooLargeError,
     enforce_runpod_payload_limit,
     parse_limit,
@@ -253,7 +254,7 @@ def test_huge_pixel_image_is_rejected_before_decode(monkeypatch):
     payload = _payload(data_url)
     limit = len(data_url)
 
-    with pytest.raises(PayloadTooLargeError) as excinfo:
+    with pytest.raises(InvalidMediaError) as excinfo:
         enforce_runpod_payload_limit(payload, limit_bytes=limit)
 
     message = str(excinfo.value)
@@ -277,7 +278,7 @@ def test_undecodable_image_raises_actionable_error(monkeypatch):
     not_an_image = base64.b64encode(os.urandom(10_000)).decode("ascii")
     payload = {"input": {"workflow": {"1": {}}, "images": {"input.png": not_an_image}}}
 
-    with pytest.raises(PayloadTooLargeError) as excinfo:
+    with pytest.raises(InvalidMediaError) as excinfo:
         enforce_runpod_payload_limit(payload, limit_bytes=5_000)
 
     message = str(excinfo.value)
@@ -359,6 +360,24 @@ async def test_v2_generate_maps_payload_too_large_to_413(monkeypatch):
 
     assert excinfo.value.status_code == 413
     assert "12.0 MiB" in excinfo.value.detail
+
+
+@pytest.mark.asyncio
+async def test_v2_generate_maps_invalid_media_to_400(monkeypatch):
+    from fastapi import HTTPException
+    from generation import v2_api
+
+    error = InvalidMediaError(
+        "input.images['input.png'] cannot be decoded as an image: bad data. "
+        "Use a smaller or valid PNG/JPEG/WebP input image."
+    )
+    monkeypatch.setattr(v2_api, "_router", _RaisingRouter(error))
+
+    with pytest.raises(HTTPException) as excinfo:
+        await v2_api.v2_generate(_v2_request(), user=None)
+
+    assert excinfo.value.status_code == 400
+    assert "cannot be decoded as an image" in excinfo.value.detail
 
 
 @pytest.mark.asyncio

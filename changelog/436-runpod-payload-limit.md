@@ -5,7 +5,8 @@
   input images (EXIF orientation preserved, alpha flattened on white, longest edge <= 1536,
   quality ladder down to 512px/q70) until it fits, with `RUNPOD_MAX_REQUEST_BYTES` as an optional
   override. Input images under a twentieth of the budget (~5%, min 64 KiB) are left untouched,
-  images above a 50 megapixel pixel budget are rejected before decode, image processing
-  runs off the event loop (`asyncio.to_thread`), and oversized videos/audio or undecodable images
-  raise a clear `PayloadTooLargeError` that `/v2/generate` maps to HTTP 413 with an actionable
-  detail. Backend version bumped to 1.0.10. Evidence: issue #436.
+  images above a 50 megapixel pixel budget are rejected before decode, and image processing runs
+  off the event loop (`asyncio.to_thread`). Oversized videos/audio raise a clear
+  `PayloadTooLargeError` that `/v2/generate` maps to HTTP 413; undecodable or invalid images
+  raise `InvalidMediaError` and map to HTTP 400 with an actionable detail. Backend version bumped
+  to 1.0.10. Evidence: issue #436.

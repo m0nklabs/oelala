@@ -367,9 +367,9 @@ When touching an area, read its detail-skill:
     (`exceeded max body size of 10MiB`); cloud adapters send base64 media in `extra_input`, so
     a large input image alone can trip it. `runpod_payload_limits.enforce_runpod_payload_limit`
     (called by `RunPodClient.submit_workflow` and `submit_workflow_sync`) downscales and
-    JPEG-re-encodes `input.images` to fit; `v2_api` maps failures to HTTP 413 with an actionable
-    message. Never add a RunPod submit path that bypasses the guard. Evidence: issue #436,
-    2026-12-31.
+    JPEG-re-encodes `input.images` to fit (50 MP decode cap); `v2_api` maps genuine size failures to
+    HTTP 413 and invalid/undecodable media to HTTP 400 with actionable details. Never add a RunPod
+    submit path that bypasses the guard. Evidence: issue #436, 2026-12-31.
 
 ## Maintenance
 
