@@ -553,6 +553,10 @@ export default function PromptWriterTool({
   async function handleAddFiles(kind, fileList) {
     const files = Array.from(fileList || []).filter(Boolean)
     if (!files.length || loading || !currentMode) return
+    if (media.uploadingAccepted) {
+      setError('Wait for the reference uploads to finish.')
+      return
+    }
     setError(null)
     const meta = MEDIA_CONFIG[kind]
     const remainingKind = Math.max(0, media.maxByKind[kind] - media.counts[kind])
@@ -646,7 +650,7 @@ export default function PromptWriterTool({
       if (typeof data.queue_position === 'number') setQueuePosition(data.queue_position)
 
       const interval =
-        Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) >= 0
+        Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) > 0
           ? Number(pollIntervalMs)
           : POLL_INTERVAL_MS
       const timeout =
@@ -1006,7 +1010,8 @@ export default function PromptWriterTool({
                   media.totalMax === null
                     ? Infinity
                     : Math.max(0, media.totalMax - media.acceptedTotal)
-                const atCapacity = loading || remainingKind <= 0 || remainingTotal <= 0
+                const atCapacity =
+                  loading || media.uploadingAccepted || remainingKind <= 0 || remainingTotal <= 0
                 return (
                   <label
                     key={kind}

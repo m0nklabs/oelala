@@ -495,6 +495,46 @@ describe('PromptWriterTool', () => {
     expect(jobCalls).toBe(1)
   })
 
+  it('falls back to the default poll interval when pollIntervalMs is zero', async () => {
+    let jobCalls = 0
+    installApi({
+      job: () => {
+        jobCalls += 1
+        return jsonResponse({ status: 'processing', queue_position: 0 })
+      },
+    })
+
+    render(<PromptWriterTool pollIntervalMs={0} pollTimeoutMs={25} />)
+    await openTool()
+    fillBrief('A paper boat')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/timed out/i)
+    expect(jobCalls).toBe(1)
+  })
+
+  it('disables adding references while an accepted upload is in flight', async () => {
+    const uploadGate = deferred()
+    uploadUserMediaMock.mockImplementationOnce(() => uploadGate.promise)
+    renderTool()
+    await openTool()
+    selectMode('H3 Image')
+
+    uploadFile('Add images', pngFile('first.png'))
+    await waitFor(() => expect(screen.getByLabelText('Add images')).toBeDisabled())
+
+    // A second selection while the upload is in flight is refused, not added.
+    uploadFile('Add images', pngFile('second.png'))
+    expect(await screen.findByText('Wait for the reference uploads to finish.')).toBeInTheDocument()
+    expect(uploadUserMediaMock).toHaveBeenCalledTimes(1)
+
+    uploadGate.resolve({ url: '/user/media/images/first.png', filename: 'first.png' })
+    await waitFor(() => expect(screen.getByLabelText('Add images')).toBeEnabled())
+    expect(uploadUserMediaMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('Name for <Picture 1>')).toHaveValue('first.png')
+  })
+
   it('edits, copies and sends the edited prompt to the generation tool', async () => {
     const onSendToTool = vi.fn()
     installApi({
