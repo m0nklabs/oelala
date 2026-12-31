@@ -5536,6 +5536,20 @@ def scan_cron(
                 }
             )
             continue
+        if path_info is not None and not (
+            stat.S_ISDIR(path_info.st_mode) or stat.S_ISREG(path_info.st_mode)
+        ):
+            hits.append(
+                {
+                    "file": str(path),
+                    "line": 0,
+                    "status": True,
+                    "text": (
+                        "cron root is neither a directory nor a regular file; NOT audited"
+                    ),
+                }
+            )
+            continue
         if path_info is not None and stat.S_ISREG(path_info.st_mode):
             hits.extend(
                 scan_file(
@@ -6612,8 +6626,8 @@ def main(argv=None) -> int:
     # /etc/cron.monthly legitimately need not exist.
     # Existence is not enough: a regular FILE passed as --home / --repos-root / --units-dir exists,
     # so the check passed while the scanner returned an empty list for it — a clean result for an
-    # unscanned category. `--cron-dir` legitimately accepts files (/etc/crontab) and `--proc-root`
-    # was never validated at all.
+    # unscanned category. `--cron-dir` legitimately accepts regular files (/etc/crontab), but not
+    # FIFOs/sockets/devices, and `--proc-root` was never validated at all.
     root_errors: dict[tuple[str, str], str] = {}
     audited_home = args.home if args.home and str(args.home).strip() else None
 
@@ -6622,6 +6636,7 @@ def main(argv=None) -> int:
             return False
         entries = value if isinstance(value, list) else [value]
         wants_dir = key in {"units", "dotfiles", "repos", "processes"}
+        accepts_dir_or_file = key == "cron"
         for entry in entries:
             if entry is None or not str(entry).strip():
                 return True
@@ -6643,6 +6658,10 @@ def main(argv=None) -> int:
                 if path_info is None:
                     continue
                 if wants_dir and not stat.S_ISDIR(path_info.st_mode):
+                    continue
+                if accepts_dir_or_file and not (
+                    stat.S_ISDIR(path_info.st_mode) or stat.S_ISREG(path_info.st_mode)
+                ):
                     continue
                 entry_ok = True
                 break
@@ -6673,12 +6692,13 @@ def main(argv=None) -> int:
             if (key, str(entry)) in root_errors
         ]
         unreadable = f"; could not be examined: {', '.join(errors)}" if errors else ""
+        expected = "a directory or a regular file" if key == "cron" else "a directory"
         note = {
             "file": f"<{key} root>",
             "status": True,
             "line": 0,
             "text": (
-                f"a root you named explicitly is missing or is not a directory (blank entries are "
+                f"a root you named explicitly is missing or is not {expected} (blank entries are "
                 f"missing roots): {shown}{unreadable} — nothing was scanned there, so this is not "
                 "a clean audit"
             ),
