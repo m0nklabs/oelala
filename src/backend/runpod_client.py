@@ -25,6 +25,7 @@ from enum import Enum
 import httpx
 
 from runpod_defaults import default_endpoint_id, get_runpod_job_policy
+from runpod_payload_limits import enforce_runpod_payload_limit
 
 logger = logging.getLogger(__name__)
 
@@ -385,6 +386,8 @@ class RunPodClient:
             payload["policy"] = resolved_policy
             debug_log(f"Using RunPod policy for {ep_id}: {resolved_policy}")
 
+        payload = enforce_runpod_payload_limit(payload)
+
         url = f"{RUNPOD_API_BASE}/{ep_id}/run"
         debug_log(f"Submitting workflow to {url}")
 
@@ -436,6 +439,8 @@ class RunPodClient:
         resolved_policy = policy if policy is not None else get_runpod_job_policy(ep_id)
         if resolved_policy:
             payload["policy"] = resolved_policy
+
+        payload = enforce_runpod_payload_limit(payload)
 
         url = f"{RUNPOD_API_BASE}/{ep_id}/runsync"
         debug_log(f"Submitting sync workflow to {url} (timeout={timeout}s)")

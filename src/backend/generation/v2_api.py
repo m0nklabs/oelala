@@ -15,6 +15,8 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from runpod_payload_limits import PayloadTooLargeError
+
 from .types import GenerationRequest, GenerationResult
 from .registry import AdapterRegistry
 from .router import GenerationRouter
@@ -30,6 +32,18 @@ _check_credits_fn: Any = None
 _deduct_credits_fn: Any = None
 _get_current_user_fn: Any = None
 _security = HTTPBearer(auto_error=False)
+
+_RUNPOD_BODY_LIMIT_DETAIL = (
+    "The generation request is too large for the cloud worker "
+    "(RunPod rejects request bodies over 10 MiB). Use a smaller input image "
+    "or shorter reference media."
+)
+
+
+def _is_runpod_body_size_rejection(message: str) -> bool:
+    """True when a rejection message reports RunPod's request-body size limit."""
+    text = (message or "").lower()
+    return "max body size" in text or "request entity too large" in text
 
 
 def init_v2_api(
@@ -95,11 +109,17 @@ async def v2_generate(
             deduct_credits_fn=_deduct_credits_fn,
         )
         return result
+    except PayloadTooLargeError as e:
+        logger.warning(f"⚠️ V2 generate request too large: {e}")
+        raise HTTPException(status_code=413, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:
+        if _is_runpod_body_size_rejection(str(e)):
+            logger.warning(f"⚠️ Cloud submission rejected as oversized: {e}")
+            raise HTTPException(status_code=413, detail=_RUNPOD_BODY_LIMIT_DETAIL)
         logger.error(f"❌ V2 generate error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal generation error")
 

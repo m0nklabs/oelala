@@ -348,10 +348,28 @@ When touching an area, read its detail-skill:
   the file always lands in the uploader's own library. `svg` stays out of both allowlists:
   `/user/media` serves it inline without `nosniff`.
   Evidence: issue #401, PR #405, 2026-12-30.
-- **Changelog fragment newline**: every new `changelog/*.md` fragment must end with a trailing
-  newline; the pre-commit `end-of-file-fixer` hook rewrites the file and fails CI otherwise.
-  Check `tail -c1 file | od -c` before pushing. Evidence: PR #416 and PR #431 pre-commit
-  failures, 2026-12-31.
+  - **Changelog fragment newline**: every new `changelog/*.md` fragment must end with a trailing
+    newline; the pre-commit `end-of-file-fixer` hook rewrites the file and fails CI otherwise.
+    Check `tail -c1 file | od -c` before pushing. Evidence: PR #416 and PR #431 pre-commit
+    failures, 2026-12-31.
+  - **Audit needle cache**: `scripts/audit_legacy_references.py` memoizes the tuple-needle
+    expansion used by `_matches()` on the effective `homes` from `_home_roots()`; key on
+    `homes` (it also depends on `$HOME` and `_AUDITED_HOME`), never on `home_root`, so
+    environment changes cannot reuse stale spellings. Evidence: issue #334, PR #433, 2026-12-31.
+  - **Shared-inode reclaim attribution**: `report_model_usage.classify` exposes `nlink` and
+    `shared_with` on hard-linked entries and gives `reclaimable == allocated` only to a
+    lone-link unreferenced inode; shared links stay `reclaimable: 0` (deleting one frees
+    nothing) while `bytes["none"]` counts the inode once. The human summary groups a reclaimable
+    shared inode on one line listing every path with "freed only when all N links are removed"
+    — never credit one path. Keep both group-exclusion guards (referenced sibling, link outside
+    scanned roots) and the unlink-one-link regression tested. Evidence: issue #336, PR #432.
+  - **RunPod 10 MiB request limit**: RunPod rejects `POST /run` bodies over 10 MiB
+    (`exceeded max body size of 10MiB`); cloud adapters send base64 media in `extra_input`, so
+    a large input image alone can trip it. `runpod_payload_limits.enforce_runpod_payload_limit`
+    (called by `RunPodClient.submit_workflow` and `submit_workflow_sync`) downscales and
+    JPEG-re-encodes `input.images` to fit; `v2_api` maps failures to HTTP 413 with an actionable
+    message. Never add a RunPod submit path that bypasses the guard. Evidence: issue #436,
+    2026-12-31.
 
 ## Maintenance
 
