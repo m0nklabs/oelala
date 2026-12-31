@@ -39,16 +39,19 @@ def _count_script_stats(target: Path, monkeypatch):
 
     CPython 3.12's ``Path.resolve()`` calls ``p.stat()`` internally while 3.14 does not, so
     counting raw ``Path.stat`` hits depends on the interpreter; restricting the count to frames
-    inside ``report_model_usage.py`` measures only the script's own sizing stats.
+    inside ``report_model_usage.py`` measures only the script's own sizing stats. Both paths are
+    compared canonically: a tmp_path reached through a symlink (macOS ``/var``) is statted by
+    its resolved name, which would never equal the unresolved ``target`` argument.
     """
     calls = 0
     real_stat = Path.stat
     script = os.path.realpath(report.__file__)
+    resolved_target = os.path.realpath(target)
 
     def counting_stat(self, *args, **kwargs):
         nonlocal calls
         caller = sys._getframe(1).f_code.co_filename
-        if self == target and os.path.realpath(caller) == script:
+        if os.path.realpath(self) == resolved_target and os.path.realpath(caller) == script:
             calls += 1
         return real_stat(self, *args, **kwargs)
 
