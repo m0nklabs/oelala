@@ -276,9 +276,15 @@ def _validate_sequence_chunk(item: Any) -> int:
         instruction = ""
         prompt = ""
     elif isinstance(item, dict):
-        duration = item.get("duration", item.get("duration_s"))
-        instruction = item.get("instruction", item.get("direction", "")) or ""
-        prompt = item.get("prompt", "") or ""
+        duration = item.get("duration")
+        if duration is None:
+            duration = item.get("duration_s")
+        instruction = item.get("instruction", item.get("direction"))
+        if instruction is None:
+            instruction = ""
+        prompt = item.get("prompt")
+        if prompt is None:
+            prompt = ""
     else:
         raise _invalid("Chunks must be durations or chunk objects.", "chunks")
     if (

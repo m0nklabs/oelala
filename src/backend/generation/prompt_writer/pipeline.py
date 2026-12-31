@@ -655,9 +655,15 @@ def _sequence_chunks(normalized: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(item, (int, float)) and not isinstance(item, bool):
             duration, instruction, prompt = item, "", ""
         elif isinstance(item, dict):
-            duration = item.get("duration", item.get("duration_s"))
-            instruction = item.get("instruction", item.get("direction", "")) or ""
-            prompt = item.get("prompt", "") or ""
+            duration = item.get("duration")
+            if duration is None:
+                duration = item.get("duration_s")
+            instruction = item.get("instruction", item.get("direction"))
+            if instruction is None:
+                instruction = ""
+            prompt = item.get("prompt")
+            if prompt is None:
+                prompt = ""
         else:
             raise AssemblyError(
                 "INVALID_SEQUENCE", "Chunks must be durations or chunk objects."

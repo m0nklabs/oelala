@@ -1045,6 +1045,53 @@ def test_sequence_request_validation_accepts_valid_chunks_and_roles():
     assert blank_instructions["sequence_instructions"] is None
 
 
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        {"duration": 5, "instruction": 0},
+        {"duration": 5, "instruction": False},
+        {"duration": 5, "prompt": 0},
+        {"duration": 5, "prompt": False},
+        {"duration": 5, "direction": 0},
+        {"duration_s": 5, "instruction": 0},
+    ],
+)
+def test_sequence_chunk_falsy_non_string_fields_are_rejected(chunk):
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request({"mode": "sequence", "brief": "x", "chunks": [chunk]})
+    assert "must be text" in raised.value.message
+
+
+def test_sequence_chunk_null_duration_falls_back_to_duration_s():
+    normalized = validate_writer_request(
+        {
+            "mode": "sequence",
+            "brief": "x",
+            "chunks": [{"duration": None, "duration_s": 5, "instruction": "Loaf"}],
+        }
+    )
+    chunks = pipeline._sequence_chunks(normalized)
+    assert chunks[0]["duration"] == 5
+    assert chunks[0]["instruction"] == "Loaf"
+
+
+def test_sequence_pipeline_chunk_parsing_rejects_falsy_non_strings():
+    base = {"duration_s": 5, "chunks": None}
+    normalized = {
+        **base,
+        "chunks": [{"duration": 5, "instruction": 0}],
+    }
+    with pytest.raises(pipeline.AssemblyError) as raised:
+        pipeline._sequence_chunks(normalized)
+    assert "must be text" in raised.value.message
+    assert (
+        pipeline._sequence_chunks(
+            {**base, "chunks": [{"duration": None, "duration_s": 5}]}
+        )[0]["duration"]
+        == 5
+    )
+
+
 def test_reference_brief_tags_are_validated_before_queueing():
     with pytest.raises(AssemblyError) as raised:
         validate_writer_request(
