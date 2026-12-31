@@ -1343,6 +1343,7 @@ def scan_git_config_semantics(
                     (
                         origin_key,
                         str(hit.get("file", "")),
+                        str(hit.get("line", "")),
                         str(hit.get("text", "")),
                         str(bool(hit.get("status"))),
                     )

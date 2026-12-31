@@ -5808,6 +5808,31 @@ def test_duplicate_records_from_one_shared_origin_are_reported_once(
     assert len(shared) == 1, hits
 
 
+def test_two_identical_references_on_different_lines_are_both_reported(
+    tmp_path, monkeypatch
+):
+    """Dedupe must keep distinct lines of one scanned hook, not collapse them."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    hooks = tmp_path / "shared-hooks"
+    hooks.mkdir()
+    hook = _write(
+        hooks / "pre-commit",
+        f"#!/bin/sh\necho {old}/bin/notify\necho {old}/bin/notify\n",
+    )
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text(f"[core]\n\thooksPath = {hooks}\n")
+    root = tmp_path / "repos"
+    _repo_with_commit(root / "one")
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    hits = audit.scan_repos(root, str(old))
+    lines = sorted(hit.get("line") for hit in hits if hit.get("file") == str(hook))
+
+    assert lines == [2, 3], hits
+
+
 def test_a_tilde_dotfile_reference_is_reported(tmp_path, capsys):
     home = tmp_path / "home"
     old = home / "oelala"
