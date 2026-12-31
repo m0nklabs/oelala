@@ -461,9 +461,18 @@ next run before any new merge:
 git -C "$HOME/oelala-hq/oelala-prd" fetch origin
 MAIN=$(git -C "$HOME/oelala-hq/oelala-prd" rev-parse origin/main)
 # CI gate: the fetched origin/main head must have green check runs before any pull.
-# Empty output = green; anything listed (pending or failed) stops the deploy here.
-gh api "repos/m0nklabs/oelala/commits/$MAIN/check-runs" \
-  --jq '[.check_runs[] | select(.status != "completed" or .conclusion != "success") | .name]'
+# Fails closed: a non-zero gh exit, or any listed check (pending, failed or any other
+# non-success conclusion; completed skipped/neutral checks are allowed) stops the deploy.
+if ! gate=$(gh api "repos/m0nklabs/oelala/commits/$MAIN/check-runs" \
+  --jq '.check_runs[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")) | "\(.name): \(.status)/\(.conclusion // "pending")"); then
+  echo "CI gate could not read check runs for $MAIN; not deploying." >&2
+  exit 1
+fi
+if [ -n "$gate" ]; then
+  printf '%s\n' "$gate"
+  echo "CI is not green on $MAIN; not deploying." >&2
+  exit 1
+fi
 git -C "$HOME/oelala-hq/oelala-prd" merge --ff-only origin/main
 # when frontend sources changed:
 (cd "$HOME/oelala-hq/oelala-prd/src/frontend" && npm run build)
@@ -481,10 +490,12 @@ systemctl --user is-active oelala-backend oelala-frontend oelala-storage
 
 - The CI gate sits between the fetch and the pull in the block above: the fetched `origin/main`
   head commit (not an earlier merge commit — main can advance before the deploy) must have green
-  check runs, and anything listed by the gate (pending or failed) stops the deploy before the
-  pull, build or restart. If it is red, report it and do not deploy. If CI is still running when
-  the run ends, report the deploy as pending and deploy the merged main at the start of the next
-  run before any new merge.
+  check runs. The gate streams one line per non-green check (pending, failed or any other
+  non-success conclusion; completed `skipped`/`neutral` checks are allowed) and fails closed:
+  non-empty output or a non-zero `gh` exit (rate limit, bad `$MAIN`, network error) stops the
+  deploy before the pull, build or restart. If it is red, report it and do not deploy. If CI is
+  still running when the run ends, report the deploy as pending and deploy the merged main at the
+  start of the next run before any new merge.
 - Rebuild the frontend when frontend sources changed; restart `oelala-backend` and
   `oelala-frontend` when runtime code changed. Restart only those units — never restart
   unrelated units (`comfyui`, `minio`, `dsh-*`, `frigate`).
