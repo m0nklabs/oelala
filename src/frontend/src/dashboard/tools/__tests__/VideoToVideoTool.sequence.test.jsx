@@ -19,7 +19,17 @@ vi.mock('../../../contexts/NSFWContext', () => ({
 vi.mock('../../../hooks/useGeneration', () => ({
   default: () => ({ generate: vi.fn(), loading: false, error: null }),
 }))
-vi.mock('../../../components/InfoTooltip', () => ({ default: () => null }))
+vi.mock('../../../components/InfoTooltip', () => ({
+  default: ({ text, ariaLabel }) => (
+    <span
+      data-testid="info-tooltip"
+      title={text}
+      role="button"
+      tabIndex={0}
+      aria-label={ariaLabel || 'More information'}
+    />
+  ),
+}))
 vi.mock('../MyMediaTool', () => ({
   default: ({ selectionMode, multiSelect, onSelectItems }) => {
     if (!selectionMode || !multiSelect || typeof onSelectItems !== 'function') return null
@@ -136,7 +146,7 @@ const h3LorasResponse = () => ({
 })
 
 const addGlobalLora = async (loraPath) => {
-  fireEvent.click(screen.getByText('🎨 LoRA Stack'))
+  fireEvent.click(screen.getByRole('button', { name: /^LoRA Stack/ }))
   fireEvent.click(screen.getByText('+ Add LoRA'))
   const select = screen.getByLabelText('Global LoRA 1 name')
   await waitFor(() =>
@@ -396,7 +406,7 @@ const addGlobalLora = async (loraPath) => {
 
       await waitFor(() => expect(screen.getByText('2/3 scenes')).toBeTruthy())
       expect(
-        screen.getByText(/Combine up to 2 pictures, 1 videos and 1 audio clips \(3 files total\)/)
+        screen.getByTitle(/Combine up to 2 pictures, 1 videos and 1 audio clips \(3 files total\)/)
       ).toBeTruthy()
       expect(screen.getByText('0/3 files')).toBeTruthy()
       const durationControl = screen.getByLabelText('Scene 1 duration')
@@ -410,9 +420,11 @@ const addGlobalLora = async (loraPath) => {
         )
       ).toBeTruthy()
       expect(screen.getAllByText('6s · 158f · ~9 credits').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('158 frames · 6.6s at 24 fps').length).toBeGreaterThan(0)
       fireEvent.change(durationControl, { target: { value: '8' } })
       expect(durationControl.value).toBe('8')
       expect(screen.getAllByText('8s · 192f · ~9 credits').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('192 frames · 8.0s at 24 fps').length).toBeGreaterThan(0)
 
       fireEvent.click(screen.getByRole('button', { name: /Windows PC/i }))
       expect(
@@ -969,7 +981,7 @@ const addGlobalLora = async (loraPath) => {
         const { container } = render(<VideoToVideoTool />)
         addImage(container)
         switchToSequence()
-        expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+        expect(screen.getAllByText('Shared media')).toHaveLength(2)
 
         fireEvent.click(screen.getByLabelText('Override media for scene 2'))
         expect(screen.queryByLabelText('Override media for scene 2')).toBeNull()
@@ -1019,7 +1031,7 @@ const addGlobalLora = async (loraPath) => {
         addSceneImage(container, 2, 'scene2.png')
         fireEvent.click(screen.getByLabelText('Use shared media for scene 2'))
         expect(screen.queryByLabelText('Use shared media for scene 2')).toBeNull()
-        expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+        expect(screen.getAllByText('Shared media')).toHaveLength(2)
 
         fillScenePrompts()
         fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
@@ -1208,7 +1220,7 @@ const addGlobalLora = async (loraPath) => {
         )
         expect(screen.getByText(/Edit a scene prompt and regenerate that scene/)).toBeTruthy()
         fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
-        const textarea = screen.getByLabelText('Scene 2 prompt')
+        const textarea = screen.getByLabelText('Scene 2 regenerate prompt')
         expect(textarea.value).toBe('Scene two prompt')
         fireEvent.change(textarea, { target: { value: '  Scene two regenerated  ' } })
         fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 2' }))
@@ -1227,7 +1239,7 @@ const addGlobalLora = async (loraPath) => {
           )
         )
         expect(screen.getByText('Scene two regenerated')).toBeTruthy()
-        expect(screen.queryByLabelText('Scene 2 prompt')).toBeNull()
+        expect(screen.queryByLabelText('Scene 2 regenerate prompt')).toBeNull()
         expect(screen.queryByRole('alert')).toBeNull()
       })
 
@@ -1241,12 +1253,12 @@ const addGlobalLora = async (loraPath) => {
         await waitFor(() => expect(container.querySelector('video')).toBeTruthy())
 
         fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
-        fireEvent.change(screen.getByLabelText('Scene 2 prompt'), {
+        fireEvent.change(screen.getByLabelText('Scene 2 regenerate prompt'), {
           target: { value: 'Changed but cancelled' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Cancel editing scene 2' }))
 
-        expect(screen.queryByLabelText('Scene 2 prompt')).toBeNull()
+        expect(screen.queryByLabelText('Scene 2 regenerate prompt')).toBeNull()
         expect(screen.queryByRole('button', { name: 'Regenerate scene 2' })).toBeNull()
         expect(regenerateCalls).toHaveLength(0)
         expect(container.querySelector('video').getAttribute('src')).toBe(
@@ -1270,7 +1282,7 @@ const addGlobalLora = async (loraPath) => {
         )
         expect(screen.getByRole('button', { name: 'Edit prompt for scene 1' }).disabled).toBe(true)
         expect(screen.getByRole('button', { name: 'Edit prompt for scene 2' }).disabled).toBe(true)
-        expect(screen.queryByLabelText('Scene 2 prompt')).toBeNull()
+        expect(screen.queryByLabelText('Scene 2 regenerate prompt')).toBeNull()
       })
 
       it('shows the backend error when scene regeneration is refused', async () => {
@@ -1285,7 +1297,7 @@ const addGlobalLora = async (loraPath) => {
         addImage(container)
 
         fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
-        fireEvent.change(screen.getByLabelText('Scene 2 prompt'), {
+        fireEvent.change(screen.getByLabelText('Scene 2 regenerate prompt'), {
           target: { value: 'Scene two retry prompt' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 2' }))
@@ -1296,7 +1308,7 @@ const addGlobalLora = async (loraPath) => {
           ).toBeTruthy()
         )
         expect(regenerateCalls).toHaveLength(1)
-        expect(screen.getByLabelText('Scene 2 prompt')).toBeTruthy()
+        expect(screen.getByLabelText('Scene 2 regenerate prompt')).toBeTruthy()
         expect(container.querySelector('video').getAttribute('src')).toBe(
           'https://storage.example.invalid/h3seq-test.mp4?sig=1'
         )
@@ -1336,7 +1348,7 @@ const addGlobalLora = async (loraPath) => {
         fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
         addSceneImage(container, 2, 'scene2.png')
         fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 2' }))
-        fireEvent.change(screen.getByLabelText('Scene 2 prompt'), {
+        fireEvent.change(screen.getByLabelText('Scene 2 regenerate prompt'), {
           target: { value: 'Scene two regenerated' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 2' }))
@@ -1429,7 +1441,7 @@ const addGlobalLora = async (loraPath) => {
           expect(screen.getByLabelText('Remove image 1 from scene 1')).toBeTruthy()
         )
         expect(screen.queryByLabelText('Remove image 1 from scene 2')).toBeNull()
-        expect(screen.getAllByText('Media — using shared references')).toHaveLength(1)
+        expect(screen.getAllByText('Shared media')).toHaveLength(1)
       })
 
       it('reports picked media when its target scene is removed while the pick loads', async () => {
@@ -1464,7 +1476,7 @@ const addGlobalLora = async (loraPath) => {
             )
           ).toBeTruthy()
         )
-        expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+        expect(screen.getAllByText('Shared media')).toHaveLength(2)
         expect(screen.queryByLabelText(/Remove image 1 from scene/)).toBeNull()
       })
 
@@ -1499,7 +1511,7 @@ const addGlobalLora = async (loraPath) => {
             )
           ).toBeTruthy()
         )
-        expect(screen.getAllByText('Media — using shared references')).toHaveLength(2)
+        expect(screen.getAllByText('Shared media')).toHaveLength(2)
       })
 
       it('keeps a per-kind rejection message when a picked batch partially fits', async () => {
@@ -1562,7 +1574,7 @@ const addGlobalLora = async (loraPath) => {
         // override now sits at editor index 1 while its backend index is 2.
         fireEvent.click(screen.getAllByTitle('Remove this scene')[0])
         fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 3' }))
-        fireEvent.change(screen.getByLabelText('Scene 3 prompt'), {
+        fireEvent.change(screen.getByLabelText('Scene 3 regenerate prompt'), {
           target: { value: 'Scene three regenerated' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 3' }))
@@ -1604,7 +1616,7 @@ const addGlobalLora = async (loraPath) => {
         // shared references.
         fireEvent.click(screen.getAllByTitle('Remove this scene')[2])
         fireEvent.click(screen.getByRole('button', { name: 'Edit prompt for scene 3' }))
-        fireEvent.change(screen.getByLabelText('Scene 3 prompt'), {
+        fireEvent.change(screen.getByLabelText('Scene 3 regenerate prompt'), {
           target: { value: 'Scene three regenerated' },
         })
         fireEvent.click(screen.getByRole('button', { name: 'Regenerate scene 3' }))
@@ -1614,5 +1626,86 @@ const addGlobalLora = async (loraPath) => {
         expect(regenerateCalls[0].body.input_images).toEqual([
           `data:image/png;base64,${btoa('scene-img')}`,
         ])
+      })
+
+      it('keeps scene controls compact with icon actions and accessible tooltips', () => {
+        const { container } = render(<VideoToVideoTool />)
+        addImage(container)
+        switchToSequence()
+
+        expect(screen.queryByText('Override for this scene')).toBeNull()
+        expect(screen.queryByText('Use default')).toBeNull()
+        expect(
+          screen.getByTitle(/Each scene is generated as its own H3 reference clip/)
+        ).toBeTruthy()
+        expect(screen.getAllByTitle(/This scene uses the shared reference images/)).toHaveLength(2)
+        expect(screen.getByRole('button', { name: 'Scene continuity help' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Scene 1 shared media help' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Scene 1 default LoRAs help' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Global LoRA Stack help' })).toBeTruthy()
+
+        const overrideMedia = screen.getByLabelText('Override media for scene 1')
+        expect(overrideMedia.textContent).toBe('')
+        expect(overrideMedia.title).toBe(
+          'Copy the shared references and override them for this scene'
+        )
+        expect(overrideMedia.className).toContain('compact-icon-btn')
+
+        const overrideLoras = screen.getByLabelText('Override LoRAs for scene 1')
+        expect(overrideLoras.textContent).toBe('')
+        expect(overrideLoras.title).toBe('Copy the default LoRA stack for this scene')
+        expect(overrideLoras.className).toContain('compact-icon-btn')
+
+        const removeScene = screen.getByRole('button', { name: 'Remove scene 1' })
+        expect(removeScene.textContent).toBe('')
+        expect(removeScene.className).toContain('compact-icon-btn')
+        fireEvent.click(screen.getByRole('button', { name: /Add scene/i }))
+        expect(screen.getByRole('button', { name: 'Remove scene 1' }).title).toBe(
+          'Remove this scene'
+        )
+
+        fireEvent.click(screen.getByLabelText('Override media for scene 1'))
+        expect(screen.getByLabelText('Use shared media for scene 1').textContent).toBe('')
+        expect(screen.getByLabelText('Add image to scene 1').textContent).toBe('')
+        expect(screen.getByLabelText('Add image to scene 1').title).toContain(
+          'Add a reference image for scene 1'
+        )
+        expect(
+          screen.getByLabelText('Pick media for scene 1 from My Creations').textContent
+        ).toBe('')
+        expect(screen.getByText(/1\/9 img · 0\/3 vid · 0\/3 aud/)).toBeTruthy()
+
+        fireEvent.click(screen.getByLabelText('Override LoRAs for scene 1'))
+        expect(screen.getByText(/LoRA Stack — 0 active/)).toBeTruthy()
+        const sceneLoraToggle = screen.getByLabelText('Toggle LoRAs for scene 1')
+        expect(sceneLoraToggle.getAttribute('aria-expanded')).toBe('true')
+        expect(sceneLoraToggle.className).toContain('compact-disclosure-btn')
+        expect(sceneLoraToggle.getAttribute('aria-controls')).toMatch(/^h3-scene-loras-/)
+        expect(
+          document.getElementById(sceneLoraToggle.getAttribute('aria-controls'))
+        ).toBeTruthy()
+        fireEvent.click(sceneLoraToggle)
+        expect(sceneLoraToggle.getAttribute('aria-expanded')).toBe('false')
+        expect(sceneLoraToggle.getAttribute('aria-controls')).toBeNull()
+        fireEvent.click(sceneLoraToggle)
+        expect(sceneLoraToggle.getAttribute('aria-expanded')).toBe('true')
+
+        const loraToggle = screen.getByRole('button', { name: /^LoRA Stack/ })
+        expect(loraToggle.getAttribute('aria-expanded')).toBe('false')
+        expect(loraToggle.getAttribute('aria-controls')).toBe('h3-global-lora')
+        fireEvent.click(loraToggle)
+        expect(loraToggle.getAttribute('aria-expanded')).toBe('true')
+        expect(container.querySelector('#h3-global-lora').hidden).toBe(false)
+        fireEvent.click(loraToggle)
+        expect(loraToggle.getAttribute('aria-expanded')).toBe('false')
+        expect(container.querySelector('#h3-global-lora').hidden).toBe(true)
+
+        const randomSeed = screen.getByRole('button', { name: 'Random seed' })
+        expect(randomSeed.textContent).toBe('')
+        expect(randomSeed.title).toBe('Use a random seed (-1)')
+
+        const localModel = screen.getByRole('button', { name: /Windows PC/i })
+        expect(localModel.title).toContain('minimax-h3-local-r2v')
+        expect(localModel.textContent).not.toContain('minimax-h3-local-r2v')
       })
     })

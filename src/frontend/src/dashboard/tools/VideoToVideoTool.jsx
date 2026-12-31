@@ -3,9 +3,15 @@ import { useTrackedObjectUrls } from '../../hooks/useObjectUrls'
 import {
   Upload, Video as VideoIcon, Image as ImageIcon,
   Loader2, Trash2, Check, Film, Wand2, Music, Plus,
-  ImagePlus, Images, RotateCcw, X,
+  ImagePlus, Images, RotateCcw, X, ChevronDown, ChevronRight,
+  Dices, Palette, Pencil, Settings2,
 } from 'lucide-react'
 import InfoTooltip from '../../components/InfoTooltip'
+import {
+  CompactCard,
+  CompactField,
+  CompactIconButton,
+} from '../../components/CompactControls'
 import { DEBUG } from '../../config'
 import { apiFetch } from '../../api'
 import useGeneration from '../../hooks/useGeneration'
@@ -361,38 +367,32 @@ const LoraStackEditor = ({
   disabled = false,
   labelPrefix = 'Global',
 }) => (
-  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
     {configs.map((config, idx) => (
       <div
         key={idx}
         style={{
-          padding: '10px',
+          padding: '8px',
           backgroundColor: 'var(--bg-secondary)',
           borderRadius: '6px',
           border: '1px solid var(--border-color)',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-          <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>LoRA #{idx + 1}</span>
-          <button
-            type="button"
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+          <span style={{ fontSize: '0.75rem', fontWeight: 600 }}>LoRA #{idx + 1}</span>
+          <CompactIconButton
+            icon={Trash2}
+            size={12}
+            label={`Remove ${labelPrefix} LoRA ${idx + 1}`}
+            title="Remove LoRA"
+            danger
             disabled={disabled}
             onClick={() => onChange(configs.filter((_, i) => i !== idx))}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: '#ef4444',
-              cursor: disabled ? 'not-allowed' : 'pointer',
-              fontSize: '0.75rem',
-              opacity: disabled ? 0.6 : 1,
-            }}
-          >
-            ✕ Remove
-          </button>
+          />
         </div>
 
-        <div style={{ marginBottom: '8px' }}>
-          <label style={{ display: 'block', fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>LoRA</label>
+        <div style={{ marginBottom: '6px' }}>
+          <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', marginBottom: '3px' }}>LoRA</label>
           <select
             aria-label={`${labelPrefix} LoRA ${idx + 1} name`}
             value={config.name || ''}
@@ -404,12 +404,12 @@ const LoraStackEditor = ({
             }}
             style={{
               width: '100%',
-              padding: '6px 10px',
+              padding: '5px 8px',
               backgroundColor: 'var(--bg-secondary)',
               border: '1px solid var(--border-color)',
               borderRadius: '4px',
               color: 'var(--text-primary)',
-              fontSize: '0.8rem',
+              fontSize: '0.78rem',
               cursor: disabled ? 'not-allowed' : 'pointer',
               opacity: disabled ? 0.6 : 1,
             }}
@@ -430,8 +430,8 @@ const LoraStackEditor = ({
 
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <label style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Strength</label>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{(config.strength ?? 1.0).toFixed(2)}</span>
+            <label style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Strength</label>
+            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{(config.strength ?? 1.0).toFixed(2)}</span>
           </div>
           <input
             type="range"
@@ -457,13 +457,13 @@ const LoraStackEditor = ({
       disabled={disabled}
       onClick={() => onChange([...configs, { name: '', strength: 1.0 }])}
       style={{
-        padding: '8px',
+        padding: '6px',
         backgroundColor: 'transparent',
         border: '1px dashed var(--border-color)',
         borderRadius: '6px',
         color: 'var(--text-secondary)',
         cursor: disabled ? 'not-allowed' : 'pointer',
-        fontSize: '0.85rem',
+        fontSize: '0.8rem',
         opacity: disabled ? 0.6 : 1,
       }}
     >
@@ -1736,171 +1736,145 @@ export default function VideoToVideoTool({
       `}</style>
 
       {/* Header hint */}
-      <div className="grok-card" style={{ padding: '12px 16px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-          <Film size={16} />
-          <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>MiniMax-H3 Reference-to-Video</span>
-            <span style={{ marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {totalReferences}/{h3Config.max_reference_total} files
-            </span>
-          </div>
-          <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted, #999)' }}>
-            Combine up to {h3Config.max_reference_images} pictures, {h3Config.max_reference_videos} videos and{' '}
-            {h3Config.max_reference_audios} audio clips ({h3Config.max_reference_total} files total). Refer to them
-          in the prompt as <code>&lt;Picture N&gt;</code>, <code>&lt;Video N&gt;</code> and{' '}
-          <code>&lt;Audio N&gt;</code>. A video&apos;s soundtrack counts as an audio reference
-          before standalone audio; at least one picture or video is required. Use sequence mode
-          to generate multiple scenes with the same references and stitch them automatically.
-        </p>
-      </div>
+      <CompactCard
+        icon={Film}
+        title="MiniMax-H3 Reference-to-Video"
+        tooltip={`Combine up to ${h3Config.max_reference_images} pictures, ${h3Config.max_reference_videos} videos and ${h3Config.max_reference_audios} audio clips (${h3Config.max_reference_total} files total). Refer to them in the prompt as <Picture N>, <Video N> and <Audio N>. A video's soundtrack counts as an audio reference before standalone audio; at least one picture or video is required. Use sequence mode to generate multiple scenes with the same references and stitch them automatically.`}
+        badge={`${totalReferences}/${h3Config.max_reference_total} files`}
+      />
 
       {/* Mode */}
-      <div
-        className="grok-card"
-        style={{ padding: '10px 16px', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}
-      >
-        <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Generation mode</span>
-        <div className="grok-toggle-group">
-          {[
-            { value: 'single', label: 'Single clip' },
-            { value: 'sequence', label: 'Multi-scene sequence' },
-          ].map((mode) => (
-            <button
-              key={mode.value}
-              type="button"
-              className={`grok-toggle-btn ${generationMode === mode.value ? 'active' : ''}`}
-              disabled={sequenceActive || busy}
-              onClick={() => {
-                setGenerationMode(mode.value)
-                setError('')
-              }}
-            >
-              {mode.label}
-            </button>
-          ))}
+      <div className="grok-card compact-card">
+        <div className="compact-row">
+          <span className="compact-row-label">
+            <Settings2 size={14} aria-hidden="true" />
+            Generation mode
+          </span>
+          <div className="grok-toggle-group">
+            {[
+              { value: 'single', label: 'Single clip' },
+              { value: 'sequence', label: 'Multi-scene sequence' },
+            ].map((mode) => (
+              <button
+                key={mode.value}
+                type="button"
+                className={`grok-toggle-btn ${generationMode === mode.value ? 'active' : ''}`}
+                disabled={sequenceActive || busy}
+                onClick={() => {
+                  setGenerationMode(mode.value)
+                  setError('')
+                }}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+          <span className="compact-row-status">
+            {generationMode === 'single'
+              ? 'One H3 reference clip'
+              : `${scenes.length} scenes · shared references · automatic stitch`}
+          </span>
         </div>
-        <span style={{ marginLeft: 'auto', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-          {generationMode === 'single'
-            ? 'One H3 reference clip'
-            : `${scenes.length} scenes · shared references · automatic stitch`}
-        </span>
       </div>
 
       {/* Reference Videos */}
-      <div className="grok-card">
-        <div className="grok-card-header">
-          <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <VideoIcon size={16} />
-            Reference Videos (motion, camera, soundtrack)
-          </div>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {refVideos.length}/{h3Config.max_reference_videos}
-            </span>
-        </div>
-
+      <CompactCard
+        icon={VideoIcon}
+        title="Reference Videos"
+        tooltip="Motion, camera and soundtrack references. H3 labels the videos <Video 1>, <Video 2>, ...; a video soundtrack is labeled <Audio N> before standalone audio. Audio-only references are not accepted."
+        badge={`${refVideos.length}/${h3Config.max_reference_videos}`}
+        actions={
+          <CompactIconButton
+            icon={Images}
+            label="Select reference videos from My Creations"
+            title="Select reference videos from My Creations"
+            disabled={
+              refVideos.length >= h3Config.max_reference_videos ||
+              totalReferences >= h3Config.max_reference_total
+            }
+            onClick={() => {
+              setMediaPickerSceneId(null)
+              setMediaPickerKind('videos')
+            }}
+          />
+        }
+      >
         {refVideos.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '10px' }}>
+          <div className="compact-media-list">
             {refVideos.map((ref, idx) => (
-              <div
-                key={ref.previewUrl}
-                style={{
-                  position: 'relative',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '8px',
-                  padding: '8px',
-                }}
-              >
+              <div key={ref.previewUrl} className="compact-media-item">
                 <video
                   src={ref.previewUrl}
                   controls
                   style={{
                     width: '100%',
-                    maxHeight: '260px',
+                    maxHeight: '140px',
                     borderRadius: '6px',
                     background: '#000',
                     display: 'block',
                   }}
                 />
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '6px' }}>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    <strong style={{ color: 'var(--text-primary)' }}>Video {idx + 1}</strong>
+                <div className="compact-media-meta">
+                  <span className="compact-media-name" title={ref.file.name}>
+                    <strong>Video {idx + 1}</strong>
                     {' · '}
                     {ref.file.name}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => removeReference('videos', idx)}
+                  <CompactIconButton
+                    icon={Trash2}
+                    size={12}
+                    label={`Remove reference video ${idx + 1}`}
                     title="Remove reference video"
-                    className="btn ghost sm"
-                    style={{ color: '#ff6b6b', flexShrink: 0 }}
-                  >
-                    <Trash2 size={12} /> Remove
-                  </button>
+                    danger
+                    onClick={() => removeReference('videos', idx)}
+                  />
                 </div>
               </div>
             ))}
           </div>
         )}
 
-          {refVideos.length < h3Config.max_reference_videos && totalReferences < h3Config.max_reference_total ? (
-          <div
-            className="drop-zone"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault()
-              addReferences('videos', e.dataTransfer?.files)
-            }}
-            onClick={() => videoInputRef.current?.click()}
-            style={{ textAlign: 'center', padding: '24px 16px', cursor: 'pointer' }}
-          >
-            <Upload size={24} style={{ margin: '0 auto 8px', opacity: 0.6 }} />
-            <p style={{ margin: 0, fontSize: '0.9rem' }}>
-              Drag &amp; drop reference videos here, or click to browse
-            </p>
-            <p style={{ margin: '4px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+        {refVideos.length < h3Config.max_reference_videos && totalReferences < h3Config.max_reference_total ? (
+          <>
+            <button
+              type="button"
+              className="compact-drop-btn"
+              onClick={() => videoInputRef.current?.click()}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault()
+                addReferences('videos', e.dataTransfer?.files)
+              }}
+              title="Drag & drop or click to browse."
+              style={{ width: '100%' }}
+            >
+              <Upload size={14} aria-hidden="true" />
+              <span>Drop or upload videos</span>
+            </button>
+            <p className="compact-hint">
               MP4, WebM, MOV, M4V, MKV or AVI — each video&apos;s soundtrack is used automatically
             </p>
-            <input
-              ref={videoInputRef}
-              type="file"
-              accept="video/*"
-              multiple
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                addReferences('videos', e.target.files)
-                e.target.value = ''
-              }}
-            />
-          </div>
+          </>
         ) : (
-          <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {totalReferences >= h3Config.max_reference_total
-                ? `Maximum ${h3Config.max_reference_total} reference files reached`
-                : `Maximum ${h3Config.max_reference_videos} reference videos reached`}
+          <p className="compact-hint">
+            {totalReferences >= h3Config.max_reference_total
+              ? `Maximum ${h3Config.max_reference_total} reference files reached`
+              : `Maximum ${h3Config.max_reference_videos} reference videos reached`}
           </p>
         )}
 
-        <button
-          type="button"
-          onClick={() => {
-            setMediaPickerSceneId(null)
-            setMediaPickerKind('videos')
+        <input
+          ref={videoInputRef}
+          type="file"
+          accept="video/*"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            addReferences('videos', e.target.files)
+            e.target.value = ''
           }}
-          className="btn-secondary"
-            disabled={
-              refVideos.length >= h3Config.max_reference_videos ||
-              totalReferences >= h3Config.max_reference_total
-            }
-          style={{ width: '100%', marginTop: '12px' }}
-        >
-          📁 Select reference videos from My Creations
-        </button>
-        <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-          H3 labels the videos <code>&lt;Video 1&gt;</code>, <code>&lt;Video 2&gt;</code>, ...
-          A video soundtrack is labeled <code>&lt;Audio N&gt;</code> before standalone audio;
-          audio-only references are not accepted.
-        </p>
-      </div>
+        />
+      </CompactCard>
 
       {/* Creations / gallery picker */}
       {mediaPickerKind && (
@@ -1997,95 +1971,54 @@ export default function VideoToVideoTool({
       )}
 
       {/* Reference Images */}
-      <div className="grok-card">
-        <div className="grok-card-header">
-          <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <ImageIcon size={16} />
-            Reference Images (identity, appearance, style)
-          </div>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {refImages.length}/{h3Config.max_reference_images}
-            </span>
-        </div>
-
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+      <CompactCard
+        icon={ImageIcon}
+        title="Reference Images"
+        tooltip={`Identity, appearance and style references. Up to ${h3Config.max_reference_images} images — <Picture 1>, <Picture 2>, ... in the prompt, within the ${h3Config.max_reference_total}-file combined limit.`}
+        badge={`${refImages.length}/${h3Config.max_reference_images}`}
+        actions={
+          <CompactIconButton
+            icon={Images}
+            label="Select reference images from My Creations"
+            title="Select reference images from My Creations"
+            disabled={
+              refImages.length >= h3Config.max_reference_images ||
+              totalReferences >= h3Config.max_reference_total
+            }
+            onClick={() => {
+              setMediaPickerSceneId(null)
+              setMediaPickerKind('images')
+            }}
+          />
+        }
+      >
+        <div className="compact-media-grid">
           {refImages.map((ref, idx) => (
-            <div
-              key={idx}
-              style={{
-                position: 'relative',
-                width: '96px',
-                height: '96px',
-                borderRadius: '6px',
-                overflow: 'hidden',
-                border: '1px solid var(--border-color)',
-              }}
-            >
-              <img
-                src={ref.previewUrl}
-                alt={`Reference ${idx + 1}`}
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-              />
-              <button
-                onClick={() => removeReference('images', idx)}
+            <div key={idx} className="compact-thumb">
+              <img src={ref.previewUrl} alt={`Reference ${idx + 1}`} />
+              <CompactIconButton
+                icon={Trash2}
+                size={12}
+                label={`Remove reference image ${idx + 1}`}
                 title="Remove reference image"
-                style={{
-                  position: 'absolute',
-                  top: '4px',
-                  right: '4px',
-                  background: 'rgba(0,0,0,0.7)',
-                  border: 'none',
-                  color: '#ff6b6b',
-                  borderRadius: '50%',
-                  width: '22px',
-                  height: '22px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                }}
-              >
-                <Trash2 size={12} />
-              </button>
-              <div
-                style={{
-                  position: 'absolute',
-                  bottom: 0,
-                  left: 0,
-                  right: 0,
-                  background: 'linear-gradient(transparent, rgba(0,0,0,0.7))',
-                  padding: '10px 4px 2px',
-                  fontSize: '0.65rem',
-                  color: '#fff',
-                  textAlign: 'center',
-                }}
-              >
-                Picture {idx + 1}
-              </div>
+                danger
+                className="compact-media-remove"
+                onClick={() => removeReference('images', idx)}
+              />
+              <span className="compact-thumb-label">Picture {idx + 1}</span>
             </div>
           ))}
 
-            {refImages.length < h3Config.max_reference_images && totalReferences < h3Config.max_reference_total && (
+          {refImages.length < h3Config.max_reference_images && totalReferences < h3Config.max_reference_total && (
             <button
+              type="button"
+              className="compact-add-tile"
               onClick={() => refInputRef.current?.click()}
-              style={{
-                width: '96px',
-                height: '96px',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '4px',
-                background: 'transparent',
-                border: '1px dashed var(--border-color)',
-                borderRadius: '6px',
-                color: 'var(--text-muted)',
-                cursor: 'pointer',
-                fontSize: '0.7rem',
-              }}
+              aria-label="Add reference images"
+              title="Add reference images"
             >
-              <Upload size={18} />
-              Add
+              <Upload size={16} aria-hidden="true" />
+              <span>Add</span>
             </button>
           )}
         </div>
@@ -2101,95 +2034,82 @@ export default function VideoToVideoTool({
             e.target.value = ''
           }}
         />
-
-        <button
-          type="button"
-          onClick={() => {
-            setMediaPickerSceneId(null)
-            setMediaPickerKind('images')
-          }}
-          className="btn-secondary"
-          disabled={
-            refImages.length >= h3Config.max_reference_images ||
-            totalReferences >= h3Config.max_reference_total
-          }
-          style={{ width: '100%', marginTop: '12px' }}
-        >
-          📁 Select reference images from My Creations
-        </button>
-
-          <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            Up to {h3Config.max_reference_images} images — <code>&lt;Picture 1&gt;</code>,{' '}
-            <code>&lt;Picture 2&gt;</code>, ... in the prompt, within the {h3Config.max_reference_total}-file
-          combined limit.
-        </p>
-      </div>
+      </CompactCard>
 
       {/* Reference Audio */}
-      <div className="grok-card">
-        <div className="grok-card-header">
-          <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Music size={16} />
-            Reference Audio (optional)
-          </div>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {refAudios.length}/{h3Config.max_reference_audios}
-            </span>
-        </div>
-
+      <CompactCard
+        icon={Music}
+        title="Reference Audio"
+        tooltip="Optional standalone audio. Audio requires at least one reference image or video. Standalone clips use <Audio N>, numbered after any video soundtracks."
+        badge={`${refAudios.length}/${h3Config.max_reference_audios}`}
+        actions={
+          <>
+            <CompactIconButton
+              icon={Upload}
+              label="Add reference audio"
+              title={
+                hasVisualReference
+                  ? 'Add standalone reference audio'
+                  : 'Add a reference image or video first'
+              }
+              disabled={
+                !hasVisualReference ||
+                refAudios.length >= h3Config.max_reference_audios ||
+                totalReferences >= h3Config.max_reference_total
+              }
+              onClick={() => audioInputRef.current?.click()}
+            />
+            <CompactIconButton
+              icon={Images}
+              label="Select reference audio from My Creations"
+              title={
+                hasVisualReference
+                  ? 'Select standalone reference audio from My Creations'
+                  : 'Add a reference image or video first'
+              }
+              disabled={
+                !hasVisualReference ||
+                refAudios.length >= h3Config.max_reference_audios ||
+                totalReferences >= h3Config.max_reference_total
+              }
+              onClick={() => {
+                setMediaPickerSceneId(null)
+                setMediaPickerKind('audios')
+              }}
+            />
+          </>
+        }
+      >
         {refAudios.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '10px' }}>
+          <div className="compact-media-list">
             {refAudios.map((ref, idx) => (
-              <div
-                key={ref.previewUrl}
-                style={{
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '8px',
-                  padding: '8px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    <strong style={{ color: 'var(--text-primary)' }}>Audio {idx + 1}</strong>
+              <div key={ref.previewUrl} className="compact-media-item">
+                <div className="compact-media-meta" style={{ marginTop: 0 }}>
+                  <span className="compact-media-name" title={ref.file.name}>
+                    <strong>Audio {idx + 1}</strong>
                     {' · '}
                     {ref.file.name}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => removeReference('audios', idx)}
+                  <CompactIconButton
+                    icon={Trash2}
+                    size={12}
+                    label={`Remove reference audio ${idx + 1}`}
                     title="Remove reference audio"
-                    className="btn ghost sm"
-                    style={{ color: '#ff6b6b', flexShrink: 0 }}
-                  >
-                    <Trash2 size={12} /> Remove
-                  </button>
+                    danger
+                    onClick={() => removeReference('audios', idx)}
+                  />
                 </div>
-                <audio src={ref.previewUrl} controls style={{ width: '100%', marginTop: '6px' }} />
+                <audio src={ref.previewUrl} controls style={{ width: '100%', marginTop: '4px' }} />
               </div>
             ))}
           </div>
         )}
 
-          {refAudios.length < h3Config.max_reference_audios && totalReferences < h3Config.max_reference_total ? (
-          <button
-            type="button"
-            onClick={() => audioInputRef.current?.click()}
-            disabled={!hasVisualReference}
-            className="btn-secondary"
-            title={
-              hasVisualReference
-                ? 'Add standalone reference audio'
-                : 'Add a reference image or video first'
-            }
-            style={{ width: '100%', opacity: hasVisualReference ? 1 : 0.5 }}
-          >
-            <Upload size={14} /> Add reference audio
-          </button>
-        ) : (
-          <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {totalReferences >= h3Config.max_reference_total
-                ? `Maximum ${h3Config.max_reference_total} reference files reached`
-                : `Maximum ${h3Config.max_reference_audios} reference audio clips reached`}
+        {(refAudios.length >= h3Config.max_reference_audios || totalReferences >= h3Config.max_reference_total) && (
+          <p className="compact-hint" style={{ margin: 0 }}>
+            {totalReferences >= h3Config.max_reference_total
+              ? `Maximum ${h3Config.max_reference_total} reference files reached`
+              : `Maximum ${h3Config.max_reference_audios} reference audio clips reached`}
           </p>
         )}
 
@@ -2204,110 +2124,73 @@ export default function VideoToVideoTool({
             e.target.value = ''
           }}
         />
-
-        <button
-          type="button"
-          onClick={() => {
-            setMediaPickerSceneId(null)
-            setMediaPickerKind('audios')
-          }}
-          className="btn-secondary"
-          disabled={
-            !hasVisualReference ||
-            refAudios.length >= h3Config.max_reference_audios ||
-            totalReferences >= h3Config.max_reference_total
-          }
-          title={
-            hasVisualReference
-              ? 'Select standalone reference audio from My Creations'
-              : 'Add a reference image or video first'
-          }
-          style={{ width: '100%', marginTop: '12px', opacity: hasVisualReference ? 1 : 0.5 }}
-        >
-          📁 Select reference audio from My Creations
-        </button>
-
-        <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-          Audio requires at least one reference image or video. Standalone clips use{' '}
-          <code>&lt;Audio N&gt;</code>, numbered after any video soundtracks.
-        </p>
-      </div>
+      </CompactCard>
 
         {/* Prompt (single) / Scenes (sequence) */}
         {generationMode === 'single' ? (
-          <div className="grok-card">
-            <div className="form-group">
-              <label className="grok-section-label">
-                Reference Prompt
-                <InfoTooltip text="Describe the generation in H3 prompt style: reference <Picture N>, <Video N>, <Audio N> and <Subject N>. Bind every label you use to a source reference. Video soundtracks are counted as audio references before standalone audio." />
-              </label>
+          <div className="grok-card compact-card">
+            <div className="compact-field">
+              <div className="compact-field-head">
+                <label className="compact-field-label" htmlFor="h3-reference-prompt">
+                  Reference Prompt
+                </label>
+                <InfoTooltip text="Describe the generation in H3 prompt style: reference <Picture N>, <Video N>, <Audio N> and <Subject N>. Bind every label you use to a source reference. H3 obeys structured prompts: bind every <Picture N>, <Video N> and <Audio N> you use and keep the retention rules (camera, timing, identity) explicit. Video soundtracks are counted as audio references before standalone audio." ariaLabel="Reference Prompt help" />
+              </div>
               <textarea
+                id="h3-reference-prompt"
                 className="form-textarea"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                rows={6}
+                rows={4}
                 placeholder={'Use <Picture 1> for the person in <Video 1>; keep camera, framing and timing unchanged, with the soundtrack from <Audio 1>.\n\nExample: <Video 1> is the motion and camera reference. <Picture 1> supplies the identity for <Subject 1>. <Audio 1> supplies the voice timbre. Preserve the framing, timing and environment of <Video 1>.'}
                 style={{
                   width: '100%',
                   boxSizing: 'border-box',
-                  padding: '10px',
+                  padding: '8px',
                   backgroundColor: '#0f0f0f',
                   border: '1px solid var(--border-color)',
                   borderRadius: '8px',
                   resize: 'vertical',
-                  fontSize: '0.85rem',
+                  fontSize: '0.82rem',
                 }}
               />
-              <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted, #666)' }}>
-                💡 H3 obeys structured prompts: bind every <code>&lt;Picture N&gt;</code>,{' '}
-                <code>&lt;Video N&gt;</code> and <code>&lt;Audio N&gt;</code> you use and keep the
-                retention rules (camera, timing, identity) explicit.
-              </p>
             </div>
           </div>
         ) : (
-          <div className="grok-card">
-            <div className="grok-card-header">
-                <div className="grok-card-title">
-                  Sequence Scenes
-                  <InfoTooltip text="Each scene is generated as its own H3 reference clip with the shared references above, or with its own per-scene media override, in order. The backend stitches the clips into one video with ffmpeg when all scenes finish. Credits follow the configured adapter pricing; stitching itself is free." />
-                </div>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  {scenes.length}/{h3Config.max_scenes} scenes
-                </span>
-              </div>
-
-              <div
+          <CompactCard
+            icon={Film}
+            title="Sequence Scenes"
+            tooltip="Each scene is generated as its own H3 reference clip with the shared references above, or with its own per-scene media override, in order. The backend stitches the clips into one video with ffmpeg when all scenes finish. Scenes run one at a time on the H3 reference adapter. Credits follow the configured adapter pricing as each scene completes; the automatic ffmpeg stitch adds no extra charge."
+            badge={`${scenes.length}/${h3Config.max_scenes} scenes`}
+          >
+            <div
+              className="compact-row"
+              style={{
+                fontSize: '0.8rem',
+                opacity: sequenceActive ? 0.6 : 1,
+              }}
+            >
+              <input
+                id="h3-continue-from-previous-frame"
+                type="checkbox"
+                checked={continueFromPreviousFrame}
+                onChange={(e) => setContinueFromPreviousFrame(e.target.checked)}
+                disabled={sequenceActive}
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  marginTop: '10px',
-                  fontSize: '0.8rem',
-                  opacity: sequenceActive ? 0.6 : 1,
+                  accentColor: 'var(--accent-color, #a78bfa)',
+                  cursor: sequenceActive ? 'not-allowed' : 'pointer',
                 }}
+              />
+              <label
+                htmlFor="h3-continue-from-previous-frame"
+                style={{ cursor: sequenceActive ? 'not-allowed' : 'pointer' }}
               >
-                <input
-                  id="h3-continue-from-previous-frame"
-                  type="checkbox"
-                  checked={continueFromPreviousFrame}
-                  onChange={(e) => setContinueFromPreviousFrame(e.target.checked)}
-                  disabled={sequenceActive}
-                  style={{
-                    accentColor: 'var(--accent-color, #a78bfa)',
-                    cursor: sequenceActive ? 'not-allowed' : 'pointer',
-                  }}
-                />
-                <label
-                  htmlFor="h3-continue-from-previous-frame"
-                  style={{ cursor: sequenceActive ? 'not-allowed' : 'pointer' }}
-                >
-                  Continue from previous scene&apos;s last frame — default for all scenes
-                </label>
-                <InfoTooltip text="Default for every scene after the first: each scene starts from the previous scene's last frame via the H3 guide keyframe. Override it per scene below. No extra credits are charged." />
-              </div>
+                Continue from previous scene&apos;s last frame
+              </label>
+              <InfoTooltip text="Default for every scene after the first: each scene starts from the previous scene's last frame via the H3 guide keyframe. Override it per scene below. No extra credits are charged." ariaLabel="Scene continuity help" />
+            </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
+            <div className="compact-scenes">
                 {scenes.map((scene, idx) => {
                   const framesForScene = h3FramesForDuration(scene.durationSeconds, h3Config)
                   const effectiveContinueFromPreviousFrame =
@@ -2336,17 +2219,9 @@ export default function VideoToVideoTool({
                       sceneReferenceTotal >= h3Config.max_reference_total
                     : false
                 return (
-                  <div
-                    key={scene.id}
-                    style={{
-                      border: '1px solid var(--border-color)',
-                      borderRadius: '8px',
-                      padding: '12px',
-                      backgroundColor: 'var(--bg-secondary)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Scene {idx + 1}</span>
+                  <div key={scene.id} className="compact-scene">
+                    <div className="compact-scene-head">
+                      <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>Scene {idx + 1}</span>
                       <input
                         type="range"
                         min={sceneSeconds[0]}
@@ -2373,13 +2248,7 @@ export default function VideoToVideoTool({
                         }}
                         aria-label={`Scene ${idx + 1} duration`}
                       />
-                      <span
-                        style={{
-                          fontSize: '0.78rem',
-                          color: 'var(--text-muted)',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
+                      <span className="compact-scene-meta">
                         {scene.durationSeconds}s · {framesForScene}f
                         {modeIsFree
                           ? modelMode === 'local'
@@ -2387,537 +2256,483 @@ export default function VideoToVideoTool({
                             : ' · no credits'
                           : ` · ~${sceneCost(scene.durationSeconds, h3Config, modeTiers)} credits`}
                       </span>
-                      <button
-                        type="button"
-                        className="btn ghost sm"
-                          onClick={() => removeScene(idx)}
-                          disabled={sequenceActive || scenes.length <= h3Config.min_scenes}
-                          title={
-                            scenes.length <= h3Config.min_scenes
-                              ? `A sequence needs at least ${h3Config.min_scenes} scenes`
-                              : 'Remove this scene'
+                      <CompactIconButton
+                        icon={Trash2}
+                        label={`Remove scene ${idx + 1}`}
+                        title={
+                          scenes.length <= h3Config.min_scenes
+                            ? `A sequence needs at least ${h3Config.min_scenes} scenes`
+                            : 'Remove this scene'
                         }
-                        style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
-                      >
-                        <Trash2 size={14} /> Remove
-                      </button>
+                        disabled={sequenceActive || scenes.length <= h3Config.min_scenes}
+                        onClick={() => removeScene(idx)}
+                        style={{ marginLeft: 'auto' }}
+                      />
                     </div>
                     <textarea
                       className="form-textarea"
                       value={scene.prompt}
                       onChange={(e) => updateScene(idx, { prompt: e.target.value })}
-                      rows={3}
+                      rows={2}
                       disabled={sequenceActive}
+                      aria-label={`Scene ${idx + 1} prompt`}
                       placeholder={`Describe scene ${idx + 1} using its <Picture N>, <Video N> and <Audio N> references.`}
                       style={{
                         width: '100%',
                         boxSizing: 'border-box',
-                        padding: '10px',
+                        padding: '8px',
                         backgroundColor: '#0f0f0f',
                         border: '1px solid var(--border-color)',
                         borderRadius: '8px',
                         resize: 'vertical',
-                        fontSize: '0.85rem',
+                        fontSize: '0.82rem',
                       }}
                     />
-                      <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                        {framesForScene} frames · {(framesForScene / h3Config.fps).toFixed(1)}s at {h3Config.fps} fps
+                    <p className="compact-hint">
+                      {framesForScene} frames · {(framesForScene / h3Config.fps).toFixed(1)}s at {h3Config.fps} fps
+                    </p>
+                    {idx === 0 ? (
+                      <p className="compact-hint">
+                        First scene — no previous frame to continue from.
                       </p>
-                      {idx === 0 ? (
-                        <p style={{ margin: '6px 0 0', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                          First scene — no previous frame to continue from.
-                        </p>
-                      ) : (
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            flexWrap: 'wrap',
-                            marginTop: '8px',
-                            fontSize: '0.78rem',
-                            opacity: sequenceActive ? 0.6 : 1,
+                    ) : (
+                      <div
+                        className="compact-row"
+                        style={{
+                          fontSize: '0.78rem',
+                          opacity: sequenceActive ? 0.6 : 1,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Continue from previous scene for scene ${idx + 1}`}
+                          checked={effectiveContinueFromPreviousFrame}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                            updateScene(idx, {
+                              continueFromPreviousFrame: next === continueFromPreviousFrame ? null : next,
+                            })
                           }}
+                          disabled={sequenceActive}
+                          style={{
+                            accentColor: 'var(--accent-color, #a78bfa)',
+                            cursor: sequenceActive ? 'not-allowed' : 'pointer',
+                          }}
+                        />
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          Continue from previous frame
+                        </span>
+                        <span
+                          className="compact-badge"
+                          title={
+                            scene.continueFromPreviousFrame === null
+                              ? 'Using the sequence default'
+                              : 'Overridden for this scene'
+                          }
                         >
-                          <input
-                            type="checkbox"
-                            aria-label={`Continue from previous scene for scene ${idx + 1}`}
-                            checked={effectiveContinueFromPreviousFrame}
-                            onChange={(e) => {
-                              const next = e.target.checked
-                              updateScene(idx, {
-                                continueFromPreviousFrame: next === continueFromPreviousFrame ? null : next,
-                              })
-                            }}
+                          {scene.continueFromPreviousFrame === null ? 'default' : 'custom'}
+                        </span>
+                        {scene.continueFromPreviousFrame !== null && (
+                          <CompactIconButton
+                            icon={RotateCcw}
+                            label={`Use default continuity for scene ${idx + 1}`}
+                            title="Use the sequence default"
                             disabled={sequenceActive}
-                            style={{
-                              accentColor: 'var(--accent-color, #a78bfa)',
-                              cursor: sequenceActive ? 'not-allowed' : 'pointer',
-                            }}
+                            onClick={() =>
+                              updateScene(idx, { continueFromPreviousFrame: null })
+                            }
+                            style={{ marginLeft: 'auto' }}
                           />
-                          <span style={{ color: 'var(--text-muted)' }}>
-                            Continue from previous scene&apos;s last frame
-                            {scene.continueFromPreviousFrame === null
-                              ? ' — using default'
-                              : ' — overridden for this scene'}
+                        )}
+                      </div>
+                    )}
+                    <div
+                      className="compact-scene-section"
+                      style={{ opacity: sequenceActive ? 0.7 : 1 }}
+                    >
+                      {scene.loras === null ? (
+                        <div className="compact-row">
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              fontSize: '0.75rem',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            <Palette size={13} aria-hidden="true" />
+                            LoRA Stack — using default ({loraConfigs.length > 0 ? `${loraConfigs.length} active` : 'none'})
+                            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot. Scenes without an override use this default stack." ariaLabel={`Scene ${idx + 1} default LoRAs help`} />
                           </span>
-                          {scene.continueFromPreviousFrame !== null && (
+                          <CompactIconButton
+                            icon={Wand2}
+                            label={`Override LoRAs for scene ${idx + 1}`}
+                            title="Copy the default LoRA stack for this scene"
+                            disabled={sequenceActive}
+                            onClick={() => {
+                              updateScene(idx, {
+                                loras: loraConfigs.map((config) => ({ ...config })),
+                              })
+                              setExpandedSceneLoras((prev) => ({ ...prev, [scene.id]: true }))
+                            }}
+                            style={{ marginLeft: 'auto' }}
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <div className="compact-section-row">
                             <button
                               type="button"
-                              className="btn ghost sm"
-                              aria-label={`Use default continuity for scene ${idx + 1}`}
+                              className="compact-disclosure-btn"
+                              aria-label={`Toggle LoRAs for scene ${idx + 1}`}
+                              aria-expanded={!!expandedSceneLoras[scene.id]}
+                              aria-controls={
+                                expandedSceneLoras[scene.id]
+                                  ? `h3-scene-loras-${scene.id}`
+                                  : undefined
+                              }
                               disabled={sequenceActive}
                               onClick={() =>
-                                updateScene(idx, { continueFromPreviousFrame: null })
+                                setExpandedSceneLoras((prev) => ({
+                                  ...prev,
+                                  [scene.id]: !prev[scene.id],
+                                }))
                               }
-                              style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
                             >
-                              Use default
+                              <Palette size={13} aria-hidden="true" />
+                              <span>LoRA Stack — {scene.loras.length} active</span>
+                              <span className="compact-chevron">
+                                {expandedSceneLoras[scene.id] ? (
+                                  <ChevronDown size={14} aria-hidden="true" />
+                                ) : (
+                                  <ChevronRight size={14} aria-hidden="true" />
+                                )}
+                              </span>
                             </button>
+                            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot." ariaLabel={`Scene ${idx + 1} LoRA override help`} />
+                            <CompactIconButton
+                              icon={RotateCcw}
+                              label={`Use default LoRAs for scene ${idx + 1}`}
+                              title="Use the default LoRA stack"
+                              disabled={sequenceActive}
+                              onClick={() => {
+                                updateScene(idx, { loras: null })
+                                setExpandedSceneLoras((prev) => ({ ...prev, [scene.id]: false }))
+                              }}
+                            />
+                          </div>
+                          {expandedSceneLoras[scene.id] && (
+                            <div
+                              id={`h3-scene-loras-${scene.id}`}
+                              style={{ marginTop: '6px' }}
+                            >
+                              <LoraStackEditor
+                                configs={scene.loras}
+                                onChange={(next) => updateScene(idx, { loras: next })}
+                                filteredLoras={filteredLoras}
+                                disabled={sequenceActive}
+                                labelPrefix={`Scene ${idx + 1}`}
+                              />
+                            </div>
                           )}
                         </div>
                       )}
-                      <div
-                        style={{
-                          marginTop: '10px',
-                          paddingTop: '10px',
-                          borderTop: '1px solid var(--border-color)',
-                          opacity: sequenceActive ? 0.7 : 1,
-                        }}
-                      >
-                        {scene.loras === null ? (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                              LoRA Stack — using default ({loraConfigs.length > 0 ? `${loraConfigs.length} active` : 'none'})
-                            </span>
-                            <button
-                              type="button"
-                              className="btn ghost sm"
-                              aria-label={`Override LoRAs for scene ${idx + 1}`}
-                              disabled={sequenceActive}
-                              onClick={() => {
-                                updateScene(idx, {
-                                  loras: loraConfigs.map((config) => ({ ...config })),
-                                })
-                                setExpandedSceneLoras((prev) => ({ ...prev, [scene.id]: true }))
-                              }}
-                              style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
-                            >
-                              Override for this scene
-                            </button>
-                          </div>
-                        ) : (
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <button
-                                type="button"
-                                aria-label={`Toggle LoRAs for scene ${idx + 1}`}
-                                aria-expanded={!!expandedSceneLoras[scene.id]}
-                                disabled={sequenceActive}
-                                onClick={() =>
-                                  setExpandedSceneLoras((prev) => ({
-                                    ...prev,
-                                    [scene.id]: !prev[scene.id],
-                                  }))
-                                }
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  background: 'transparent',
-                                  border: 'none',
-                                  padding: 0,
-                                  color: 'var(--text-primary)',
-                                  cursor: sequenceActive ? 'not-allowed' : 'pointer',
-                                  fontSize: '0.82rem',
-                                  fontWeight: 500,
-                                  opacity: sequenceActive ? 0.7 : 1,
-                                }}
-                              >
-                                <span>🎨 LoRA Stack — {scene.loras.length} active</span>
-                                <span style={{ opacity: 0.5, fontSize: '0.75rem' }}>
-                                  {expandedSceneLoras[scene.id] ? '▼' : '▶'}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                aria-label={`Use default LoRAs for scene ${idx + 1}`}
-                                disabled={sequenceActive}
-                                onClick={() => {
-                                  updateScene(idx, { loras: null })
-                                  setExpandedSceneLoras((prev) => ({ ...prev, [scene.id]: false }))
-                                }}
-                                style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
-                              >
-                                Use default
-                              </button>
-                            </div>
-                            {expandedSceneLoras[scene.id] && (
-                              <div style={{ marginTop: '8px' }}>
-                                <LoraStackEditor
-                                  configs={scene.loras}
-                                  onChange={(next) => updateScene(idx, { loras: next })}
-                                  filteredLoras={filteredLoras}
-                                  disabled={sequenceActive}
-                                  labelPrefix={`Scene ${idx + 1}`}
-                                />
-                                <div
-                                  style={{
-                                    marginTop: '6px',
-                                    fontSize: '0.72rem',
-                                    color: 'var(--text-muted)',
-                                    fontStyle: 'italic',
-                                  }}
-                                >
-                                  💡 MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot.
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                      <div
-                        style={{
-                          marginTop: '10px',
-                          paddingTop: '10px',
-                          borderTop: '1px solid var(--border-color)',
-                          opacity: sequenceActive ? 0.7 : 1,
-                        }}
-                      >
-                        {sceneReferences === null ? (
-                          <div
+                    </div>
+                    <div
+                      className="compact-scene-section"
+                      style={{ opacity: sequenceActive ? 0.7 : 1 }}
+                    >
+                      {sceneReferences === null ? (
+                        <div className="compact-row">
+                          <span
                             style={{
-                              display: 'flex',
+                              display: 'inline-flex',
                               alignItems: 'center',
-                              gap: '8px',
-                              flexWrap: 'wrap',
+                              gap: '5px',
+                              fontSize: '0.75rem',
+                              color: 'var(--text-muted)',
                             }}
                           >
+                            <ImageIcon size={13} aria-hidden="true" />
+                            Shared media
+                            <InfoTooltip text="This scene uses the shared reference images, videos and audio above. Override it to give this scene its own media set." ariaLabel={`Scene ${idx + 1} shared media help`} />
+                          </span>
+                          <CompactIconButton
+                            icon={ImagePlus}
+                            label={`Override media for scene ${idx + 1}`}
+                            title="Copy the shared references and override them for this scene"
+                            disabled={sequenceActive}
+                            onClick={() => overrideSceneMedia(idx)}
+                            style={{ marginLeft: 'auto' }}
+                          />
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          <div className="compact-row">
                             <span
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: '6px',
-                                fontSize: '0.78rem',
+                                gap: '5px',
+                                fontSize: '0.75rem',
                                 color: 'var(--text-muted)',
                               }}
                             >
-                              <ImageIcon size={14} aria-hidden="true" />
-                              Media — using shared references
-                              <InfoTooltip text="This scene uses the shared reference images, videos and audio above. Override it to give this scene its own media set." />
+                              <ImageIcon size={13} aria-hidden="true" />
+                              Scene media
+                              <InfoTooltip text="This scene uses its own reference media instead of the shared references above. Picture/Video/Audio numbers in this scene's prompt refer to these lists." ariaLabel={`Scene ${idx + 1} media override help`} />
                             </span>
-                            <button
-                              type="button"
-                              className="btn ghost sm"
-                              aria-label={`Override media for scene ${idx + 1}`}
-                              title="Copy the shared references and override them for this scene"
+                            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                              {sceneReferences.images.length}/{h3Config.max_reference_images} img ·{' '}
+                              {sceneReferences.videos.length}/{h3Config.max_reference_videos} vid ·{' '}
+                              {sceneReferences.audios.length}/{h3Config.max_reference_audios} aud
+                            </span>
+                            <CompactIconButton
+                              icon={RotateCcw}
+                              label={`Use shared media for scene ${idx + 1}`}
+                              title="Reset this scene to the shared references"
                               disabled={sequenceActive}
-                              onClick={() => overrideSceneMedia(idx)}
-                              style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
-                            >
-                              <ImagePlus size={14} /> Override for this scene
-                            </button>
+                              onClick={() => resetSceneMedia(idx)}
+                              style={{ marginLeft: 'auto' }}
+                            />
                           </div>
-                        ) : (
                           <div
                             style={{
                               display: 'flex',
-                              flexDirection: 'column',
+                              alignItems: 'center',
                               gap: '6px',
+                              flexWrap: 'wrap',
                             }}
                           >
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                flexWrap: 'wrap',
-                              }}
-                            >
+                            {sceneReferences.images.map((ref, refIdx) => (
                               <span
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  fontSize: '0.78rem',
-                                  color: 'var(--text-muted)',
-                                }}
+                                key={ref.id}
+                                title={ref.file?.name}
+                                style={SCENE_MEDIA_CHIP_STYLE}
                               >
-                                <ImageIcon size={14} aria-hidden="true" />
-                                Media — scene override
-                                <InfoTooltip text="This scene uses its own reference media instead of the shared references above. Picture/Video/Audio numbers in this scene's prompt refer to these lists." />
+                                <ImageIcon size={11} aria-hidden="true" />
+                                Picture {refIdx + 1}
+                                <button
+                                  type="button"
+                                  className="compact-chip-remove"
+                                  aria-label={`Remove image ${refIdx + 1} from scene ${idx + 1}`}
+                                  title={`Remove ${ref.file?.name || 'reference image'}`}
+                                  disabled={sequenceActive}
+                                  onClick={() => removeSceneReference(idx, 'images', refIdx)}
+                                  style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
+                                >
+                                  <X size={10} aria-hidden="true" />
+                                </button>
                               </span>
+                            ))}
+                            {sceneReferences.videos.map((ref, refIdx) => (
                               <span
-                                style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}
+                                key={ref.id}
+                                title={ref.file?.name}
+                                style={SCENE_MEDIA_CHIP_STYLE}
                               >
-                                {sceneReferences.images.length}/{h3Config.max_reference_images} img ·{' '}
-                                {sceneReferences.videos.length}/{h3Config.max_reference_videos} vid ·{' '}
-                                {sceneReferences.audios.length}/{h3Config.max_reference_audios} aud
+                                <VideoIcon size={11} aria-hidden="true" />
+                                Video {refIdx + 1}
+                                <button
+                                  type="button"
+                                  className="compact-chip-remove"
+                                  aria-label={`Remove video ${refIdx + 1} from scene ${idx + 1}`}
+                                  title={`Remove ${ref.file?.name || 'reference video'}`}
+                                  disabled={sequenceActive}
+                                  onClick={() => removeSceneReference(idx, 'videos', refIdx)}
+                                  style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
+                                >
+                                  <X size={10} aria-hidden="true" />
+                                </button>
                               </span>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                aria-label={`Use shared media for scene ${idx + 1}`}
-                                title="Reset this scene to the shared references"
-                                disabled={sequenceActive}
-                                onClick={() => resetSceneMedia(idx)}
-                                style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
+                            ))}
+                            {sceneReferences.audios.map((ref, refIdx) => (
+                              <span
+                                key={ref.id}
+                                title={ref.file?.name}
+                                style={SCENE_MEDIA_CHIP_STYLE}
                               >
-                                <RotateCcw size={14} /> Use shared references
-                              </button>
-                            </div>
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                flexWrap: 'wrap',
-                              }}
-                            >
-                              {sceneReferences.images.map((ref, refIdx) => (
-                                <span
-                                  key={ref.id}
-                                  title={ref.file?.name}
-                                  style={SCENE_MEDIA_CHIP_STYLE}
+                                <Music size={11} aria-hidden="true" />
+                                Audio {refIdx + 1}
+                                <button
+                                  type="button"
+                                  className="compact-chip-remove"
+                                  aria-label={`Remove audio ${refIdx + 1} from scene ${idx + 1}`}
+                                  title={`Remove ${ref.file?.name || 'reference audio'}`}
+                                  disabled={sequenceActive}
+                                  onClick={() => removeSceneReference(idx, 'audios', refIdx)}
+                                  style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
                                 >
-                                  <ImageIcon size={11} aria-hidden="true" />
-                                  Picture {refIdx + 1}
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove image ${refIdx + 1} from scene ${idx + 1}`}
-                                    title={`Remove ${ref.file?.name || 'reference image'}`}
-                                    disabled={sequenceActive}
-                                    onClick={() => removeSceneReference(idx, 'images', refIdx)}
-                                    style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
-                                  >
-                                    <X size={10} />
-                                  </button>
-                                </span>
-                              ))}
-                              {sceneReferences.videos.map((ref, refIdx) => (
-                                <span
-                                  key={ref.id}
-                                  title={ref.file?.name}
-                                  style={SCENE_MEDIA_CHIP_STYLE}
-                                >
-                                  <VideoIcon size={11} aria-hidden="true" />
-                                  Video {refIdx + 1}
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove video ${refIdx + 1} from scene ${idx + 1}`}
-                                    title={`Remove ${ref.file?.name || 'reference video'}`}
-                                    disabled={sequenceActive}
-                                    onClick={() => removeSceneReference(idx, 'videos', refIdx)}
-                                    style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
-                                  >
-                                    <X size={10} />
-                                  </button>
-                                </span>
-                              ))}
-                              {sceneReferences.audios.map((ref, refIdx) => (
-                                <span
-                                  key={ref.id}
-                                  title={ref.file?.name}
-                                  style={SCENE_MEDIA_CHIP_STYLE}
-                                >
-                                  <Music size={11} aria-hidden="true" />
-                                  Audio {refIdx + 1}
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove audio ${refIdx + 1} from scene ${idx + 1}`}
-                                    title={`Remove ${ref.file?.name || 'reference audio'}`}
-                                    disabled={sequenceActive}
-                                    onClick={() => removeSceneReference(idx, 'audios', refIdx)}
-                                    style={SCENE_MEDIA_CHIP_REMOVE_STYLE}
-                                  >
-                                    <X size={10} />
-                                  </button>
-                                </span>
-                              ))}
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                aria-label={`Add image to scene ${idx + 1}`}
-                                title={
-                                  sceneImageLimitReached
-                                    ? `Scene ${idx + 1} reached the reference image or ${h3Config.max_reference_total}-file total limit`
-                                    : `Add a reference image for scene ${idx + 1} (${sceneReferences.images.length}/${h3Config.max_reference_images})`
-                                }
-                                disabled={sequenceActive || sceneImageLimitReached}
-                                onClick={() =>
-                                  document
-                                    .getElementById(sceneMediaInputId(scene.id, 'images'))
-                                    ?.click()
-                                }
-                                style={{ padding: '4px 6px' }}
-                              >
-                                <ImagePlus size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                aria-label={`Add video to scene ${idx + 1}`}
-                                title={
-                                  sceneVideoLimitReached
-                                    ? `Scene ${idx + 1} reached the reference video or ${h3Config.max_reference_total}-file total limit`
-                                    : `Add a reference video for scene ${idx + 1} (${sceneReferences.videos.length}/${h3Config.max_reference_videos})`
-                                }
-                                disabled={sequenceActive || sceneVideoLimitReached}
-                                onClick={() =>
-                                  document
-                                    .getElementById(sceneMediaInputId(scene.id, 'videos'))
-                                    ?.click()
-                                }
-                                style={{ padding: '4px 6px' }}
-                              >
-                                <VideoIcon size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                aria-label={`Add audio to scene ${idx + 1}`}
-                                title={
-                                  !sceneHasVisualReference
-                                    ? 'Add a reference image or video first'
-                                    : sceneAudioLimitReached
-                                      ? `Scene ${idx + 1} reached the reference audio or ${h3Config.max_reference_total}-file total limit`
-                                      : `Add reference audio for scene ${idx + 1} (${sceneReferences.audios.length}/${h3Config.max_reference_audios})`
-                                }
-                                disabled={
-                                  sequenceActive ||
-                                  !sceneHasVisualReference ||
-                                  sceneAudioLimitReached
-                                }
-                                onClick={() =>
-                                  document
-                                    .getElementById(sceneMediaInputId(scene.id, 'audios'))
-                                    ?.click()
-                                }
-                                style={{ padding: '4px 6px' }}
-                              >
-                                <Music size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                aria-label={`Pick media for scene ${idx + 1} from My Creations`}
-                                title={`Select reference media for scene ${idx + 1} from My Creations`}
-                                disabled={sequenceActive}
-                                onClick={() => {
-                                  setMediaPickerSceneId(scene.id)
-                                  setMediaPickerKind('all')
-                                }}
-                                style={{ padding: '4px 6px' }}
-                              >
-                                <Images size={14} />
-                              </button>
-                            </div>
-                            <input
-                              id={sceneMediaInputId(scene.id, 'images')}
-                              type="file"
-                              accept="image/png,image/jpeg,image/webp"
-                              multiple
-                              style={{ display: 'none' }}
-                              onChange={(e) => {
-                                addSceneReferences(idx, 'images', e.target.files)
-                                e.target.value = ''
-                              }}
+                                  <X size={10} aria-hidden="true" />
+                                </button>
+                              </span>
+                            ))}
+                            <CompactIconButton
+                              icon={ImagePlus}
+                              label={`Add image to scene ${idx + 1}`}
+                              title={
+                                sceneImageLimitReached
+                                  ? `Scene ${idx + 1} reached the reference image or ${h3Config.max_reference_total}-file total limit`
+                                  : `Add a reference image for scene ${idx + 1} (${sceneReferences.images.length}/${h3Config.max_reference_images})`
+                              }
+                              disabled={sequenceActive || sceneImageLimitReached}
+                              onClick={() =>
+                                document
+                                  .getElementById(sceneMediaInputId(scene.id, 'images'))
+                                  ?.click()
+                              }
                             />
-                            <input
-                              id={sceneMediaInputId(scene.id, 'videos')}
-                              type="file"
-                              accept="video/*"
-                              multiple
-                              style={{ display: 'none' }}
-                              onChange={(e) => {
-                                addSceneReferences(idx, 'videos', e.target.files)
-                                e.target.value = ''
-                              }}
+                            <CompactIconButton
+                              icon={VideoIcon}
+                              label={`Add video to scene ${idx + 1}`}
+                              title={
+                                sceneVideoLimitReached
+                                  ? `Scene ${idx + 1} reached the reference video or ${h3Config.max_reference_total}-file total limit`
+                                  : `Add a reference video for scene ${idx + 1} (${sceneReferences.videos.length}/${h3Config.max_reference_videos})`
+                              }
+                              disabled={sequenceActive || sceneVideoLimitReached}
+                              onClick={() =>
+                                document
+                                  .getElementById(sceneMediaInputId(scene.id, 'videos'))
+                                  ?.click()
+                              }
                             />
-                            <input
-                              id={sceneMediaInputId(scene.id, 'audios')}
-                              type="file"
-                              accept="audio/*"
-                              multiple
-                              style={{ display: 'none' }}
-                              onChange={(e) => {
-                                addSceneReferences(idx, 'audios', e.target.files)
-                                e.target.value = ''
+                            <CompactIconButton
+                              icon={Music}
+                              label={`Add audio to scene ${idx + 1}`}
+                              title={
+                                !sceneHasVisualReference
+                                  ? 'Add a reference image or video first'
+                                  : sceneAudioLimitReached
+                                    ? `Scene ${idx + 1} reached the reference audio or ${h3Config.max_reference_total}-file total limit`
+                                    : `Add reference audio for scene ${idx + 1} (${sceneReferences.audios.length}/${h3Config.max_reference_audios})`
+                              }
+                              disabled={
+                                sequenceActive ||
+                                !sceneHasVisualReference ||
+                                sceneAudioLimitReached
+                              }
+                              onClick={() =>
+                                document
+                                  .getElementById(sceneMediaInputId(scene.id, 'audios'))
+                                  ?.click()
+                              }
+                            />
+                            <CompactIconButton
+                              icon={Images}
+                              label={`Pick media for scene ${idx + 1} from My Creations`}
+                              title={`Select reference media for scene ${idx + 1} from My Creations`}
+                              disabled={sequenceActive}
+                              onClick={() => {
+                                setMediaPickerSceneId(scene.id)
+                                setMediaPickerKind('all')
                               }}
                             />
                           </div>
-                        )}
-                      </div>
+                          <input
+                            id={sceneMediaInputId(scene.id, 'images')}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            multiple
+                            style={{ display: 'none' }}
+                            onChange={(e) => {
+                              addSceneReferences(idx, 'images', e.target.files)
+                              e.target.value = ''
+                            }}
+                          />
+                          <input
+                            id={sceneMediaInputId(scene.id, 'videos')}
+                            type="file"
+                            accept="video/*"
+                            multiple
+                            style={{ display: 'none' }}
+                            onChange={(e) => {
+                              addSceneReferences(idx, 'videos', e.target.files)
+                              e.target.value = ''
+                            }}
+                          />
+                          <input
+                            id={sceneMediaInputId(scene.id, 'audios')}
+                            type="file"
+                            accept="audio/*"
+                            multiple
+                            style={{ display: 'none' }}
+                            onChange={(e) => {
+                              addSceneReferences(idx, 'audios', e.target.files)
+                              e.target.value = ''
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )
               })}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '12px', flexWrap: 'wrap' }}>
+            <div className="compact-row" style={{ marginTop: '8px' }}>
               <button
-                  type="button"
-                  className="btn ghost sm"
-                  onClick={addScene}
-                  disabled={sequenceActive || scenes.length >= h3Config.max_scenes}
-                  title={
-                    scenes.length >= h3Config.max_scenes
-                      ? `Maximum ${h3Config.max_scenes} scenes`
-                      : 'Add another scene'
+                type="button"
+                className="btn ghost sm"
+                onClick={addScene}
+                disabled={sequenceActive || scenes.length >= h3Config.max_scenes}
+                title={
+                  scenes.length >= h3Config.max_scenes
+                    ? `Maximum ${h3Config.max_scenes} scenes`
+                    : 'Add another scene'
                 }
               >
-                <Plus size={14} /> Add scene
-                  </button>
-                  <span style={{ marginLeft: 'auto', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    {modeIsFree ? (
-                      modelMode === 'local' ? 'Local run · no credits · ' : 'No credits · '
-                    ) : (
-                      <>
-                        Total ≈ <strong>{estimatedSequenceCredits}</strong> credits ·{' '}
-                      </>
-                    )}
-                    {scenes.reduce((total, scene) => total + Number(scene.durationSeconds), 0)}s
-                  </span>
-              </div>
-
-              <p style={{ margin: '8px 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                Scenes run one at a time on the H3 reference adapter. Credits follow the configured
-                adapter pricing as each scene completes; the automatic ffmpeg stitch adds no extra
-                charge.
-            </p>
-          </div>
+                <Plus size={14} aria-hidden="true" /> Add scene
+              </button>
+              <span className="compact-row-status">
+                {modeIsFree ? (
+                  modelMode === 'local' ? 'Local run · no credits · ' : 'No credits · '
+                ) : (
+                  <>
+                    Total ≈ <strong>{estimatedSequenceCredits}</strong> credits ·{' '}
+                  </>
+                )}
+                {scenes.reduce((total, scene) => total + Number(scene.durationSeconds), 0)}s
+              </span>
+            </div>
+          </CompactCard>
         )}
 
       {/* Settings */}
-      <div className="grok-card">
-        <div className="form-group">
-          <label className="grok-section-label">Model</label>
-          <div className="grok-toggle-group vertical">
+      <CompactCard
+        icon={Settings2}
+        title="Settings"
+        tooltip="Model, checkpoint, quality, canvas and seed for MiniMax-H3 Reference-to-Video. LoRA settings are available below."
+      >
+        <CompactField
+          label="Model"
+          tooltip="Windows PC runs minimax-h3-local-r2v on your own ComfyUI; RunPod runs minimax-h3-cloud-r2v via the cloud worker (80GB+ GPU)."
+        >
+          <div className="grok-toggle-group">
             {MODEL_MODES.map((m) => (
               <button
                 key={m.value}
                 type="button"
                 className={`grok-toggle-btn ${modelMode === m.value ? 'active' : ''}`}
                 onClick={() => setModelMode(m.value)}
-                title={m.desc}
+                title={`${m.desc} · ${ADAPTER_BY_MODE[m.value]}`}
               >
                 {m.label}
-                <span style={{ fontSize: '0.7rem', opacity: 0.7, display: 'block' }}>
-                  {ADAPTER_BY_MODE[m.value]}
-                </span>
               </button>
             ))}
           </div>
-        </div>
+        </CompactField>
 
-        <div className="form-group">
-          <label className="grok-section-label">
-            Checkpoint
-            <InfoTooltip text="Checkpoint used for cloud Reference-to-Video. Community finetunes are downloaded on demand by the cloud worker; local mode always runs the official weights." />
-          </label>
+        <CompactField
+          label="Checkpoint"
+          htmlFor={modelMode === 'cloud' ? 'h3-checkpoint' : undefined}
+          tooltip="Checkpoint used for cloud Reference-to-Video. Community finetunes are downloaded on demand by the cloud worker; local mode uses the official weights."
+        >
           {modelMode === 'cloud' ? (
             <>
               <select
+                id="h3-checkpoint"
                 className="form-select"
                 value={h3Variant}
                 onChange={(e) => setH3Variant(e.target.value)}
@@ -2929,19 +2744,18 @@ export default function VideoToVideoTool({
                   </option>
                 ))}
               </select>
-              <p style={{ fontSize: '0.78rem', opacity: 0.75, margin: '6px 0 0' }}>
+              <p style={{ fontSize: '0.72rem', opacity: 0.75, margin: '4px 0 0' }}>
                 {H3_VARIANTS.find((v) => v.value === h3Variant)?.note}
               </p>
             </>
           ) : (
-            <p style={{ fontSize: '0.8rem', opacity: 0.75, margin: 0 }}>
+            <p style={{ fontSize: '0.75rem', opacity: 0.75, margin: 0 }}>
               Local mode always runs the official weights — choose RunPod for Eros/DaSiWa checkpoints.
             </p>
           )}
-        </div>
+        </CompactField>
 
-        <div className="form-group">
-          <label className="grok-section-label">Quality</label>
+        <CompactField label="Quality">
           <div className="grok-toggle-group">
             {QUALITY_MODES.map((q) => (
               <button
@@ -2956,14 +2770,14 @@ export default function VideoToVideoTool({
               </button>
             ))}
           </div>
-        </div>
+        </CompactField>
 
-        <div className="form-group">
-          <label className="grok-section-label">Aspect Ratio</label>
+        <CompactField label="Aspect Ratio">
           <div className="grok-toggle-group">
             {ASPECT_RATIOS.map((ar) => (
               <button
                 key={ar}
+                type="button"
                 className={`grok-toggle-btn ${aspectRatio === ar ? 'active' : ''}`}
                 onClick={() => setAspectRatio(ar)}
               >
@@ -2971,19 +2785,19 @@ export default function VideoToVideoTool({
               </button>
             ))}
           </div>
-        </div>
+        </CompactField>
 
-        <div className="form-group">
-          <label className="grok-section-label">
-            Quality (megapixels)
-            <InfoTooltip text="Target canvas via the official H3 ResolutionSelector formula. Low MP (0.2–0.4) is the cheap iteration loop for reference runs; sharper results come from latent upscaling in a second pass." />
-          </label>
+        <CompactField
+          label="Quality (megapixels)"
+          tooltip="Target canvas via the official H3 ResolutionSelector formula. Low MP (0.2–0.4) is the cheap iteration loop for reference runs; sharper results come from latent upscaling in a second pass."
+        >
           <div className="grok-toggle-group">
             {MP_PRESETS.map((q) => (
               <button
                 key={q.value}
                 className={`grok-toggle-btn ${megapixels === q.value ? 'active' : ''}`}
                 onClick={() => setMegapixels(q.value)}
+                type="button"
                 title={q.note}
               >
                 {q.label}
@@ -2993,61 +2807,58 @@ export default function VideoToVideoTool({
               </button>
             ))}
           </div>
-        </div>
+        </CompactField>
 
         {generationMode === 'single' && (
-        <div className="form-group">
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <label className="grok-section-label">
-                Frames
-                <InfoTooltip text={`MiniMax-H3 snaps the frame count to its configured ${h3Config.frame_step}k+${h3Config.frame_offset} grid at ${h3Config.fps} fps; the effective range is ${frameBounds.min}–${frameBounds.max} frames.`} />
-              </label>
-              <span className="nav-badge" style={{ fontSize: '0.8rem' }}>
-                {frames}f · ~{(frames / h3Config.fps).toFixed(1)}s · {h3Config.fps} fps fixed
-              </span>
-          </div>
-          <div style={{ position: 'relative', height: '24px', marginBottom: '8px' }}>
-            <input
+          <CompactField
+            label="Frames"
+            tooltip={`MiniMax-H3 snaps the frame count to its configured ${h3Config.frame_step}k+${h3Config.frame_offset} grid at ${h3Config.fps} fps; the effective range is ${frameBounds.min}–${frameBounds.max} frames.`}
+            value={`${frames}f · ~${(frames / h3Config.fps).toFixed(1)}s · ${h3Config.fps} fps fixed`}
+          >
+            <div style={{ position: 'relative', height: '20px', marginBottom: '6px' }}>
+              <input
                 type="range"
+                aria-label="Frames"
                 min={frameBounds.min}
                 max={frameBounds.max}
                 step={h3Config.frame_step}
-              value={frames}
-              onChange={(e) => setFrames(parseInt(e.target.value, 10))}
-              style={{ width: '100%', opacity: 0, position: 'absolute', zIndex: 2, cursor: 'pointer' }}
-            />
-            <div
-              style={{
-                position: 'absolute',
-                top: '10px',
-                left: 0,
-                right: 0,
-                height: '4px',
-                backgroundColor: '#333',
-                borderRadius: '2px',
-              }}
-            >
+                value={frames}
+                onChange={(e) => setFrames(parseInt(e.target.value, 10))}
+                style={{ width: '100%', opacity: 0, position: 'absolute', zIndex: 2, cursor: 'pointer' }}
+              />
               <div
                 style={{
                   position: 'absolute',
-                  top: 0,
+                  top: '8px',
                   left: 0,
-                    height: '100%',
-                    width: `${((frames - frameBounds.min) / Math.max(1, frameBounds.max - frameBounds.min)) * 100}%`,
-                  backgroundColor: 'var(--accent-color, #a78bfa)',
+                  right: 0,
+                  height: '4px',
+                  backgroundColor: '#333',
                   borderRadius: '2px',
                 }}
-              />
+              >
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    height: '100%',
+                    width: `${((frames - frameBounds.min) / Math.max(1, frameBounds.max - frameBounds.min)) * 100}%`,
+                    backgroundColor: 'var(--accent-color, #a78bfa)',
+                    borderRadius: '2px',
+                  }}
+                />
+              </div>
             </div>
-          </div>
-          <input
+            <input
               className="form-input"
               type="number"
+              aria-label="Frames value"
               min={frameBounds.min}
               max={frameBounds.max}
               step={h3Config.frame_step}
-            value={frames}
-            onChange={(e) => {
+              value={frames}
+              onChange={(e) => {
                 const v = parseInt(e.target.value, 10)
                 if (!Number.isNaN(v)) {
                   // Snap to the configured grid and clamp to the valid range
@@ -3061,17 +2872,17 @@ export default function VideoToVideoTool({
                     f -= 1
                   }
                   setFrames(f)
-              }
-            }}
-            style={{ width: '120px' }}
-          />
-        </div>
+                }
+              }}
+              style={{ width: '100px' }}
+            />
+          </CompactField>
         )}
 
-        <div className="form-group">
-          <label className="grok-section-label">Seed</label>
+        <CompactField label="Seed" htmlFor="h3-seed">
           <div style={{ display: 'flex', gap: '4px' }}>
             <input
+              id="h3-seed"
               className="form-input"
               type="number"
               value={seed}
@@ -3081,45 +2892,46 @@ export default function VideoToVideoTool({
               }}
               style={{ flex: 1 }}
             />
-            <button className="btn ghost sm" onClick={() => setSeed(-1)} style={{ whiteSpace: 'nowrap' }}>
-              Random
-            </button>
+            <CompactIconButton
+              icon={Dices}
+              label="Random seed"
+              title="Use a random seed (-1)"
+              onClick={() => setSeed(-1)}
+            />
           </div>
-        </div>
+        </CompactField>
 
         {/* LoRA Settings — MiniMax-H3 single-stage LoRAs only */}
-        <div style={{ marginTop: '4px', paddingTop: '12px', borderTop: '1px solid var(--border-color)' }}>
-          <div
-            onClick={() => setShowLoraPanel(!showLoraPanel)}
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              cursor: 'pointer',
-              marginBottom: showLoraPanel ? '12px' : 0,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>🎨 LoRA Stack</span>
+        <div
+          className="compact-field"
+          style={{ marginTop: '6px', paddingTop: '8px', borderTop: '1px solid var(--border-color)' }}
+        >
+          <div className="compact-section-row">
+            <button
+              type="button"
+              className="compact-disclosure-btn"
+              aria-expanded={showLoraPanel}
+              aria-controls="h3-global-lora"
+              onClick={() => setShowLoraPanel(!showLoraPanel)}
+            >
+              <Palette size={13} aria-hidden="true" />
+              <span>LoRA Stack</span>
               {loraConfigs.length > 0 && (
-                <span
-                  style={{
-                    fontSize: '0.7rem',
-                    padding: '2px 6px',
-                    backgroundColor: 'rgba(var(--accent-rgb), 0.2)',
-                    borderRadius: '10px',
-                    color: 'var(--accent-color)',
-                  }}
-                >
-                  {loraConfigs.length} active
-                </span>
+                <span className="compact-badge">{loraConfigs.length} active</span>
               )}
-            </div>
-            <span style={{ opacity: 0.5, fontSize: '0.8rem' }}>{showLoraPanel ? '▼' : '▶'}</span>
+              <span className="compact-chevron">
+                {showLoraPanel ? (
+                  <ChevronDown size={14} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={14} aria-hidden="true" />
+                )}
+              </span>
+            </button>
+            <InfoTooltip text="MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot. Scenes without an override use this default stack." ariaLabel="Global LoRA Stack help" />
           </div>
 
-          {showLoraPanel && (
-            <div>
+          <div id="h3-global-lora" hidden={!showLoraPanel} style={{ marginTop: '6px' }}>
+            {showLoraPanel && (
               <LoraStackEditor
                 configs={loraConfigs}
                 onChange={setLoraConfigs}
@@ -3127,19 +2939,10 @@ export default function VideoToVideoTool({
                 disabled={sequenceActive}
                 labelPrefix="Global"
               />
-
-              <div style={{ marginTop: '8px', fontSize: '0.75rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-                💡 MiniMax-H3 LoRAs only (minimax-h3 category) — single-stage, one selector per slot.
-              </div>
-              {generationMode === 'sequence' && (
-                <div style={{ marginTop: '4px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  Scenes without an override use this default stack.
-                </div>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      </CompactCard>
 
       {(error || sequencePollError) && (
         <div
@@ -3371,16 +3174,13 @@ export default function VideoToVideoTool({
                       >
                         {scene.prompt}
                       </span>
-                      <button
-                        type="button"
-                        className="btn ghost sm"
-                        aria-label={`Edit prompt for scene ${sceneNumber}`}
+                      <CompactIconButton
+                        icon={Pencil}
+                        label={`Edit prompt for scene ${sceneNumber}`}
+                        title="Edit prompt"
                         disabled={sequenceActive}
                         onClick={() => openSceneEditor(scene)}
-                        style={{ whiteSpace: 'nowrap' }}
-                      >
-                        Edit prompt
-                      </button>
+                      />
                     </div>
                     {isEditing && (
                       <div
@@ -3396,7 +3196,7 @@ export default function VideoToVideoTool({
                       >
                         <textarea
                           className="form-textarea"
-                          aria-label={`Scene ${sceneNumber} prompt`}
+                          aria-label={`Scene ${sceneNumber} regenerate prompt`}
                           value={scenePromptDraft}
                           onChange={(e) => setScenePromptDraft(e.target.value)}
                           rows={2}
