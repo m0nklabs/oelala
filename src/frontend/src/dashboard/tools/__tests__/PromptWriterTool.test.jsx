@@ -393,6 +393,108 @@ describe('PromptWriterTool', () => {
     })
   })
 
+  it('shows per-reference analysis states for image, video and audio references', async () => {
+    const pollGate = deferred()
+    let polled = false
+    installApi({
+      job: () => {
+        if (!polled) {
+          polled = true
+          return pollGate.promise
+        }
+        return completedJob({
+          prompt: 'Prompt with analysis',
+          reference_analyses: [
+            {
+              reference: '<Picture 1>',
+              kind: 'image',
+              url: '/user/media/images/scene.png',
+              role: null,
+              name: 'scene.png',
+              analyzed: true,
+              analysis: 'Rainy tram stop at dusk',
+            },
+            {
+              reference: '<Video 1>',
+              kind: 'video',
+              url: '/user/media/videos/motion.mp4',
+              role: null,
+              name: 'motion.mp4',
+              analyzed: false,
+              analysis: null,
+            },
+          ],
+        })
+      },
+    })
+
+    renderTool()
+    await openTool()
+    selectMode('H3 Video Reference')
+    fillBrief('A quiet tram stop in the rain')
+
+    uploadFile('Add images', pngFile('scene.png'))
+    expect(await screen.findByLabelText('Name for <Picture 1>')).toHaveValue('scene.png')
+    uploadFile('Add videos', mp4File('motion.mp4'))
+    expect(await screen.findByLabelText('Name for <Video 1>')).toHaveValue('motion.mp4')
+    uploadFile('Add audio', mp3File('score.mp3'))
+    expect(await screen.findByLabelText('Name for <Audio 1>')).toHaveValue('score.mp3')
+
+    // Before generating, visual references are clearly not analysed yet.
+    expect(screen.getAllByText('not analysed')).toHaveLength(2)
+    expect(screen.getByText('context only — not analysed')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    expect(await screen.findByRole('button', { name: /Generating/i })).toBeDisabled()
+    expect(screen.getAllByText('analysing…')).toHaveLength(2)
+
+    pollGate.resolve(jsonResponse({ status: 'processing', queue_position: 0 }))
+    await screen.findByLabelText('Generated prompt')
+
+    const analysed = screen.getByText('analysed')
+    expect(analysed).toHaveAttribute('title', expect.stringContaining('Rainy tram stop at dusk'))
+    expect(screen.getByText('not analysed')).toBeInTheDocument()
+    expect(screen.getByText('context only — not analysed')).toBeInTheDocument()
+  })
+
+  it('surfaces an unexpected job status instead of polling forever', async () => {
+    let jobCalls = 0
+    installApi({
+      job: () => {
+        jobCalls += 1
+        return jsonResponse({ status: 'cancelled' })
+      },
+    })
+
+    renderTool()
+    await openTool()
+    fillBrief('A paper boat')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Prompt generation failed (cancelled).')
+    expect(jobCalls).toBe(1)
+  })
+
+  it('stops polling when the job exceeds the poll deadline', async () => {
+    let jobCalls = 0
+    installApi({
+      job: () => {
+        jobCalls += 1
+        return jsonResponse({ status: 'processing', queue_position: 0 })
+      },
+    })
+
+    render(<PromptWriterTool pollIntervalMs={1} pollTimeoutMs={1} />)
+    await openTool()
+    fillBrief('A paper boat')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/timed out/i)
+    expect(jobCalls).toBe(1)
+  })
+
   it('edits, copies and sends the edited prompt to the generation tool', async () => {
     const onSendToTool = vi.fn()
     installApi({

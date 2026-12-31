@@ -37,9 +37,16 @@ import InfoTooltip from '../../components/InfoTooltip'
 import { TOOL_IDS } from '../nav'
 
 const POLL_INTERVAL_MS = 1000
+const POLL_TIMEOUT_MS = 30 * 60 * 1000
+const PENDING_JOB_STATUSES = ['queued', 'processing']
 const MIN_DURATION_S = 1
 const FALLBACK_MAX_DURATION_S = 15
 const FALLBACK_DURATION_S = 5
+const ANALYSIS_LABELS = {
+  analysing: 'analysing…',
+  analysed: 'analysed',
+  not_analysed: 'not analysed',
+}
 
 const FAMILY_LABELS = {
   h3_video: 'H3 Video',
@@ -194,6 +201,21 @@ function ratioBoxStyle(ratio) {
   }
 }
 
+function analysisTitle(entry) {
+  if (!entry || entry.status === 'not_analysed') {
+    return 'Not analysed — image and video references are analysed by Guardian vision when you generate.'
+  }
+  if (entry.status === 'analysing') {
+    return 'Guardian vision is analysing this reference…'
+  }
+  if (entry.status === 'analysed') {
+    return entry.analysis
+      ? `Guardian vision analysis: ${entry.analysis}`
+      : 'Analysed by Guardian vision.'
+  }
+  return ''
+}
+
 /**
  * H3 Prompt Writer — mode-driven prompt generation for H3 video/image,
  * sequence and Music 3, with reference media uploads and an editable result.
@@ -203,7 +225,11 @@ function ratioBoxStyle(ratio) {
  *   POST /v2/prompt-writer/generate
  *   GET  /llm-job/{job_id}
  */
-export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_INTERVAL_MS }) {
+export default function PromptWriterTool({
+  onSendToTool,
+  pollIntervalMs = POLL_INTERVAL_MS,
+  pollTimeoutMs = POLL_TIMEOUT_MS,
+}) {
   const mountedRef = useRef(true)
   const copyTimerRef = useRef(null)
   const refIdRef = useRef(0)
@@ -230,6 +256,7 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
   const [queuePosition, setQueuePosition] = useState(null)
   const [error, setError] = useState(null)
   const [result, setResult] = useState(null)
+  const [analysisByRef, setAnalysisByRef] = useState({})
   const [promptText, setPromptText] = useState('')
   const [negativeText, setNegativeText] = useState('')
   const [copied, setCopied] = useState(false)
@@ -547,15 +574,13 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
     }
   }
 
-  function buildReferences() {
-    return media.acceptedRefs
-      .filter((ref) => ref.status === 'ready' && ref.url)
-      .map((ref) => ({
-        kind: ref.kind,
-        url: ref.url,
-        role: ref.role || null,
-        name: ref.name?.trim() ? ref.name.trim() : null,
-      }))
+  function buildReferences(refsToSend) {
+    return refsToSend.map((ref) => ({
+      kind: ref.kind,
+      url: ref.url,
+      role: ref.role || null,
+      name: ref.name?.trim() ? ref.name.trim() : null,
+    }))
   }
 
   function validationProblem(isRefine) {
@@ -589,13 +614,22 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
     setCopied(false)
     setSendMenuOpen(false)
 
+    const sentRefs = media.acceptedRefs.filter((ref) => ref.status === 'ready' && ref.url)
+    const visualSentRefs = sentRefs.filter((ref) => ref.kind !== 'audio')
+    const previousAnalysis = analysisByRef
+    const pendingAnalysis = {}
+    for (const ref of visualSentRefs) {
+      pendingAnalysis[ref.id] = { status: 'analysing', analysis: null }
+    }
+    setAnalysisByRef(pendingAnalysis)
+
     try {
       const payload = {
         mode: currentMode.id,
         brief: brief.trim(),
         duration_s: supportsDuration ? duration : null,
         aspect_ratio: supportsAspect ? aspect : null,
-        references: buildReferences(),
+        references: buildReferences(sentRefs),
         model: model || null,
         refine_instruction: isRefine ? refineInstruction.trim() : null,
         base_prompt: isRefine ? promptText.trim() : null,
@@ -615,6 +649,13 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
         Number.isFinite(Number(pollIntervalMs)) && Number(pollIntervalMs) >= 0
           ? Number(pollIntervalMs)
           : POLL_INTERVAL_MS
+      const timeout =
+        Number.isFinite(Number(pollTimeoutMs)) && Number(pollTimeoutMs) > 0
+          ? Number(pollTimeoutMs)
+          : POLL_TIMEOUT_MS
+      const maxPolls = Math.max(1, Math.ceil(timeout / Math.max(interval, 1)))
+      const deadline = Date.now() + timeout
+      let polls = 0
       let finalResult = null
       while (mountedRef.current) {
         const pollRes = await apiFetch(`/llm-job/${data.job_id}`)
@@ -623,6 +664,7 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
         }
         const job = await pollRes.json()
         if (!mountedRef.current) return
+        polls += 1
         if (job.status === 'completed') {
           finalResult = job.result || {}
           break
@@ -630,11 +672,44 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
         if (job.status === 'failed') {
           throw new Error(job.error || 'Prompt generation failed.')
         }
+        if (!PENDING_JOB_STATUSES.includes(job.status)) {
+          throw new Error(
+            job.error || `Prompt generation failed (${job.status || 'unknown status'}).`
+          )
+        }
         if (typeof job.queue_position === 'number') setQueuePosition(job.queue_position)
+        if (Date.now() >= deadline || polls >= maxPolls) {
+          throw new Error('Prompt generation timed out while waiting for the job. Try again.')
+        }
         await sleep(interval)
       }
       if (!mountedRef.current) return
-      if (!finalResult) throw new Error('Prompt generation was cancelled.')
+
+      // The backend returns reference_analyses grouped by kind order (image,
+      // then video, then audio) and keeps request order inside each kind. Pair
+      // the visual references that were sent with their analysis record so the
+      // cards can show "analysed" / "not analysed" per reference.
+      const recordsByKind = { image: [], video: [] }
+      if (Array.isArray(finalResult.reference_analyses)) {
+        for (const record of finalResult.reference_analyses) {
+          if (record && (record.kind === 'image' || record.kind === 'video')) {
+            recordsByKind[record.kind].push(record)
+          }
+        }
+      }
+      const completedAnalysis = {}
+      for (const ref of visualSentRefs) {
+        const record = recordsByKind[ref.kind].shift()
+        const analyzed = Boolean(record?.analyzed)
+        completedAnalysis[ref.id] = {
+          status: analyzed ? 'analysed' : 'not_analysed',
+          analysis:
+            analyzed && typeof record.analysis === 'string' && record.analysis.trim()
+              ? record.analysis.trim()
+              : null,
+        }
+      }
+      setAnalysisByRef(completedAnalysis)
 
       const prompt = typeof finalResult.prompt === 'string' ? finalResult.prompt : ''
       const negative = typeof finalResult.negative_prompt === 'string' ? finalResult.negative_prompt : ''
@@ -643,7 +718,10 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
       setNegativeText(negative)
       if (!prompt.trim()) setError('The prompt writer returned an empty prompt. Try again.')
     } catch (err) {
-      if (mountedRef.current) setError(err?.message || 'Prompt generation failed.')
+      if (mountedRef.current) {
+        setError(err?.message || 'Prompt generation failed.')
+        setAnalysisByRef(previousAnalysis)
+      }
     } finally {
       if (mountedRef.current) {
         setLoading(false)
@@ -975,6 +1053,7 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
                 const Icon = meta.icon
                 const tag = tagMap[ref.id]
                 const unused = media.maxByKind[ref.kind] <= 0
+                const analysis = analysisByRef[ref.id] || null
                 return (
                   <li key={ref.id} className={`pw-ref-row${unused ? ' unused' : ''}`}>
                     <div className="pw-ref-preview">
@@ -1069,8 +1148,19 @@ export default function PromptWriterTool({ onSendToTool, pollIntervalMs = POLL_I
                           </button>
                         </div>
                       </div>
-                      {ref.kind === 'audio' && (
+                      {!unused && ref.status === 'ready' && ref.kind === 'audio' && (
                         <p className="pw-ref-note">context only — not analysed</p>
+                      )}
+                      {!unused && ref.status === 'ready' && ref.kind !== 'audio' && (
+                        <p
+                          className={`pw-ref-note pw-ref-analysis ${analysis?.status || 'not_analysed'}`}
+                          title={analysisTitle(analysis)}
+                        >
+                          {analysis?.status === 'analysing' && (
+                            <Loader2 size={11} className="pw-spin" aria-hidden="true" />
+                          )}
+                          {ANALYSIS_LABELS[analysis?.status] || ANALYSIS_LABELS.not_analysed}
+                        </p>
                       )}
                       {unused && <p className="pw-ref-note">not used in this mode</p>}
                     </div>
@@ -1676,6 +1766,17 @@ const PW_STYLES = `
     margin: 0;
     font-size: 0.64rem;
     color: var(--text-muted, #888);
+  }
+  .pw-ref-analysis {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pw-ref-analysis.analysing {
+    color: var(--accent-2, #60a5fa);
+  }
+  .pw-ref-analysis.analysed {
+    color: #4ade80;
   }
   .pw-inline-error {
     margin: 6px 0 0;
