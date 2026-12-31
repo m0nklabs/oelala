@@ -1573,6 +1573,39 @@ def test_preserve_content_allows_format_syntax_but_rejects_scene_changes():
         preserve_content(original, changed_dialogue, "T2VA")
 
 
+def test_preserve_content_allows_a_heading_less_draft_repaired_into_sections():
+    draft = (
+        "[Shot 1] A baker opens the shop at sunrise. Wooden shutters scrape open. N/A"
+    )
+    preserve_content(draft, VALID_T2VA, "T2VA")
+    changed = VALID_T2VA.replace("Wooden shutters", "A loud engine")
+    with pytest.raises(PromptWriterError):
+        preserve_content(draft, changed, "T2VA")
+
+
+def test_generate_t2va_repairs_a_heading_less_draft_once():
+    headingless = (
+        "[Shot 1] A baker opens the shop at sunrise. "
+        "Wooden shutters scrape open. N/A"
+    )
+    deps, fake = _deps([headingless, VALID_T2VA])
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_video_t2va",
+            "brief": "A baker opens his shop.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+        }
+    )
+    result = asyncio.run(
+        generate_single("h3_video_t2va", normalized, "model-x", deps, "user-1")
+    )
+    assert result["prompt"] == VALID_T2VA
+    assert result["repair_attempted"] is True
+    assert result["repair_applied"] is True
+    assert [call["purpose"] for call in fake.calls] == ["generation", "repair"]
+
+
 def test_generate_i2va_validates_and_repairs_frame_alignment_once():
     broken = VALID_I2VA.replace(I2VA_ALIGNMENT, "A bakery at sunrise.")
     deps, fake = _deps(
@@ -1816,6 +1849,54 @@ def test_audio_reference_is_never_analysed():
     user = fake.calls[0]["messages"][1]["content"]
     assert "not analyzed by the local model" in user
     assert "assigned role: wind sound" in user
+
+
+def test_audio_reference_uses_existence_check_instead_of_downloading_bytes():
+    answer = _valid_reference_answer("<Audio 1>")
+    answer = answer.replace(
+        "A subject from <Audio 1> rests in a quiet room",
+        "<Audio 1> sets a wind texture while the room stays quiet",
+    )
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_video_reference",
+            "brief": "A quiet room with <Audio 1> as wind.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+            "references": [
+                {
+                    "kind": "audio",
+                    "url": "/user/media/audio/wind.wav",
+                    "role": "wind sound",
+                }
+            ],
+        }
+    )
+    deps, fake = _deps([answer])
+    exists_calls = []
+
+    def media_exists(user_id, media_type, filename):
+        exists_calls.append((user_id, media_type, filename))
+        return True
+
+    deps.media_exists = media_exists
+    result = asyncio.run(
+        generate_single("h3_video_reference", normalized, "model-x", deps, "user-1")
+    )
+    assert fake.media_calls == []
+    assert exists_calls == [("user-1", "audio", "wind.wav")]
+    assert result["reference_analyses"][0]["analyzed"] is False
+    assert result["reference_analyses"][0]["declared_only"] is True
+
+    missing_deps, _missing_fake = _deps([])
+    missing_deps.media_exists = lambda *args: False
+    with pytest.raises(PromptWriterError) as raised:
+        asyncio.run(
+            generate_single(
+                "h3_video_reference", normalized, "model-x", missing_deps, "user-1"
+            )
+        )
+    assert raised.value.code == "MEDIA_NOT_FOUND"
 
 
 def test_video_reference_uses_a_labelled_contact_sheet(monkeypatch):

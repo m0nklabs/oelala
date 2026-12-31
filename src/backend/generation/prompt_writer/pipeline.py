@@ -85,6 +85,7 @@ class WriterDependencies:
     complete: Callable[..., Awaitable[dict[str, Any]]]
     analyze_image: Callable[..., Awaitable[str]]
     load_media: Callable[[str, str, str], bytes]
+    media_exists: Callable[[str, str, str], bool] | None = None
 
 
 def _generation_text(response: dict[str, Any], *, what: str) -> str:
@@ -158,22 +159,48 @@ async def prepare_reference_assets(
             "frames": [],
             "role": reference.get("role"),
         }
-        try:
-            data = await asyncio.to_thread(
-                deps.load_media, user_id, reference["folder"], reference["filename"]
-            )
-        except Exception as error:  # noqa: BLE001 - media lookup errors are user-facing
-            raise PromptWriterError(
-                "MEDIA_NOT_FOUND",
-                f"{tag}: the uploaded reference could not be loaded for this user.",
-                {"reference": tag},
-            ) from error
-        if not isinstance(data, (bytes, bytearray)) or not data:
-            raise PromptWriterError(
-                "MEDIA_NOT_FOUND",
-                f"{tag}: the uploaded reference is empty or missing.",
-                {"reference": tag},
-            )
+        if kind == "audio" and deps.media_exists is not None:
+            # Audio references are declared context only; check existence
+            # without downloading the full object into worker memory.
+            try:
+                exists = await asyncio.to_thread(
+                    deps.media_exists,
+                    user_id,
+                    reference["folder"],
+                    reference["filename"],
+                )
+            except Exception as error:  # noqa: BLE001 - media lookup errors are user-facing
+                raise PromptWriterError(
+                    "MEDIA_NOT_FOUND",
+                    f"{tag}: the uploaded reference could not be loaded for this user.",
+                    {"reference": tag},
+                ) from error
+            if not exists:
+                raise PromptWriterError(
+                    "MEDIA_NOT_FOUND",
+                    f"{tag}: the uploaded reference is empty or missing.",
+                    {"reference": tag},
+                )
+        else:
+            try:
+                data = await asyncio.to_thread(
+                    deps.load_media,
+                    user_id,
+                    reference["folder"],
+                    reference["filename"],
+                )
+            except Exception as error:  # noqa: BLE001 - media lookup errors are user-facing
+                raise PromptWriterError(
+                    "MEDIA_NOT_FOUND",
+                    f"{tag}: the uploaded reference could not be loaded for this user.",
+                    {"reference": tag},
+                ) from error
+            if not isinstance(data, (bytes, bytearray)) or not data:
+                raise PromptWriterError(
+                    "MEDIA_NOT_FOUND",
+                    f"{tag}: the uploaded reference is empty or missing.",
+                    {"reference": tag},
+                )
 
         analysis_record: dict[str, Any] = {
             "reference": tag,

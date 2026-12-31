@@ -9752,8 +9752,15 @@ async def _process_prompt_writer_job(request_data: dict) -> dict:
         storage = get_storage_client()
         return storage.get_user_media(user_id, media_type, filename)
 
+    def media_exists(user_id, media_type, filename):
+        storage = get_storage_client()
+        return storage.user_media_exists(user_id, media_type, filename)
+
     deps = WriterDependencies(
-        complete=complete, analyze_image=analyze_image, load_media=load_media
+        complete=complete,
+        analyze_image=analyze_image,
+        load_media=load_media,
+        media_exists=media_exists,
     )
     return await run_writer_job(request_data, model, deps, user_id)
 

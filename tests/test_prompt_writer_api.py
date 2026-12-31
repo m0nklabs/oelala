@@ -686,6 +686,7 @@ def test_worker_runs_t2va_through_guardian(client, monkeypatch):
 
 def test_worker_analyzes_image_video_and_never_audio(client, monkeypatch):
     storage_calls = []
+    exists_calls = []
 
     class _FakeStorage:
         def get_user_media(self, user_id, media_type, filename):
@@ -695,6 +696,10 @@ def test_worker_analyzes_image_video_and_never_audio(client, monkeypatch):
             if media_type == "videos":
                 return b"video-bytes"
             return b"audio-bytes"
+
+        def user_media_exists(self, user_id, media_type, filename):
+            exists_calls.append((user_id, media_type, filename))
+            return True
 
     monkeypatch.setattr(app_module, "get_storage_client", lambda: _FakeStorage())
     analyze = AsyncMock(side_effect=["A red square.", "A dancer turns left to right."])
@@ -749,6 +754,8 @@ def test_worker_analyzes_image_video_and_never_audio(client, monkeypatch):
     assert storage_calls == [
         ("user-1", "images", "square.png"),
         ("user-1", "videos", "dance.mp4"),
+    ]
+    assert exists_calls == [
         ("user-1", "audio", "wind.wav"),
     ]
     assert analyze.await_count == 2

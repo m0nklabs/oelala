@@ -14,6 +14,10 @@ SHOT_MARKER = re.compile(r"\[Shot\s+\d+\]")
 LOCAL_TIMESTAMP = re.compile(r"(?<![\d:])\d{2}:\d{2}\.\d{3}(?![\d:])")
 CUT_TIMESTAMP = re.compile(r"(?i)(?<!\w)at\s+\d{2}:\d{2}\.\d{3}(?![\d:])")
 REFERENCE_LABEL = re.compile(r"<(?:Subject|Picture|Video|Audio)\s+\d+>")
+FIELD_HEADING = re.compile(
+    r"(?m)^\s*(?:integrated_multimodal_description|detailed_description|"
+    r"overall_soundscape|non_diegetic_music)\s*:[ \t]*"
+)
 
 
 def _without_format_syntax(text: str) -> str:
@@ -162,7 +166,25 @@ def preserve_content(original, candidate, mode, output_format="official"):
         )
         changed = original_fields != candidate_fields
     else:
-        changed = any(content(original, i) != content(candidate, i) for i in range(3))
+        original_fields = [content(original, index) for index in range(3)]
+        candidate_fields = [content(candidate, index) for index in range(3)]
+        if all(field is None for field in original_fields):
+            # A heading-less draft repairs into the three sections: compare the
+            # whole draft prose with the joined repaired fields instead of
+            # rejecting every field as missing.
+            original_prose = _without_format_syntax(
+                FIELD_HEADING.sub(" ", original).replace("```", " ")
+            )
+            candidate_prose = _without_format_syntax(
+                " ".join(field for field in candidate_fields if field)
+            )
+            changed = original_prose != candidate_prose
+        else:
+            changed = any(
+                original_fields[index] is not None
+                and original_fields[index] != candidate_fields[index]
+                for index in range(3)
+            )
     if changed or LITERAL.findall(original) != LITERAL.findall(candidate):
         raise ModelError(
             "INVALID_SEQUENCE_PROMPT",
