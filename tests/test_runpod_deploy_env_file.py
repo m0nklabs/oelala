@@ -238,7 +238,10 @@ def test_deploy_expands_tilde_user_override_like_backend(tmp_path):
     pwd = pytest.importorskip("pwd")
     checkout = tmp_path / "checkout"
     script = _install_deploy_script(checkout)
-    user = pwd.getpwuid(os.getuid()).pw_name
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        pytest.skip("current uid has no passwd entry")
     raw = f"~{user}/oelala-env-file-missing-{tmp_path.name}.env"
     expanded = Path(raw).expanduser()
     assert expanded != Path(raw)
