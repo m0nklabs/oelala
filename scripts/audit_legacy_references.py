@@ -47,7 +47,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.46"
+VERSION = "1.1.47"
 
 #: Marker appended to stderr when a bounded subprocess is killed at its read deadline.
 CAPTURE_TIMEOUT_NOTE = "command timed out; NOT fully audited"
@@ -604,17 +604,29 @@ def _expand_single_needle(needle: str) -> tuple[str, ...]:
     return _expand_single_needle_with_homes(needle, _home_roots())
 
 
+@functools.lru_cache(maxsize=256)
+def _expand_tuple_needle_with_homes(
+    needles: tuple[str, ...], homes: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Expanded, de-duplicated spellings for a tuple needle.
+
+    Memoized on the effective ``homes`` rather than the raw ``home_root``: ``_home_roots()``
+    also depends on ``$HOME`` and ``_AUDITED_HOME``, so those changes need distinct entries.
+    """
+    values: list[str] = []
+    for one in needles:
+        for item in _expand_single_needle_with_homes(one, homes):
+            if item not in values:
+                values.append(item)
+    return tuple(values)
+
+
 def _expand_needle(needle, home_root=None) -> tuple[str, ...]:
     """All needle spellings: supplied, resolved and `~`-relative home forms."""
     homes = _home_roots(home_root)
     if isinstance(needle, str):
         return _expand_single_needle_with_homes(needle, homes)
-    values: list[str] = []
-    for one in needle:
-        for item in _expand_single_needle_with_homes(one, homes):
-            if item not in values:
-                values.append(item)
-    return tuple(values)
+    return _expand_tuple_needle_with_homes(tuple(needle), homes)
 
 
 def _matches(text: str, needle) -> bool:
