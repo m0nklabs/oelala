@@ -27,6 +27,7 @@ export default function InfoTooltip({
   const wrapRef = useRef(null)
   const tipRef = useRef(null)
   const pointerFocusRef = useRef(false)
+  const pinnedRef = useRef(false)
   const tipId = useId()
 
   useEffect(() => {
@@ -45,8 +46,18 @@ export default function InfoTooltip({
 
   const isTop = (position === 'top' && !flipped) || (position === 'bottom' && flipped)
   const hide = () => {
+    pinnedRef.current = false
     setVisible(false)
     setFlipped(false)
+  }
+
+  const activate = () => {
+    if (pinnedRef.current) {
+      hide()
+      return
+    }
+    pinnedRef.current = true
+    setVisible(true)
   }
 
   const tooltipStyle = {
@@ -108,13 +119,13 @@ export default function InfoTooltip({
       onClick={(event) => {
         event.preventDefault()
         pointerFocusRef.current = false
-        setVisible((shown) => !shown)
+        activate()
       }}
       onKeyDown={(event) => {
         if (event.key === 'Escape') hide()
         else if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          setVisible((shown) => !shown)
+          activate()
         }
       }}
     >

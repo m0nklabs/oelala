@@ -62,6 +62,13 @@ describe('InfoTooltip', () => {
     fireEvent.click(trigger)
     expect(tooltip.style.visibility).toBe('hidden')
 
+    fireEvent.mouseEnter(trigger)
+    expect(tooltip.style.visibility).toBe('visible')
+    fireEvent.click(trigger)
+    expect(tooltip.style.visibility).toBe('visible')
+    fireEvent.click(trigger)
+    expect(tooltip.style.visibility).toBe('hidden')
+
     fireEvent.keyDown(trigger, { key: 'Enter' })
     expect(tooltip.style.visibility).toBe('visible')
     fireEvent.keyDown(trigger, { key: ' ' })
