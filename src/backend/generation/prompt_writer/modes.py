@@ -296,7 +296,12 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
             lyrics_mode and (base_prompt or refine_instruction or data.get("lyrics"))
         ):
             raise _invalid("brief is required.", "brief")
-    if refine_instruction and not base_prompt:
+    lyrics_as_current = (
+        mode == "music3_lyrics"
+        and isinstance(data.get("lyrics"), str)
+        and bool(data["lyrics"].strip())
+    )
+    if refine_instruction and not base_prompt and not lyrics_as_current:
         raise _invalid(
             "base_prompt is required when refine_instruction is given.", "base_prompt"
         )
@@ -403,6 +408,23 @@ def validate_writer_request(data: dict[str, Any]) -> dict[str, Any]:
     if use_music_brief is not None and not isinstance(use_music_brief, bool):
         raise _invalid("use_music_brief must be a boolean.", "use_music_brief")
     extra["use_music_brief"] = use_music_brief
+    if mode == "music3_lyrics":
+        current_lyrics = (lyrics or "").strip() or base_prompt
+        effective_brief = brief if use_music_brief is not False else ""
+        if len(current_lyrics) > 4000:
+            raise _invalid("Lyrics cannot exceed 4,000 characters.", "lyrics")
+        if len(effective_brief) > 2000:
+            raise _invalid("Music brief cannot exceed 2,000 characters.", "brief")
+        if current_lyrics and not refine_instruction:
+            raise _invalid(
+                "Describe how the existing Lyrics should change.",
+                "refine_instruction",
+            )
+        if not current_lyrics and not refine_instruction and not effective_brief:
+            raise _invalid(
+                "Add an instruction or include the Music Brief to create Lyrics.",
+                "brief",
+            )
 
     model = data.get("model")
     if model is not None and not isinstance(model, str):

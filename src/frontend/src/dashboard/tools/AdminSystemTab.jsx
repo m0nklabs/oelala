@@ -106,14 +106,14 @@ export default function AdminSystemTab() {
     setAiSettingsSaving(true)
 
     try {
+      const payload = {}
+      if (editedPromptSystem !== (aiSettings?.prompt_system || '')) payload.prompt_system = editedPromptSystem
+      if (editedLlmModel !== (aiSettings?.llm_model || '')) payload.llm_model = editedLlmModel
+      if (editedH3PromptModel !== (aiSettings?.h3_prompt_model || '')) payload.h3_prompt_model = editedH3PromptModel
+      if (editedVisionModel !== (aiSettings?.vision_model || '')) payload.vision_model = editedVisionModel
       const res = await apiFetch('/api/admin/ai-settings', {
         method: 'POST',
-        body: JSON.stringify({
-          prompt_system: editedPromptSystem,
-          llm_model: editedLlmModel,
-          h3_prompt_model: editedH3PromptModel,
-          vision_model: editedVisionModel,
-        })
+        body: JSON.stringify(payload)
       })
       if (res.ok) {
         const data = await res.json()
@@ -142,11 +142,10 @@ export default function AdminSystemTab() {
       })
       if (res.ok) {
         const data = await res.json()
-        setAiSettings(data.settings)
         setEditedPromptSystem(data.settings.prompt_system)
         setEditedLlmModel(data.settings.llm_model || data.settings.default_llm_model || '')
-        setEditedH3PromptModel(data.settings.h3_prompt_model || '')
-        setEditedVisionModel(data.settings.vision_model || '')
+        setEditedH3PromptModel(data.settings.h3_prompt_model || data.settings.default_h3_prompt_model || '')
+        setEditedVisionModel(data.settings.vision_model || data.settings.default_vision_model || '')
         setAiSettings((prev) => ({
           ...(prev || {}),
           ...data.settings,

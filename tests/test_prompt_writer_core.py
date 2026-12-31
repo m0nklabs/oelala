@@ -682,6 +682,53 @@ def test_writer_request_validation_rejects_bad_mode_brief_and_limits():
     assert normalized["references"][0]["role"] == "motion only"
 
 
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        (
+            {"mode": "music3_lyrics", "brief": "", "lyrics": "[Verse] Hold the line."},
+            "existing lyrics",
+        ),
+        (
+            {
+                "mode": "music3_lyrics",
+                "brief": "",
+                "base_prompt": "[Verse] Old lyrics.",
+            },
+            "existing lyrics",
+        ),
+        (
+            {
+                "mode": "music3_lyrics",
+                "brief": "Make a ballad.",
+                "use_music_brief": False,
+            },
+            "instruction or include the music brief",
+        ),
+    ],
+)
+def test_music3_lyrics_validation_matches_assembly(body, fragment):
+    with pytest.raises(AssemblyError) as raised:
+        validate_writer_request(body)
+    assert fragment in raised.value.message.lower()
+
+
+def test_music3_lyrics_validation_accepts_a_valid_rewrite_and_brief():
+    rewrite = validate_writer_request(
+        {
+            "mode": "music3_lyrics",
+            "brief": "",
+            "lyrics": "[Verse] Hold the line.",
+            "refine_instruction": "Make the chorus brighter.",
+        }
+    )
+    assert rewrite["mode"] == "music3_lyrics"
+    fresh = validate_writer_request(
+        {"mode": "music3_lyrics", "brief": "Write a folk ballad."}
+    )
+    assert fresh["mode"] == "music3_lyrics"
+
+
 def test_model_catalogue_helpers_keep_the_default_first():
     default = "ai-kvm2-local/qwen/qwen4-35b-a3b-abliterated@basalt"
     models = select_writer_models(
@@ -832,6 +879,29 @@ def test_generate_single_t2va_uses_the_vendored_guide():
     )
     assert "[Shot 1]" in system
     assert fake.calls[0]["model"] == "model-x"
+
+
+def test_h3_image_writer_receives_reference_analyses():
+    deps, fake = _deps(
+        ["A crisp poster of a red square."],
+        analyses=["A red square on a white table."],
+        media={"images": {"i.png": _png_bytes()}},
+    )
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_image",
+            "brief": "Make a minimalist poster.",
+            "references": [{"kind": "image", "url": "/user/media/images/i.png"}],
+        }
+    )
+    result = asyncio.run(
+        generate_single("h3_image", normalized, "model-x", deps, "user-1")
+    )
+    assert result["prompt"] == "A crisp poster of a red square."
+    assert result["references_analyzed"] == 1
+    writer_user = fake.calls[0]["messages"][-1]["content"]
+    assert "<Picture 1>" in writer_user
+    assert "A red square on a white table." in writer_user
 
 
 def test_generate_reference_repairs_a_failed_audit_once():

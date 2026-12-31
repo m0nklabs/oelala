@@ -194,7 +194,7 @@ async def prepare_reference_assets(
             analysis_record["declared_only"] = True
         elif kind == "image":
             try:
-                image = prepare_image(bytes(data))
+                image = await asyncio.to_thread(prepare_image, bytes(data))
             except PromptWriterError:
                 raise
             except Exception as error:  # noqa: BLE001 - malformed uploads are user-facing
@@ -224,7 +224,7 @@ async def prepare_reference_assets(
             analysis_record.update(analyzed=True, analysis=analysis)
         else:
             try:
-                video = extract_video_frames(bytes(data))
+                video = await asyncio.to_thread(extract_video_frames, bytes(data))
             except PromptWriterError:
                 raise
             except Exception as error:  # noqa: BLE001 - malformed uploads are user-facing
@@ -478,7 +478,7 @@ async def run_prompt_generation(
                 guardian_messages(repair_messages),
                 model,
                 temperature=0.3,
-                max_tokens=2048,
+                max_tokens=None,
                 purpose="repair",
             )
         except Exception as error:  # noqa: BLE001 - repair failure keeps the draft
@@ -758,7 +758,7 @@ async def generate_sequence(
             plan_messages,
             model,
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=None,
             purpose="sequence_plan",
         )
         plan_text = _generation_text(response, what="sequence plan")

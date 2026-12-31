@@ -316,6 +316,11 @@ def _assemble_image_prompt(body: dict[str, Any], *, refine: bool) -> dict[str, A
     parts = [goal]
     if brief:
         parts.append(f"Image brief:\n{brief}")
+    if assets and not text_only_revision:
+        parts.append(
+            "Reference manifest (images are not attached to the writer; use the recorded observations):\n"
+            + "\n".join(_media_line(asset) for asset in assets)
+        )
     if refine:
         prompt = _required_text(body, "current_prompt", "Current image prompt")
         instruction = _required_text(body, "instruction", "Revision instruction")

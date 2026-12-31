@@ -157,6 +157,11 @@ def test_h3_skill_carries_the_guards():
     assert "overall_soundscape" in base_guide
     assert "explicit user instruction first" in SYSTEM_WRAPPER
     assert "stable ID such as (S1)" in SYSTEM_WRAPPER
+    assert "never let wet sound read as chewing" in SYSTEM_WRAPPER
+    assert "five separate fingers" in SYSTEM_WRAPPER
+    assert "Continuity carries between shots" in SYSTEM_WRAPPER
+    assert "One camera move per shot" in SYSTEM_WRAPPER
+    assert "keep the reference camera" in SYSTEM_WRAPPER
     assert "non_diegetic_music" in base_guide
     assert "non_diegetic_music" in REFERENCE_SYSTEM_WRAPPER
     assert "must not contribute its performer identity" in REFERENCE_SYSTEM_WRAPPER

@@ -1269,15 +1269,14 @@ async def update_ai_settings(
     if not ADMIN_BYPASS and not user.is_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
 
-    settings = ai_settings.merged_settings(
-        AI_SETTINGS_FILE, prompt_system_default=DEFAULT_PROMPT_SYSTEM
-    )
+    settings = ai_settings.read_saved_settings(AI_SETTINGS_FILE)
+    defaults = ai_settings.model_defaults()
 
     def _set_model(key: str, value: Optional[str]) -> None:
         if value is None:
             return
         value = value.strip()
-        if value:
+        if value and value != defaults.get(key):
             settings[key] = value
         else:
             settings.pop(key, None)
@@ -1286,22 +1285,22 @@ async def update_ai_settings(
     if update.prompt_system is not None:
         settings["prompt_system"] = update.prompt_system
     # Support both new llm_model and deprecated ollama_model
-    new_model = update.llm_model or update.ollama_model
+    new_model = (
+        update.llm_model if update.llm_model is not None else update.ollama_model
+    )
     if new_model is not None:
         _set_model("llm_model", new_model)
     _set_model("h3_prompt_model", update.h3_prompt_model)
     _set_model("vision_model", update.vision_model)
-    # Fill model defaults so the stored file is self-describing and the
-    # response carries the effective values.
-    for key, value in ai_settings.model_defaults().items():
-        if not settings.get(key):
-            settings[key] = value
 
     # Save
     if not ai_settings.write_settings(AI_SETTINGS_FILE, settings):
         raise HTTPException(status_code=500, detail="Failed to save settings")
     logger.info(f"AI settings updated by admin {user.id}")
-    return {"success": True, "settings": settings}
+    effective = ai_settings.merged_settings(
+        AI_SETTINGS_FILE, prompt_system_default=DEFAULT_PROMPT_SYSTEM
+    )
+    return {"success": True, "settings": effective}
 
 
 @router.post("/ai-settings/reset")

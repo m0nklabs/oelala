@@ -221,3 +221,38 @@ def test_legacy_ollama_model_key_is_migrated_in_memory(tmp_path):
     assert merged["llm_model"] == "legacy/model"
     assert "ollama_model" not in merged
     assert merged["prompt_system"] == "Legacy"
+
+
+def test_admin_save_only_persists_the_fields_that_were_set(admin_client, monkeypatch):
+    client, settings_file = admin_client
+    response = client.post(
+        "/api/admin/ai-settings", json={"prompt_system": "Custom system"}
+    )
+    assert response.status_code == 200
+    on_disk = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert on_disk == {"prompt_system": "Custom system"}
+    monkeypatch.setenv("H3_PROMPT_MODEL", "env.test/h3-later")
+    again = client.get("/api/admin/ai-settings").json()
+    assert again["h3_prompt_model"] == "env.test/h3-later"
+
+
+def test_admin_selecting_the_env_default_clears_the_saved_override(
+    admin_client, monkeypatch
+):
+    client, settings_file = admin_client
+    monkeypatch.setenv("VISION_MODEL", "env.test/vision-default")
+    client.post(
+        "/api/admin/ai-settings", json={"vision_model": "dummy.test/vision-other"}
+    )
+    assert (
+        json.loads(settings_file.read_text(encoding="utf-8"))["vision_model"]
+        == "dummy.test/vision-other"
+    )
+    client.post(
+        "/api/admin/ai-settings", json={"vision_model": "env.test/vision-default"}
+    )
+    assert "vision_model" not in json.loads(settings_file.read_text(encoding="utf-8"))
+    monkeypatch.setenv("VISION_MODEL", "env.test/vision-next")
+    assert client.get("/api/admin/ai-settings").json()["vision_model"] == (
+        "env.test/vision-next"
+    )
