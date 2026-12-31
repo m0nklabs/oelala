@@ -413,12 +413,14 @@ export default function PromptWriterTool({
     for (const kind of acceptedKinds) {
       if (counts[kind] > maxByKind[kind]) {
         const excess = counts[kind] - maxByKind[kind]
-        limitProblem = `${currentMode?.label || 'This mode'} allows at most ${maxByKind[kind]} ${MEDIA_CONFIG[kind].plural}. Remove ${excess} to continue.`
+        const noun =
+          maxByKind[kind] === 1 ? MEDIA_CONFIG[kind].singular : MEDIA_CONFIG[kind].plural
+        limitProblem = `${currentMode?.label || 'This mode'} allows at most ${maxByKind[kind]} ${noun}. Remove ${excess} to continue.`
         break
       }
     }
     if (!limitProblem && totalMax !== null && acceptedTotal > totalMax) {
-      limitProblem = `${currentMode?.label || 'This mode'} allows at most ${totalMax} references in total. Remove ${acceptedTotal - totalMax} to continue.`
+      limitProblem = `${currentMode?.label || 'This mode'} allows at most ${totalMax} ${totalMax === 1 ? 'reference' : 'references'} in total. Remove ${acceptedTotal - totalMax} to continue.`
     }
 
     const uploadingAccepted = refs.some(
@@ -591,7 +593,7 @@ export default function PromptWriterTool({
     const toUpload = files.slice(0, capacity)
     if (files.length > capacity) {
       setError(
-        `Only ${capacity} more ${meta.plural} fit in ${currentMode.label}; ${files.length - capacity} were not added.`
+        `Only ${capacity} more ${capacity === 1 ? meta.singular : meta.plural} fit in ${currentMode.label}; ${files.length - capacity} were not added.`
       )
     }
     for (const file of toUpload) {
@@ -653,7 +655,7 @@ export default function PromptWriterTool({
         mode: currentMode.id,
         brief: brief.trim(),
         duration_s: supportsDuration ? duration : null,
-        aspect_ratio: supportsAspect ? aspect : null,
+        aspect_ratio: supportsAspect && aspect ? aspect : null,
         references: buildReferences(sentRefs),
         model: model || null,
         refine_instruction: isRefine ? refineInstruction.trim() : null,

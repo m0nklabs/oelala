@@ -233,7 +233,38 @@ describe('PromptWriterTool', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/Could not load the H3 Prompt Writer modes/)
-    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
+    await openTool()
+  })
+
+  it('sends a null aspect ratio when the mode offers no aspect options', async () => {
+    const bodies = []
+    installApi({
+      modes: () =>
+        jsonResponse({
+          ...MODES_RESPONSE,
+          aspect_ratios: [],
+          modes: [
+            makeMode('h3_video_t2va', 'H3 Video T2VA', 'h3_video', {
+              supports_duration: true,
+              supports_aspect: true,
+            }),
+          ],
+        }),
+      generate: (options) => {
+        bodies.push(JSON.parse(options.body))
+        return jsonResponse({ job_id: 'job-1', queue_position: 1 })
+      },
+      job: () => completedJob({ prompt: 'Prompt' }),
+    })
+
+    renderTool()
+    await openTool()
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await screen.findByLabelText('Generated prompt')
+
+    expect(bodies[0].aspect_ratio).toBeNull()
   })
 
   it('keeps the negative prompt field mounted when cleared for a replacement', async () => {
@@ -277,7 +308,7 @@ describe('PromptWriterTool', () => {
     // H3 Video I2VA accepts only one image in total, so the retained pair exceeds the limit.
     selectMode('H3 Video I2VA')
     expect(
-      await screen.findByText('H3 Video I2VA allows at most 1 images. Remove 1 to continue.')
+      await screen.findByText('H3 Video I2VA allows at most 1 image. Remove 1 to continue.')
     ).toBeInTheDocument()
     fillBrief('A lighthouse at dawn')
     fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
@@ -286,7 +317,7 @@ describe('PromptWriterTool', () => {
     // Removing the excess reference unblocks generation; accepted refs are sent.
     fireEvent.click(screen.getByRole('button', { name: 'Remove <Picture 2>' }))
     await waitFor(() =>
-      expect(screen.queryByText(/allows at most 1 images/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/allows at most 1 image/)).not.toBeInTheDocument()
     )
     fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
     await screen.findByLabelText('Generated prompt')
