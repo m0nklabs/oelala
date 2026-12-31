@@ -456,6 +456,9 @@ export default function PromptWriterTool({
     setError(null)
     setSendMenuOpen(false)
     setCopied(false)
+    setResult(null)
+    setPromptText('')
+    setNegativeText('')
     if (next.supports_duration) {
       setDuration((previous) => clampDuration(previous, config.maxDuration))
     }

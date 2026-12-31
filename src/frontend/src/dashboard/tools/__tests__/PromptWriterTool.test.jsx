@@ -709,4 +709,50 @@ describe('PromptWriterTool', () => {
     const resultCard = screen.getByLabelText('Generated prompt').closest('.pw-result-card')
     expect(within(resultCard).queryByRole('button', { name: /Send to/i })).not.toBeInTheDocument()
   })
+
+  it('clears the previous result when the writing mode changes', async () => {
+    const onSendToTool = vi.fn()
+    installApi({
+      job: () => completedJob({ prompt: 'An image prompt', mode: 'h3_image' }),
+    })
+
+    renderTool({ onSendToTool })
+    await openTool()
+    selectMode('H3 Image')
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await screen.findByLabelText('Generated prompt')
+
+    selectMode('H3 Video T2VA')
+
+    expect(screen.queryByLabelText('Generated prompt')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Send to/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Refine' })).not.toBeInTheDocument()
+  })
+
+  it('offers only Text to Image for image modes and only Text to Video for video modes', async () => {
+    const onSendToTool = vi.fn()
+    installApi({
+      job: () => completedJob({ prompt: 'A lighthouse at dawn' }),
+    })
+
+    renderTool({ onSendToTool })
+    await openTool()
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await screen.findByLabelText('Generated prompt')
+    fireEvent.click(screen.getByRole('button', { name: /Send to/i }))
+
+    expect(screen.getByRole('menuitem', { name: 'Text to Video' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Text to Image' })).not.toBeInTheDocument()
+
+    selectMode('H3 Image')
+    fillBrief('A lighthouse at dawn')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await screen.findByLabelText('Generated prompt')
+    fireEvent.click(screen.getByRole('button', { name: /Send to/i }))
+
+    expect(screen.getByRole('menuitem', { name: 'Text to Image' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Text to Video' })).not.toBeInTheDocument()
+  })
 })
