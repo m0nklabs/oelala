@@ -215,7 +215,20 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
     if (s.cfg !== undefined) setCfg(s.cfg)
     if (s.seed !== undefined) setSeed(s.seed)
     if (s.cameraMotion !== undefined) setCameraMotion(s.cameraMotion)
-    if (s.loraConfigs !== undefined) setLoraConfigs(s.loraConfigs)
+    if (s.loraConfigs !== undefined) {
+      const restoredMode = s.modelMode
+        ? (RETIRED_WAN22_MODES.has(s.modelMode) ? 'minimax_h3' : s.modelMode)
+        : null
+      // Mode switches clear LoRAs; a restored H3 profile keeps only
+      // minimax-h3 entries so stale Wan/LTX paths cannot take slots or be sent.
+      setLoraConfigs(
+        restoredMode && isH3Mode(restoredMode)
+          ? s.loraConfigs.filter(
+              (lora) => lora && typeof lora.name === 'string' && lora.name.startsWith('minimax-h3/')
+            )
+          : s.loraConfigs
+      )
+    }
     if (s.postUpscale !== undefined) setPostUpscale(s.postUpscale)
     if (s.postUpscaleScale !== undefined) setPostUpscaleScale(s.postUpscaleScale)
     if (s.postInterpolate !== undefined) setPostInterpolate(s.postInterpolate)
@@ -275,6 +288,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
   const [steps, setSteps] = useState(20)
   const [cfg, setCfg] = useState(1.0)
   const [seed, setSeed] = useState(-1)
+  const [h3SeedDraft, setH3SeedDraft] = useState('-1')
   const [showAdvanced, setShowAdvanced] = useState(false)  // Sampling settings collapsed by default
 
   useEffect(() => {
@@ -293,6 +307,12 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
     const clamped = Math.min(50, Math.max(8, Number.isFinite(parsed) ? Math.round(parsed) : 20))
     if (clamped !== steps) setSteps(clamped)
   }, [modelMode, steps])
+
+  // The H3 seed input edits a text draft so clearing/cutting the field is
+  // possible; only valid numbers update seed, and blur restores the last value.
+  useEffect(() => {
+    setH3SeedDraft(String(seed))
+  }, [seed])
 
   // Camera motion preset
   const [cameraMotion, setCameraMotion] = useState('')
@@ -1026,8 +1046,11 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
         }
       }
 
-      // Add LoRAs
-      if (loraConfigs.length > 0) {
+      // Add LoRAs — H3 drops untouched (empty-name) slots; LTX stays unchanged.
+      if (isH3Mode(modelMode)) {
+        const h3Loras = loraConfigs.filter((lora) => lora.name)
+        if (h3Loras.length > 0) reqPayload.loras = h3Loras
+      } else if (loraConfigs.length > 0) {
         reqPayload.loras = loraConfigs
       }
 
@@ -2435,11 +2458,14 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                   <div style={{ display: 'flex', gap: '8px' }}>
                     <input
                       aria-label="Seed"
-                      type="number" value={seed}
+                      type="number" value={h3SeedDraft}
                       onChange={(e) => {
-                        const parsed = parseInt(e.target.value, 10)
+                        const value = e.target.value
+                        setH3SeedDraft(value)
+                        const parsed = parseInt(value, 10)
                         if (!Number.isNaN(parsed)) setSeed(parsed)
                       }}
+                      onBlur={() => setH3SeedDraft(String(seed))}
                       placeholder="-1 for random"
                       style={{
                         flex: 1, padding: '8px 12px',

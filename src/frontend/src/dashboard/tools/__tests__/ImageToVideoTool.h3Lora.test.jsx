@@ -2,9 +2,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 
-const { generateMock, apiFetchMock } = vi.hoisted(() => ({
+const { generateMock, apiFetchMock, profileState } = vi.hoisted(() => ({
   generateMock: vi.fn(),
   apiFetchMock: vi.fn(),
+  profileState: { settings: {} },
 }))
 
 vi.mock('../../../api', () => ({
@@ -29,22 +30,34 @@ vi.mock('../../../hooks/useLLMEnhance', () => ({
 vi.mock('../../../hooks/useGeneration', () => ({
   default: () => ({ generate: generateMock, loading: false, error: null }),
 }))
-vi.mock('../../../hooks/useToolProfile', () => ({
-  useToolProfile: () => ({
-    settings: {},
-    updateSettings: vi.fn(),
-    saveAs: vi.fn(),
-    profiles: [],
-    presets: [],
-    loadProfiles: vi.fn(),
-    switchProfile: vi.fn(),
-    deleteProfile: vi.fn(),
-    applyPreset: vi.fn(),
-    loaded: true,
-    saving: false,
-    activeProfile: null,
-  }),
-}))
+vi.mock('../../../hooks/useToolProfile', async () => {
+  const React = await import('react')
+  return {
+    useToolProfile: (_toolName, defaultSettings, options) => {
+      const loadedRef = React.useRef(false)
+      React.useEffect(() => {
+        if (loadedRef.current) return
+        loadedRef.current = true
+        options?.onLoad?.({ ...defaultSettings, ...profileState.settings })
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [])
+      return {
+        settings: profileState.settings,
+        updateSettings: vi.fn(),
+        saveAs: vi.fn(),
+        profiles: [],
+        presets: [],
+        loadProfiles: vi.fn(),
+        switchProfile: vi.fn(),
+        deleteProfile: vi.fn(),
+        applyPreset: vi.fn(),
+        loaded: true,
+        saving: false,
+        activeProfile: null,
+      }
+    },
+  }
+})
 vi.mock('../../../components/InfoTooltip', () => ({ default: () => null }))
 vi.mock('../../../components/CameraMotionSelector', () => ({
   default: () => null,
@@ -170,6 +183,7 @@ describe('ImageToVideoTool H3 settings and LoRA stack', () => {
   beforeEach(() => {
     generateMock.mockReset()
     generateMock.mockResolvedValue({ prompt_id: 'prompt-1' })
+    profileState.settings = {}
     apiFetchMock.mockReset()
     apiFetchMock.mockImplementation(async (url) => {
       if (url === '/loras') return { ok: true, json: async () => LORAS_RESPONSE }
@@ -242,20 +256,66 @@ describe('ImageToVideoTool H3 settings and LoRA stack', () => {
   })
 
   it('clamps an out-of-range H3 steps value to the adapter range', async () => {
-    render(<ImageToVideoTool />)
+    profileState.settings = { steps: 6, modelMode: 'minimax_h3' }
+    const { unmount } = render(<ImageToVideoTool />)
     const steps = openH3Settings()
-    fireEvent.change(steps, { target: { value: '6' } })
     await waitFor(() => expect(steps).toHaveValue('8'))
+    unmount()
+
+    // LTX keeps its own 1-30 steps range: a restored steps value is not clamped.
+    profileState.settings = { steps: 6, modelMode: 'ltx2' }
+    const { container } = render(<ImageToVideoTool />)
+    fireEvent.click(screen.getByText('⚡ LTX-2.3 Settings'))
+    expect(
+      [...container.querySelectorAll('input[type="number"]')].some(
+        (input) => input.value === '6'
+      )
+    ).toBe(true)
   })
 
-  it('ignores non-numeric intermediate seed input', async () => {
+  it('allows clearing and editing the H3 seed without snapping back', async () => {
     render(<ImageToVideoTool />)
     openH3Settings()
     const seed = screen.getByLabelText('Seed')
     fireEvent.change(seed, { target: { value: '42' } })
-    fireEvent.change(seed, { target: { value: '' } })
-    fireEvent.change(seed, { target: { value: '-' } })
     expect(seed).toHaveValue(42)
+    fireEvent.change(seed, { target: { value: '' } })
+    expect(seed.value).toBe('')
+    fireEvent.change(seed, { target: { value: '7' } })
+    expect(seed).toHaveValue(7)
+    fireEvent.change(seed, { target: { value: '' } })
+    fireEvent.blur(seed)
+    expect(seed).toHaveValue(7)
+  })
+
+  it('drops empty H3 LoRA slots and restored cross-mode entries before submit', async () => {
+    profileState.settings = {
+      modelMode: 'minimax_h3',
+      loraConfigs: [
+        { name: 'ltx/ltx23_style.safetensors', strength: 1.0 },
+        { name: H3_LORA_PATH, strength: 1.0 },
+      ],
+    }
+    const { container } = render(<ImageToVideoTool />)
+    uploadImage(container)
+    openH3Settings()
+    fireEvent.click(screen.getByText('🎨 LoRA Stack'))
+
+    // The stale LTX entry from the restored profile is dropped; the H3 entry stays.
+    expect(screen.getAllByLabelText(/^H3 LoRA \d+$/)).toHaveLength(1)
+    const loraSelect = screen.getByLabelText('H3 LoRA 1')
+    await within(loraSelect).findByRole('option', { name: /MMH3_AllInOne-000004\.comfy/ })
+    expect(loraSelect).toHaveValue(H3_LORA_PATH)
+
+    // An untouched added slot is not submitted.
+    fireEvent.click(screen.getByRole('button', { name: '+ Add LoRA' }))
+    expect(screen.getAllByLabelText(/^H3 LoRA \d+$/)).toHaveLength(2)
+    submit()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+
+    expect(generateMock.mock.calls[0][0].loras).toEqual([
+      { name: H3_LORA_PATH, strength: 1 },
+    ])
   })
 
   it('does not render the H3 settings block in LTX mode', async () => {
