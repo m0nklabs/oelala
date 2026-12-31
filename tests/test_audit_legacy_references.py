@@ -3070,6 +3070,28 @@ def test_a_dotdot_after_a_traversed_link_still_walks_the_chain(tmp_path):
     ), hits
 
 
+def test_a_chain_through_the_tree_ending_outside_still_walks_the_chain(tmp_path):
+    """real != lexical with `target` unset and no `..`: only the chain walk sees the hop.
+
+    `entry -> old/inner`, `old/inner/out -> tmp_path`, path `entry/out/landing` ends at
+    an ordinary file outside the tree. Dropping the `real == lexical` guard would
+    short-circuit this path to clean.
+    """
+    old = tmp_path / "old-checkout"
+    inner = old / "inner"
+    inner.mkdir(parents=True)
+    landing = _write(tmp_path / "landing", "keep\n")
+    (inner / "out").symlink_to(tmp_path, target_is_directory=True)
+    entry = tmp_path / "entry"
+    entry.symlink_to(inner, target_is_directory=True)
+
+    under = audit._link_hits(entry / "out" / "landing", str(old))
+
+    assert under and not under[0].get("status"), under
+    assert "traverses" in under[0]["text"] and str(entry) in under[0]["text"], under
+    assert landing.exists()
+
+
 def test_a_relative_core_worktree_is_resolved_against_the_git_dir(tmp_path):
     """`core.worktree` is relative to the git directory, which git confirms with rev-parse."""
     root = tmp_path / "workspace"
