@@ -2504,7 +2504,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>🎨 LoRA Stack</span>
-                      {loraConfigs.length > 0 && (
+                      {loraConfigs.some((lora) => lora.name) && (
                         <span style={{
                           fontSize: '0.7rem',
                           padding: '2px 6px',
@@ -2512,7 +2512,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                           borderRadius: '10px',
                           color: 'var(--accent-color)'
                         }}>
-                          {loraConfigs.length} active
+                          {loraConfigs.filter((lora) => lora.name).length} active
                         </span>
                       )}
                     </div>

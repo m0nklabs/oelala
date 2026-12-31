@@ -318,6 +318,9 @@ describe('ImageToVideoTool H3 settings and LoRA stack', () => {
     // An untouched added slot is not submitted.
     fireEvent.click(screen.getByRole('button', { name: '+ Add LoRA' }))
     expect(screen.getAllByLabelText(/^H3 LoRA \d+$/)).toHaveLength(2)
+    // The active badge counts only named LoRAs, not the untouched slot.
+    expect(screen.getByText('1 active')).toBeTruthy()
+    expect(screen.queryByText('2 active')).toBeNull()
     submit()
     await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
 
@@ -338,6 +341,17 @@ describe('ImageToVideoTool H3 settings and LoRA stack', () => {
     expect(screen.queryByText('🎥 MiniMax H3 Settings')).toBeNull()
     expect(screen.queryByLabelText('Sampling steps')).toBeNull()
     expect(screen.getByText('⚡ LTX-2.3 Settings')).toBeTruthy()
+  })
+
+  it('renders the H3 settings block and local note for minimax_h3_local', async () => {
+    const { container } = render(<ImageToVideoTool />)
+    fireEvent.change(modelSelect(container), { target: { value: 'minimax_h3_local' } })
+
+    expect(screen.getByText('🎥 MiniMax H3 Settings')).toBeTruthy()
+    openH3Settings()
+    expect(
+      screen.getByText(/MiniMax H3 draait lokaal op je Windows-PC ComfyUI/)
+    ).toBeTruthy()
   })
 
   it('caps the H3 LoRA stack at five entries and allows removal', async () => {
