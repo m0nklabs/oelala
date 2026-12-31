@@ -265,6 +265,11 @@ When touching an area, read its detail-skill:
   `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
   mid-iteration failing iterator. Evidence: issue #354.
 
+- **Duplicate OpenCV distributions**: `opencv-python` and `opencv-python-headless` (and the
+  contrib variants) all install the same `cv2` module, so pinning two in one requirements file
+  makes the effective build depend on installation order. `requirements.txt` keeps only
+  `opencv-python-headless`; `tests/test_requirements_opencv.py` guards the contract. Evidence:
+  issue #385.
 - **Deferred symlink sizing has one stat owner**: `report_model_usage._describe_weight(...,
   defer_symlink_sizes=True)` must not stat a symlink target (the entry carries size 0); the
   single target stat and unreadable-target warning belong to `_linked_target_size`. Statting
