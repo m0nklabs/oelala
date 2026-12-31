@@ -311,6 +311,13 @@ When touching an area, read its detail-skill:
   calls `p.stat()` internally (3.14 does not), which made a raw count 3 instead of 1 in CI;
   compare canonical paths too (a symlinked tmp dir resolves elsewhere).
   Evidence: issue #342.
+- **Shared git-config origins**: `scan_git_config_semantics()` sees system/global config for
+  every repository, and its local config origin is the literal `file:.git/config` in every
+  checkout. `scan_repos()` shares `seen_origins` as origin-scoped finding fingerprints (origin
+  path + hit file, line, text and status), so identical hits are reported once while every
+  repository's local config and repo-relative resolutions (e.g. relative `core.hooksPath`)
+  still run and report their own hits; repeated matching lines in one hook stay distinct.
+  Evidence: issue #333.
 
 ## Maintenance
 
