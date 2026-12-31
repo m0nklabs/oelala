@@ -2932,6 +2932,101 @@ def test_a_link_chain_beyond_the_bound_is_not_certified_clean(tmp_path, monkeypa
     assert any("traversal bound" in hit["text"] for hit in hits), hits
 
 
+def test_a_canonical_path_skips_the_link_chain_walk(tmp_path, monkeypatch):
+    """A path whose resolved form equals its lexical form has no link to chase.
+
+    `_link_hits()` walked every component with lstat for each regular file in the scan, although
+    `resolve()` had already returned the path unchanged and `_link_chain()` could only report
+    nothing for it. Spy on the walk and assert canonical paths never enter it.
+    """
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    regular = _write(old / "notes.txt", f"old tree at {old}/src\n")
+    directory = tmp_path / "plain" / "nested"
+    directory.mkdir(parents=True)
+    missing = tmp_path / "plain" / "absent" / "leaf"
+
+    calls: list[Path] = []
+    real_chain = audit._link_chain
+
+    def spy(path, limit=None):
+        calls.append(path)
+        return real_chain(path, limit)
+
+    monkeypatch.setattr(audit, "_link_chain", spy)
+
+    for path in (regular, old, directory, missing):
+        assert audit._link_hits(path, str(old)) == []
+    assert calls == [], calls
+
+    home = tmp_path / "home"
+    home.mkdir()
+    scanned = _write(home / "notes.md", f"uses {old}/src\n")
+    hits = audit.scan_tree(home, str(old))
+
+    assert any(
+        not hit.get("status") and hit.get("file") == str(scanned) for hit in hits
+    ), hits
+    assert calls == [], calls
+
+
+def test_links_loops_and_broken_links_keep_their_link_hits(tmp_path):
+    """The canonical-path shortcut must not hide links, loops or dangling targets."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    target = _write(old / "app.service", "[Unit]\n")
+
+    symlink = tmp_path / "unit.service"
+    symlink.symlink_to(target)
+    dangling = tmp_path / "dangling.service"
+    dangling.symlink_to(old / "removed.service")
+    linked_dir = tmp_path / "appdata"
+    linked_dir.symlink_to(old, target_is_directory=True)
+    self_loop = tmp_path / "loop"
+    self_loop.symlink_to(self_loop)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    outside = tmp_path / "outside"
+    outside.symlink_to(tmp_path / "gone")
+
+    for link in (symlink, dangling, linked_dir):
+        hits = audit._link_hits(link, str(old))
+        assert len(hits) == 1 and not hits[0].get("status"), hits
+        assert "symlink ->" in hits[0]["text"], hits
+
+    for loop in (self_loop, first):
+        hits = audit._link_hits(loop, str(old))
+        assert any(
+            hit.get("status") and "traversal bound" in hit["text"] for hit in hits
+        ), hits
+
+    assert audit._link_hits(outside, str(old)) == []
+
+
+def test_a_dotdot_after_a_traversed_link_still_walks_the_chain(tmp_path):
+    """`alias/../file` agrees lexically even though the kernel follows `alias` first.
+
+    resolve() and abspath() agree on the final path, so the canonical-path shortcut must not
+    apply: the intermediate hop is the only evidence that the path traverses the tree.
+    """
+    old = tmp_path / "old-checkout"
+    (old / "other").mkdir(parents=True)
+    (old / "alias").symlink_to(old / "other", target_is_directory=True)
+    traversing = old / "alias" / ".." / "app.service"
+    _write(traversing, "[Unit]\n")
+
+    assert os.path.abspath(traversing) == str(traversing.resolve())
+
+    hits = audit._link_hits(traversing, str(old))
+
+    assert any(
+        not hit.get("status") and "traverses" in hit["text"] and "alias" in hit["text"]
+        for hit in hits
+    ), hits
+
+
 def test_a_relative_core_worktree_is_resolved_against_the_git_dir(tmp_path):
     """`core.worktree` is relative to the git directory, which git confirms with rev-parse."""
     root = tmp_path / "workspace"

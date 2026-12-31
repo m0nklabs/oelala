@@ -877,6 +877,13 @@ def _link_hits(path: Path, needle: str) -> list[dict]:
         # Last resort: a chain that passes *through* the tree and ends outside it. Neither the first
         # hop nor the final target contains the path, so only the intermediate stop shows it. This
         # runs after the direct checks so their more specific explanation keeps winning.
+        #
+        # An unchanged resolved path that is not itself a symlink cannot have traversed one: following
+        # a link moves the resolved path away from the lexical spelling unless it loops, and a loop
+        # keeps `target` set. A `..` component is the exception — the kernel follows an earlier link
+        # before applying `..` while `abspath()` collapses it first — so those paths keep the walk.
+        if real == lexical and not target and ".." not in path.parts:
+            return []
         try:
             chain, truncated = _link_chain(path)
         except (OSError, ValueError) as exc:

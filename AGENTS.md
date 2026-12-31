@@ -265,6 +265,12 @@ When touching an area, read its detail-skill:
   `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
   mid-iteration failing iterator. Evidence: issue #354.
 
+- **Link-chain shortcut**: `_link_hits()` in `scripts/audit_legacy_references.py` skips the
+  `_link_chain()` walk only when the path resolves to its lexical spelling, is not itself a
+  symlink (a loop keeps `target` set) and has no `..` component — the kernel follows an earlier
+  link before `..` while `abspath()` collapses it, so `alias/../file` can still traverse the
+  tree. Evidence: issue #364.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
