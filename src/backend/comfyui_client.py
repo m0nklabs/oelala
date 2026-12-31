@@ -115,8 +115,8 @@ MINIMAX_H3_REF2V_TURBO_PRESETS = {
 #     10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors         turbo hybrid int8 HQ (22.9 GB)
 #     10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors    turbo ref2va int8   (20.2 GB)
 #     10Eros_Max_raw_v1.0_ref2va_int8.safetensors                   non-turbo raw int8  (20.2 GB)
-#   DasiwaMinimaxH3_..._3203135  DaSiWa Hybrid Turbo v2 int8
-#   DasiwaMinimaxH3_..._3203130  DaSiWa Hybrid v2 int8 (non-turbo)
+#   dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot  DaSiWa GXS3 v6 Turbo int8
+#   dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot                     DaSiWa GXS3 v6 int8 (non-turbo)
 #
 # "turbo" variants carry a baked distillation and are sampled with few steps;
 # non-turbo variants need the caller's full step count. The Eros v1.0 8-step
@@ -141,11 +141,11 @@ MINIMAX_H3_VARIANTS = {
         "min_steps": 20,
     },
     "dasiwa_turbo": {
-        "checkpoint": "DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135.safetensors",
+        "checkpoint": "dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot.safetensors",
         "turbo": True,
     },
     "dasiwa": {
-        "checkpoint": "DasiwaMinimaxH3_dasiwaHybridV2_3203130.safetensors",
+        "checkpoint": "dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot.safetensors",
         "turbo": False,
         "min_steps": 20,
     },
