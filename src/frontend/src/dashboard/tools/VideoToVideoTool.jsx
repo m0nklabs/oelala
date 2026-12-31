@@ -243,8 +243,8 @@ const H3_VARIANTS = [
   { value: 'eros_int8_turbo', label: '🔥 Eros v1.0 Ref', tag: 'Turbo ref2va', note: 'H3 Eros Max v1.0 Ref2VA Orthfix Turbo int8 (~20 GB) — NSFW finetune trained for reference inputs' },
   { value: 'eros_int8', label: '🔥 Eros v1.0 Raw', tag: 'Non-turbo', note: 'H3 Eros Max v1.0 Raw Ref2VA int8 (~20 GB) — NSFW non-turbo, full steps' },
   { value: 'eros', label: '🔥 Eros v1.0', tag: 'Turbo hybrid', note: 'H3 Eros Max v1.0 Hybrid Turbo int8 HQ (~23 GB) — NSFW finetune with baked turbo' },
-  { value: 'dasiwa_turbo', label: '⛩️ DaSiWa Turbo', tag: 'Turbo int8', note: 'DaSiWa Hybrid Turbo v2 — turbo int8 finetune' },
-  { value: 'dasiwa', label: '⛩️ DaSiWa', tag: 'Full steps', note: 'DaSiWa Hybrid v2 — non-turbo, full steps' },
+  { value: 'dasiwa_turbo', label: '⛩️ DaSiWa Turbo', tag: 'Turbo int8', note: 'DaSiWa GXS3 v6 Turbo — turbo int8 finetune' },
+  { value: 'dasiwa', label: '⛩️ DaSiWa', tag: 'Full steps', note: 'DaSiWa GXS3 v6 — non-turbo, full steps' },
   { value: 'official', label: '🎬 Official', tag: 'Comfy-Org', note: 'Original MiniMax-H3 REF2VA weights, 20 steps' },
 ]
 

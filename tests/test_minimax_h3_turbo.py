@@ -238,7 +238,7 @@ def test_dasiwa_variants():
         model_variant="dasiwa_turbo",
     )
     assert turbo["1"]["inputs"]["unet_name"] == (
-        "DasiwaMinimaxH3_dasiwaHybridTurboV2_3203135.safetensors"
+        "dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot.safetensors"
     )
     assert turbo["7"]["inputs"]["sampler_name"] == "euler"
     assert turbo["8"]["inputs"]["steps"] == 8
@@ -254,7 +254,7 @@ def test_dasiwa_variants():
         model_variant="dasiwa",
     )
     assert plain["1"]["inputs"]["unet_name"] == (
-        "DasiwaMinimaxH3_dasiwaHybridV2_3203130.safetensors"
+        "dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot.safetensors"
     )
     assert plain["7"]["inputs"]["sampler_name"] == "res_multistep"
     assert plain["8"]["inputs"]["steps"] == 20
