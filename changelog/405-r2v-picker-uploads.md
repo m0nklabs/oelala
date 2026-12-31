@@ -16,4 +16,3 @@
   uploads a chosen image/video/audio file to the typed `images` / `videos` / `audio`
   prefix, reports progress and errors, refreshes the list and pre-selects the new file
   for **Add selected** (single-select pickers deliver it via `onSelectItem`).
-- Backend version bumped to `1.0.9`.
