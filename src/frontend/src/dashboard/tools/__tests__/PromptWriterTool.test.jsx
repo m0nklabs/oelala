@@ -707,6 +707,34 @@ describe('PromptWriterTool', () => {
     expect(alert).toHaveTextContent(/timed out/i)
   })
 
+  it('aborts a poll whose response body stalls at the deadline', async () => {
+    installApi({
+      job: (url, options = {}) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            new Promise((resolve, reject) => {
+              const abort = () => {
+                const error = new Error('Aborted')
+                error.name = 'AbortError'
+                reject(error)
+              }
+              if (options.signal?.aborted) abort()
+              else options.signal?.addEventListener('abort', abort)
+            }),
+        }),
+    })
+
+    render(<PromptWriterTool pollIntervalMs={1} pollTimeoutMs={50} />)
+    await openTool()
+    fillBrief('A paper boat')
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/timed out/i)
+  })
+
   it('aborts a stalled generate request before polling starts', async () => {
     installApi({
       generate: (options = {}) =>
@@ -795,6 +823,26 @@ describe('PromptWriterTool', () => {
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Remove <Picture 1>' })).not.toBeInTheDocument()
     )
+  })
+
+  it('removes a reference and reports an error when an upload stalls past the deadline', async () => {
+    uploadUserMediaMock.mockImplementationOnce(() => new Promise(() => {}))
+    installApi({
+      job: () => completedJob({ prompt: 'Prompt without the stuck reference' }),
+    })
+    render(<PromptWriterTool pollIntervalMs={1} uploadTimeoutMs={50} />)
+    await openTool()
+    selectMode('H3 Video Reference')
+    fillBrief('A paper boat')
+
+    uploadFile('Add images', pngFile('stuck.png'))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not upload stuck.png: the upload timed out')
+    expect(screen.queryByLabelText('Name for <Picture 1>')).not.toBeInTheDocument()
+
+    // The stuck upload no longer blocks generation.
+    fireEvent.click(screen.getByRole('button', { name: /Generate prompt/i }))
+    await screen.findByLabelText('Generated prompt')
   })
 
   it('edits, copies and sends the edited prompt to the generation tool', async () => {

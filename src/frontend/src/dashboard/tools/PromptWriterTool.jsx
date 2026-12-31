@@ -39,6 +39,7 @@ import { TOOL_IDS } from '../nav'
 const POLL_INTERVAL_MS = 1000
 const POLL_TIMEOUT_MS = 30 * 60 * 1000
 const REQUEST_TIMEOUT_MS = 30 * 1000
+const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000
 const PENDING_JOB_STATUSES = ['queued', 'processing']
 const MIN_DURATION_S = 1
 const FALLBACK_MAX_DURATION_S = 15
@@ -255,6 +256,7 @@ export default function PromptWriterTool({
   pollIntervalMs = POLL_INTERVAL_MS,
   pollTimeoutMs = POLL_TIMEOUT_MS,
   requestTimeoutMs = REQUEST_TIMEOUT_MS,
+  uploadTimeoutMs = UPLOAD_TIMEOUT_MS,
 }) {
   const mountedRef = useRef(true)
   const copyTimerRef = useRef(null)
@@ -570,13 +572,29 @@ export default function PromptWriterTool({
         localPreview,
       },
     ])
+    let uploadTimer
     try {
-      const data = await uploadUserMedia(meta.uploadType, file, (progress) => {
-        if (!mountedRef.current) return
-        setRefs((previous) =>
-          previous.map((ref) => (ref.id === id ? { ...ref, progress } : ref))
-        )
-      })
+      const timeout =
+        Number.isFinite(Number(uploadTimeoutMs)) && Number(uploadTimeoutMs) > 0
+          ? Number(uploadTimeoutMs)
+          : UPLOAD_TIMEOUT_MS
+      // uploadUserMedia uses XMLHttpRequest without a timeout/abort hook, so a
+      // stalled upload is abandoned at the deadline and routed through the
+      // catch path (which removes the card and revokes the preview).
+      const data = await Promise.race([
+        uploadUserMedia(meta.uploadType, file, (progress) => {
+          if (!mountedRef.current) return
+          setRefs((previous) =>
+            previous.map((ref) => (ref.id === id ? { ...ref, progress } : ref))
+          )
+        }),
+        new Promise((_, reject) => {
+          uploadTimer = setTimeout(
+            () => reject(new Error('the upload timed out')),
+            timeout
+          )
+        }),
+      ])
       if (!data || typeof data.url !== 'string' || !data.url) {
         throw new Error('upload did not return a media URL')
       }
@@ -602,6 +620,8 @@ export default function PromptWriterTool({
         objectUrlsRef.current.delete(localPreview)
       }
       setError(`Could not upload ${file.name || 'the file'}: ${err?.message || 'upload failed'}`)
+    } finally {
+      clearTimeout(uploadTimer)
     }
   }
 
@@ -729,11 +749,19 @@ export default function PromptWriterTool({
         const remaining = Math.max(1, deadline - Date.now())
         const pollController = new AbortController()
         const pollTimer = setTimeout(() => pollController.abort(), remaining)
-        let pollRes
+        let job
         try {
-          pollRes = await apiFetch(`/llm-job/${data.job_id}`, {
+          const pollRes = await apiFetch(`/llm-job/${data.job_id}`, {
             signal: pollController.signal,
           })
+          if (!pollRes.ok) {
+            throw new Error(
+              (await readErrorDetail(pollRes, '')) || 'Could not read the prompt job.'
+            )
+          }
+          // Keep the deadline armed through the body read: apiFetch returns an
+          // unread Response, so a stalled JSON body would otherwise hang here.
+          job = await pollRes.json()
         } catch (error) {
           if (error?.name === 'AbortError') {
             throw new Error('Prompt generation timed out while waiting for the job. Try again.')
@@ -742,10 +770,6 @@ export default function PromptWriterTool({
         } finally {
           clearTimeout(pollTimer)
         }
-        if (!pollRes.ok) {
-          throw new Error((await readErrorDetail(pollRes, '')) || 'Could not read the prompt job.')
-        }
-        const job = await pollRes.json()
         if (!mountedRef.current) return
         polls += 1
         if (job.status === 'completed') {
