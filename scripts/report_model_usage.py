@@ -908,9 +908,15 @@ def classify(
     inode number): hard-linked paths are all listed and reference-checked by basename, but
     deleting one link frees no data while another remains. ``bytes["none"]`` is therefore the
     reclaimable part (an all-unreferenced inode whose every link is inside the scanned
-    inventory), and each unreferenced entry carries ``reclaimable`` accordingly; a filesystem
-    that reports ``st_ino == 0`` has no inode identity to group by, so each path is counted as
-    its own inode. Logical sizes are kept on entries (``size``) and in
+    inventory). ``reclaimable`` is the bytes freed by deleting that path alone: allocated for an
+    unreferenced inode with exactly one scanned link, 0 while another link survives. Entries in
+    a hard-linked group (several links, or several scanned paths) also carry ``nlink`` (the
+    filesystem link count) and ``shared_with`` (the other scanned paths to the same inode), so
+    the shared inode is explicit. When every link of an unreferenced inode is inside the
+    scanned inventory, ``bytes["none"]`` still counts its allocated bytes once, while no single
+    link is credited with freeing them before the last one is removed. A filesystem that
+    reports ``st_ino == 0`` has no inode identity to group by, so each path is counted as its
+    own inode. Logical sizes are kept on entries (``size``) and in
     ``logical_bytes``/``total_logical_bytes`` for listings. Symlinked weights are listed with
     their target and count as zero, because deleting a link frees nothing.
     ``allocated_bytes_source`` labels the platform fallback when ``st_blocks`` is unavailable.
@@ -966,6 +972,7 @@ def classify(
     inode_sizes: dict[tuple[int, int], int] = {}
     inode_allocated: dict[tuple[int, int], int] = {}
     inode_links: dict[tuple[int, int], int] = {}
+    no_inode_identity: set[tuple[int, int]] = set()
     for index, entry_fields in enumerate(entries):
         path, size, allocated, is_link, target, dev, ino, nlink = entry_fields
         if is_link:
@@ -988,7 +995,11 @@ def classify(
         # st_ino == 0 means the filesystem provides no inode identity (some network/FAT
         # mounts): grouping on (dev, 0) would collapse every distinct weight into one inode
         # and understate both the total and the reclaimable bytes, so key per entry instead.
-        key = (dev, ino) if ino else (-1, index)
+        if ino:
+            key = (dev, ino)
+        else:
+            key = (-1, index)
+            no_inode_identity.add(key)
         inode_groups.setdefault(key, []).append(index)
         inode_sizes[key] = size
         inode_allocated[key] = allocated
@@ -1004,6 +1015,17 @@ def classify(
         allocated = inode_allocated[key]
         total_bytes += allocated
         total_logical += size
+        if key not in no_inode_identity and (inode_links[key] > 1 or len(indices) > 1):
+            # Hard-linked paths are one inode: expose the filesystem link count and the
+            # scanned sibling paths, so a reader never mistakes one path for the whole
+            # reclaimable amount while another link survives.
+            group_paths = sorted(placed[i]["path"] for i in indices)
+            for i in indices:
+                entry = placed[i]
+                entry["nlink"] = inode_links[key]
+                entry["shared_with"] = [
+                    path for path in group_paths if path != entry["path"]
+                ]
         if "workflow" in names:
             sizes["workflow"] += allocated
             logical["workflow"] += size
@@ -1017,8 +1039,11 @@ def classify(
             # reclaims nothing.
             sizes["none"] += allocated
             logical["none"] += size
-            first = placed[indices[0]]
-            first["reclaimable"] = allocated
+            if len(indices) == 1:
+                # A lone link: deleting it frees the inode's data. Shared links stay at
+                # reclaimable 0 (deleting one frees nothing); bytes["none"] still counts the
+                # inode once, and only removing every link reclaims it.
+                placed[indices[0]]["reclaimable"] = allocated
     return {
         "by_workflow": buckets["workflow"],
         "by_code": buckets["code"],
@@ -1201,9 +1226,49 @@ def main(argv=None) -> int:
         print(
             f"\nlargest unreferenced (review, do not delete blindly) — top {args.top}:"
         )
-        for entry in sorted(
-            report["unreferenced"], key=lambda e: (-e.get("reclaimable", e["size"]), -e["size"])
-        )[: args.top]:
+        unreferenced = report["unreferenced"]
+        # Entries of a shared inode name their scanned siblings; only a group whose every
+        # link is unreferenced inside the inventory can be reclaimed by removing all links.
+        shared_groups: dict[tuple[str, ...], list[dict]] = {}
+        for entry in unreferenced:
+            if entry.get("shared_with"):
+                group = tuple(sorted((entry["path"], *entry["shared_with"])))
+                shared_groups.setdefault(group, []).append(entry)
+        reclaimable_groups = {
+            group: members
+            for group, members in shared_groups.items()
+            if len(members) == len(group)
+            and members[0].get("nlink", 1) <= len(group)
+        }
+        reclaimable_paths = {
+            path for group in reclaimable_groups for path in group
+        }
+        items = [
+            (
+                members[0]["allocated"],
+                members[0]["size"],
+                "group",
+                group,
+            )
+            for group, members in reclaimable_groups.items()
+        ]
+        for entry in unreferenced:
+            if entry["path"] in reclaimable_paths:
+                continue
+            items.append(
+                (entry.get("reclaimable", entry["size"]), entry["size"], "entry", entry)
+            )
+        items.sort(key=lambda item: (-item[0], -item[1]))
+        for reclaimable_size, _size, kind, payload in items[: args.top]:
+            if kind == "group":
+                group = payload
+                print(
+                    f"  {_gb(reclaimable_size):>10}  {' + '.join(group)}  "
+                    f"(shared inode, {len(group)} hard links: "
+                    f"freed only when all {len(group)} links are removed)"
+                )
+                continue
+            entry = payload
             reclaimable = entry.get("reclaimable", entry["size"])
             note = (
                 f"  (file {_gb(entry['size'])}, reclaimable {_gb(reclaimable)})"
