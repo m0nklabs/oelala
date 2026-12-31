@@ -5758,7 +5758,6 @@ _USER_MEDIA_KIND_EXTENSIONS = {
         "webp",
         "gif",
         "bmp",
-        "svg",
         "tif",
         "tiff",
         "avif",

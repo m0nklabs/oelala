@@ -138,7 +138,7 @@ describe('MyMediaTool picker uploads', () => {
 
     const input = container.querySelector('input[type="file"]')
     expect(input.accept).toBe(
-      'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tif,.tiff,.avif,.heic,.heif'
+      'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.heic,.heif'
     )
     const file = new File(['fresh-bytes'], 'fresh.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [file] } })
@@ -650,11 +650,31 @@ describe('MyMediaTool picker uploads', () => {
 
     await waitFor(() => expect(uploadButton.disabled).toBe(true))
     expect(container.querySelector('input[type="file"]').disabled).toBe(true)
-    expect(uploadButton.title).toContain('clear the admin User ID filter')
+    expect(uploadButton.title).toContain('clear the admin filters')
 
     fireEvent.change(screen.getByPlaceholderText('Filter by user...'), {
       target: { value: '' },
     })
+    await waitFor(() => expect(uploadButton.disabled).toBe(false))
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Admin source filter' }), {
+      target: { value: 'generated' },
+    })
+    await waitFor(() => expect(uploadButton.disabled).toBe(true))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Admin source filter' }), {
+      target: { value: 'all' },
+    })
+    await waitFor(() => expect(uploadButton.disabled).toBe(false))
+
+    fireEvent.change(
+      screen.getByRole('combobox', { name: 'Admin visibility filter' }),
+      { target: { value: 'public' } }
+    )
+    await waitFor(() => expect(uploadButton.disabled).toBe(true))
+    fireEvent.change(
+      screen.getByRole('combobox', { name: 'Admin visibility filter' }),
+      { target: { value: 'all' } }
+    )
     await waitFor(() => expect(uploadButton.disabled).toBe(false))
   })
 })

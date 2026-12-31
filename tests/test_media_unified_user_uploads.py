@@ -72,7 +72,6 @@ def _objects():
             _obj("uploads", "upload-audio.mp3"),
             # Picker-accepted extensions that the backend classifier also knows.
             _obj("uploads", "upload-legacy.flv"),
-            _obj("uploads", "upload-legacy.svg"),
             # No usable extension: the content type decides.
             _obj("uploads", "upload-raw.bin", content_type="video/mp4"),
             # Not media: must not masquerade as an image.
@@ -127,11 +126,10 @@ def storage(monkeypatch):
     [
         (
             "image",
-            {"generated.png", "upload-image.png", "upload-legacy.svg"},
+            {"generated.png", "upload-image.png"},
             {
                 "/user/media/images/generated.png",
                 "/user/media/uploads/upload-image.png",
-                "/user/media/uploads/upload-legacy.svg",
             },
         ),
         (
@@ -215,12 +213,11 @@ def test_type_all_classifies_uploads_without_duplicating_them(
     media = response.json()["media"]
     by_name = {item["filename"]: item for item in media}
 
-    assert len(media) == len(by_name) == 9  # 3 generated + 6 media uploads
+    assert len(media) == len(by_name) == 8  # 3 generated + 5 media uploads
     assert by_name["upload-image.png"]["type"] == "image"
     assert by_name["upload-video.mp4"]["type"] == "video"
     assert by_name["upload-audio.mp3"]["type"] == "audio"
     assert by_name["upload-legacy.flv"]["type"] == "video"
-    assert by_name["upload-legacy.svg"]["type"] == "image"
     assert by_name["upload-raw.bin"]["type"] == "video"
     assert "notes.txt" not in by_name
     assert by_name["upload-image.png"]["url"] == "/user/media/uploads/upload-image.png"

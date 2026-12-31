@@ -36,7 +36,7 @@ import AutoPlayVideo from '../../components/AutoPlayVideo'
 import { getMediaType } from '../../utils/mediaUtils'
 
 const UPLOAD_IMAGE_ACCEPT =
-  'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tif,.tiff,.avif,.heic,.heif'
+  'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff,.avif,.heic,.heif'
 const UPLOAD_VIDEO_ACCEPT = 'video/*,.mp4,.webm,.mov,.avi,.mkv,.m4v,.flv'
 const UPLOAD_AUDIO_ACCEPT = 'audio/*,.mp3,.wav,.ogg,.flac,.aac,.m4a,.opus'
 // Wildcards plus explicit extensions: a browser that maps heic/heif/opus to no MIME type
@@ -52,7 +52,7 @@ const UPLOAD_ACCEPT = {
 const UPLOAD_KIND_BY_EXT = {
   mp4: 'video', webm: 'video', mov: 'video', avi: 'video', mkv: 'video', m4v: 'video', flv: 'video',
   mp3: 'audio', wav: 'audio', ogg: 'audio', flac: 'audio', aac: 'audio', m4a: 'audio', opus: 'audio',
-  jpg: 'image', jpeg: 'image', png: 'image', gif: 'image', webp: 'image', bmp: 'image', svg: 'image',
+  jpg: 'image', jpeg: 'image', png: 'image', gif: 'image', webp: 'image', bmp: 'image',
   tif: 'image', tiff: 'image', avif: 'image', heic: 'image', heif: 'image',
 }
 const UPLOAD_MEDIA_TYPE = { image: 'images', video: 'videos', audio: 'audio' }
@@ -385,10 +385,13 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
 
   // Get auth context for user-scoped fetching (must be declared before use in other hooks)
   const { user, isAdmin: isAdminUser } = useAuth()
-  // Uploads always land in the current user's own library, so an admin viewing a
-  // different user's media must clear the User ID filter before uploading.
-  const uploadBlockedByUserFilter = Boolean(
-    isAdminUser && filterUserId && filterUserId !== user?.id
+  // Uploads always land in the current user's own library (visibility private), so an
+  // admin whose listing filters hide their user rows must clear them before uploading.
+  const uploadBlockedByAdminFilters = Boolean(
+    isAdminUser &&
+      ((filterUserId && filterUserId !== user?.id) ||
+        !['all', 'user'].includes(sourceFilter) ||
+        !['all', 'private'].includes(visibilityFilter))
   )
 
   // Fetch user's published items to show published state correctly
@@ -630,8 +633,10 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
       setUploadError('Sign in to upload files')
       return
     }
-    if (uploadBlockedByUserFilter) {
-      setUploadError('Clear the admin User ID filter to upload to your own library')
+    if (uploadBlockedByAdminFilters) {
+      setUploadError(
+        'Clear the admin filters hiding your user media to upload to your own library'
+      )
       return
     }
 
@@ -1744,19 +1749,19 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
                 type="button"
                 className="sort-btn"
                 onClick={() => uploadInputRef.current?.click()}
-                disabled={uploading || !user || uploadBlockedByUserFilter}
+                disabled={uploading || !user || uploadBlockedByAdminFilters}
                 aria-label={uploading ? `Uploading ${uploadProgress}%` : 'Upload file'}
                 title={
                   uploading
                     ? `Uploading… ${uploadProgress}%`
-                    : uploadBlockedByUserFilter
-                      ? 'Uploads go to your own library: clear the admin User ID filter to upload'
+                    : uploadBlockedByAdminFilters
+                      ? 'Uploads go to your own library: clear the admin filters hiding your user media to upload'
                       : `Upload ${filter === 'all' ? 'media' : filter} to your library`
                 }
                 style={{
                   gap: '4px',
                   padding: '4px 8px',
-                  opacity: uploading || !user || uploadBlockedByUserFilter ? 0.6 : 1,
+                  opacity: uploading || !user || uploadBlockedByAdminFilters ? 0.6 : 1,
                   cursor: uploading ? 'wait' : 'pointer',
                 }}
               >
@@ -1776,7 +1781,7 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
                 accept={UPLOAD_ACCEPT[filter] || UPLOAD_ACCEPT.all}
                 multiple={multiPick}
                 style={{ display: 'none' }}
-                disabled={uploading || !user || uploadBlockedByUserFilter}
+                disabled={uploading || !user || uploadBlockedByAdminFilters}
                 onChange={handleUploadFiles}
               />
             </>
@@ -2078,6 +2083,7 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
             <select
               className="sort-select"
               value={sourceFilter}
+              aria-label="Admin source filter"
               onChange={(e) => setSourceFilter(e.target.value)}
               style={{ minWidth: '100px' }}
             >
@@ -2095,6 +2101,7 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
             <select
               className="sort-select"
               value={visibilityFilter}
+              aria-label="Admin visibility filter"
               onChange={(e) => setVisibilityFilter(e.target.value)}
               style={{ minWidth: '100px' }}
             >
