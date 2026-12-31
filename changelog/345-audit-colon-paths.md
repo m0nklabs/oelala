@@ -9,4 +9,5 @@
 ### Added
 - Regression test in `tests/test_audit_legacy_references.py` covering colon-containing file and
   directory names, a `:<digits>:` path segment, a newline in a tracked path, a non-UTF-8
-  colon-containing filename, CRLF line endings, line numbers and full match text.
+  colon-containing filename, CRLF line endings, line numbers and full match text, plus the CLI's
+  text and JSON output for that non-UTF-8 colon path.

@@ -4342,6 +4342,51 @@ def test_cli_reports_a_non_utf8_symlink_without_crashing(tmp_path):
     assert "bad-" in completed.stdout
 
 
+def test_cli_reports_a_non_utf8_colon_path_without_crashing(tmp_path):
+    """The output boundary sanitises surrogates from a verbatim grep path (text and JSON)."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    repo = _repo_with_commit(tmp_path / "repo")
+    raw = os.fsencode(str(repo)) + b"/caf\xe9:old.md"
+    with open(raw, "wb") as handle:
+        handle.write(f"see {old}\n".encode())
+    _git(repo, "add", ".")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    args = [
+        "--path",
+        str(old),
+        "--repos-root",
+        str(tmp_path),
+        "--units-dir",
+        str(empty),
+        "--cron-dir",
+        str(empty),
+        "--proc-root",
+        str(empty),
+        "--home",
+        str(empty),
+        "--no-crontab",
+    ]
+
+    text_run = _run_cli(*args)
+    assert text_run.returncode == 1, (text_run.returncode, text_run.stdout, text_run.stderr)
+    assert "Traceback" not in text_run.stderr
+    assert "reference(s) found" in text_run.stdout
+    assert "caf" in text_run.stdout
+    assert all(not 0xD800 <= ord(char) <= 0xDFFF for char in text_run.stdout)
+
+    json_run = _run_cli(*args, "--json")
+    assert json_run.returncode == 1, (json_run.returncode, json_run.stdout, json_run.stderr)
+    assert "Traceback" not in json_run.stderr
+    assert all(not 0xD800 <= ord(char) <= 0xDFFF for char in json_run.stdout)
+    report = json.loads(json_run.stdout)
+    hits = [hit for hit in report["repos"] if not hit.get("status")]
+    assert len(hits) == 1, report
+    assert hits[0]["line"] == 1
+    assert "caf" in hits[0]["file"] and hits[0]["file"].endswith(":old.md")
+
+
 def test_cli_prints_a_non_utf8_note_without_crashing(tmp_path):
     """A lone surrogate in a status note must not raise UnicodeEncodeError on text stdout."""
     old = tmp_path / "old-checkout"
