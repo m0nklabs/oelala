@@ -151,6 +151,14 @@ def test_a_linked_ref_namespace_directory_is_not_silently_pruned(tmp_path):
     assert "linked directory not traversed" in status_hits[0]["text"], status_hits
     assert not any(hit.get("policy") for hit in hits), hits
 
+    completed = _cli_against_oldtree(tmp_path, path=oldtree, repos_root=tmp_path)
+    report = json.loads(completed.stdout)
+
+    assert completed.returncode == 6, (completed.returncode, report)
+    assert any(hit["file"] == str(namespace) for hit in report.get("notes", [])), (
+        report["notes"]
+    )
+
 
 def test_skip_dir_names_pruning_remains_the_default_for_tree_walks(tmp_path):
     """The opt-out is scoped to metadata walks; ordinary _scan_tree pruning is unchanged."""
