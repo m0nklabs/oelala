@@ -35,11 +35,17 @@ import PublishModal from '../../components/PublishModal'
 import AutoPlayVideo from '../../components/AutoPlayVideo'
 import { getMediaType } from '../../utils/mediaUtils'
 
+const UPLOAD_IMAGE_ACCEPT =
+  'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tif,.tiff,.avif,.heic,.heif'
+const UPLOAD_VIDEO_ACCEPT = 'video/*,.mp4,.webm,.mov,.avi,.mkv,.m4v,.flv'
+const UPLOAD_AUDIO_ACCEPT = 'audio/*,.mp3,.wav,.ogg,.flac,.aac,.m4a,.opus'
+// Wildcards plus explicit extensions: a browser that maps heic/heif/opus to no MIME type
+// still offers those files in the native dialog, matching the extension fallback below.
 const UPLOAD_ACCEPT = {
-  image: 'image/*',
-  video: 'video/*',
-  audio: 'audio/*',
-  all: 'image/*,video/*,audio/*',
+  image: UPLOAD_IMAGE_ACCEPT,
+  video: UPLOAD_VIDEO_ACCEPT,
+  audio: UPLOAD_AUDIO_ACCEPT,
+  all: `${UPLOAD_IMAGE_ACCEPT},${UPLOAD_VIDEO_ACCEPT},${UPLOAD_AUDIO_ACCEPT}`,
 }
 // Keep in step with the backend uploads classifier (_USER_MEDIA_KIND_EXTENSIONS in app.py):
 // a file whose browser MIME is empty (heic/tiff/opus often are) is classified by extension.

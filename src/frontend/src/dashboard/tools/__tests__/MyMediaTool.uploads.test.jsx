@@ -135,7 +135,9 @@ describe('MyMediaTool picker uploads', () => {
     await waitFor(() => expect(listUnifiedMediaMock).toHaveBeenCalledTimes(1))
 
     const input = container.querySelector('input[type="file"]')
-    expect(input.accept).toBe('image/*')
+    expect(input.accept).toBe(
+      'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tif,.tiff,.avif,.heic,.heif'
+    )
     const file = new File(['fresh-bytes'], 'fresh.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [file] } })
 

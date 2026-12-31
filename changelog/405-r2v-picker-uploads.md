@@ -3,8 +3,8 @@
 - **R2V / media picker now lists the user's uploaded files.** `GET /api/media/unified`
   merges the `uploads/` library into the typed `image` / `video` / `audio` listings and
   classifies each upload by stored media type, content type or file extension, so files
-  saved by `uploadUserMedia('uploads', …)` (ImageToVideoTool sidecar and the new picker
-  upload) are selectable in R2V and the shared MyMediaTool listing. Non-media uploads are
+  saved by `uploadUserMedia('uploads', …)` (ImageToVideoTool sidecar) are selectable in
+  R2V and the shared MyMediaTool listing. Non-media uploads are
   skipped; entries keep `source: "user"`, `visibility: "private"` and the
   `/user/media/uploads/<filename>` URL.
 - **MyMediaTool selection-mode picker no longer lets a saved gallery filter override its
