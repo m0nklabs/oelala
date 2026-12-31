@@ -276,6 +276,12 @@ When touching an area, read its detail-skill:
   `NOT audited` status note so the audit exits 6 instead of crashing; cover it with a
   mid-iteration failing iterator. Evidence: issue #354.
 
+- **Duplicate OpenCV distributions**: `opencv-python` and `opencv-python-headless` (and the
+  contrib variants) all install the same `cv2` module, so pinning two in one requirements file
+  makes the effective build depend on installation order. `requirements.txt` keeps only
+  `opencv-python-headless`; `tests/test_requirements_opencv.py` guards the contract. Evidence:
+  issue #385.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
