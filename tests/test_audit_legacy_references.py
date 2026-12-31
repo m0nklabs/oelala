@@ -8728,6 +8728,19 @@ def test_default_unit_dirs_report_unlistable_run_user_root(tmp_path, monkeypatch
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     run_user = tmp_path / "run-user"
     run_user.mkdir()
+    real_iterdir = Path.iterdir
+
+    def denied_iterdir(self):
+        # Python 3.12 Path.iterdir() does not route through os.scandir, so patch it directly.
+        if self == run_user:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", denied_iterdir)
+    directories = audit.default_unit_dirs(runtime_root=str(run_user))
+
+    assert str(run_user) in directories
+
     real_scandir = os.scandir
 
     def denied(path):
@@ -8736,10 +8749,6 @@ def test_default_unit_dirs_report_unlistable_run_user_root(tmp_path, monkeypatch
         return real_scandir(path)
 
     monkeypatch.setattr(audit.os, "scandir", denied)
-
-    directories = audit.default_unit_dirs(runtime_root=str(run_user))
-
-    assert str(run_user) in directories
     hits = audit.scan_units([str(run_user)], NEEDLE)
     assert any(
         hit.get("status") and "NOT audited" in hit.get("text", "")
