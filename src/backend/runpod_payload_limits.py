@@ -32,6 +32,9 @@ MAX_REQUEST_ENV = "RUNPOD_MAX_REQUEST_BYTES"
 #: Transport/encoder headroom kept below the hard limit.
 _MAX_HEADROOM_BYTES = 64 * 1024
 
+#: Largest pixel count decoded for recompression; guards against decompression bombs.
+MAX_DECODE_PIXELS = 50_000_000
+
 #: (longest edge, JPEG quality) candidates tried in order: highest fidelity first.
 _IMAGE_LADDER: Tuple[Tuple[int, int], ...] = (
     (1536, 85),
@@ -118,10 +121,15 @@ def _flatten_to_rgb(img: Image.Image) -> Image.Image:
 def _load_rgb_image(raw: bytes) -> Image.Image:
     """Decode image bytes once, apply EXIF orientation and flatten transparency."""
     with Image.open(io.BytesIO(raw)) as opened:
-        img = ImageOps.exif_transpose(opened)
-        img = _flatten_to_rgb(img)
+        pixels = opened.width * opened.height
+        if pixels > MAX_DECODE_PIXELS:
+            raise ValueError(
+                f"image is {opened.width}x{opened.height}px ({pixels / 1_000_000:.1f} MP), "
+                f"above the {MAX_DECODE_PIXELS // 1_000_000} megapixel decode budget"
+            )
+        img = _flatten_to_rgb(ImageOps.exif_transpose(opened))
         img.load()
-    return img.copy()
+    return img
 
 
 def _encode_jpeg_from_image(source: Image.Image, max_edge: int, quality: int) -> str:

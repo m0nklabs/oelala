@@ -4,7 +4,9 @@ import base64
 import io
 import json
 import os
+import struct
 import sys
+import zlib
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -51,6 +53,18 @@ def _payload(image_value):
             "images": {"input.png": image_value},
         }
     }
+
+
+def _giant_header_png_data_url(width=12000, height=12000, padding=4096):
+    """Tiny PNG whose IHDR claims a huge pixel count, padded past the skip threshold."""
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), "white").save(buf, format="PNG")
+    data = bytearray(buf.getvalue())
+    struct.pack_into(">II", data, 16, width, height)
+    chunk_crc = zlib.crc32(bytes(data[12:29])) & 0xFFFFFFFF
+    struct.pack_into(">I", data, 29, chunk_crc)
+    data.extend(b"\x00" * padding)
+    return "data:image/png;base64," + base64.b64encode(bytes(data)).decode("ascii")
 
 
 def _v2_request():
@@ -231,6 +245,20 @@ def test_unshrinkable_images_report_downscaled_size_and_image_advice(monkeypatch
     assert "even after downscaling the input image(s)" in message
     assert "Remove or reduce the number of input images" in message
     assert "videos/audio" not in message
+
+
+def test_huge_pixel_image_is_rejected_before_decode(monkeypatch):
+    monkeypatch.delenv(MAX_REQUEST_ENV, raising=False)
+    data_url = _giant_header_png_data_url()
+    payload = _payload(data_url)
+    limit = len(data_url)
+
+    with pytest.raises(PayloadTooLargeError) as excinfo:
+        enforce_runpod_payload_limit(payload, limit_bytes=limit)
+
+    message = str(excinfo.value)
+    assert "input.png" in message
+    assert "50 megapixel decode budget" in message
 
 
 def test_env_limit_override_lowers_budget(monkeypatch, noisy_1000_data_url):
