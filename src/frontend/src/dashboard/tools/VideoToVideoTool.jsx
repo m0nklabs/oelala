@@ -276,6 +276,18 @@ const readFileAsDataUrl = (file) =>
     reader.readAsDataURL(file)
   })
 
+// Estimate the encoded data-URL length of a File the same way FileReader does
+// (base64 expands raw bytes by 4/3 plus the data: prefix), so the combined
+// request budget can be checked before reading any file.
+const encodedDataUrlBytes = (file) => {
+  const type = file?.type || 'application/octet-stream'
+  const prefix = `data:${type};base64,`
+  return 4 * Math.ceil((file?.size || 0) / 3) + prefix.length
+}
+
+const encodedReferencesBytes = (refs) =>
+  refs.reduce((total, ref) => total + encodedDataUrlBytes(ref.file), 0)
+
 const sceneCost = (durationSeconds, config, tiers) => {
   const frames = h3FramesForDuration(Number(durationSeconds), config)
   return h3CreditCost(tiers, frames)
@@ -1584,6 +1596,27 @@ export default function VideoToVideoTool({
           (scene, idx) =>
             !sceneOverrideSpecs[idx] || sceneOverrideSpecs[idx].audios === null
         ),
+      }
+      const combinedEncodedBytes = ['images', 'videos', 'audios'].reduce(
+        (total, kind) =>
+          total +
+          encodedReferencesBytes(
+            sharedKindNeeded[kind] ? sharedReferenceLists[kind] : []
+          ) +
+          sceneOverrideSpecs.reduce(
+            (sceneTotal, spec) =>
+              sceneTotal + encodedReferencesBytes(spec?.[kind] ?? []),
+            0
+          ),
+        0
+      )
+      if (combinedEncodedBytes > h3Config.max_reference_total_bytes) {
+        setError(
+          'The shared and per-scene reference media together are too large: ' +
+            `about ${(combinedEncodedBytes / (1024 * 1024)).toFixed(1)} MB encoded ` +
+            `(limit ${(h3Config.max_reference_total_bytes / (1024 * 1024)).toFixed(0)} MB)`
+        )
+        return
       }
       const { inputImages, inputVideos, inputAudios } = await readReferencesPayload({
         images: sharedKindNeeded.images ? refImages : [],

@@ -18,3 +18,4 @@
 - A sequence request's combined reference payload (shared set plus all per-scene overrides) shares the existing `H3_REFERENCE_MAX_TOTAL_BYTES` budget, bounding request size amplification.
 - Regeneration resolves a scene's submitted override from a snapshot when its editor row was removed, instead of silently falling back to the shared references.
 - Sequence submit sends per-scene media kinds only when their list differs from the shared references (copied shared kinds stay inherited), and sends shared kinds only when at least one scene inherits them, so unused or duplicated media is not shipped or charged against the request budget.
+- Sequence submit pre-checks the combined encoded size of the shared and per-scene reference media against the backend `H3_REFERENCE_MAX_TOTAL_BYTES` budget before reading files, surfacing oversized requests locally instead of as a late HTTP 400.

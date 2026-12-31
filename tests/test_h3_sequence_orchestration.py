@@ -486,6 +486,91 @@ def test_sequence_endpoint_accepts_per_scene_media_overrides(endpoint_env):
         assert "input_audios" not in scene
 
 
+@pytest.mark.asyncio
+async def test_create_sequence_endpoint_runs_all_override_payload(
+    runner_env, monkeypatch
+):
+    user = _make_user()
+    calls = []
+
+    class FakeCostAdapter:
+        def cost(self, _req):
+            return 7
+
+    class FakeRouter:
+        def resolve_adapter(self, _req):
+            return FakeCostAdapter()
+
+        def validate_controls(self, req, _adapter):
+            return req
+
+        async def dispatch(self, scene_req, _user, **kwargs):
+            index = len(calls) + 1
+            calls.append(scene_req)
+            prompt_id = f"pid-all-override-{index}"
+            app_module._cloud_completed_cache[prompt_id] = {
+                "status": "completed",
+                "user_id": user.id,
+                "storage_path": f"users/{user.id}/videos/scene{index}.mp4",
+            }
+            return SimpleNamespace(prompt_id=prompt_id, credits_used=5)
+
+    async def fake_check_credits(_user, _credits):
+        return None
+
+    monkeypatch.setattr(app_module, "_v2_gen_router", FakeRouter())
+    monkeypatch.setattr(app_module, "find_ffmpeg_binary", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(app_module, "check_credits", fake_check_credits)
+    monkeypatch.setattr(app_module, "_h3_sequence_finalize", _fake_finalize)
+    app_module.app.dependency_overrides[app_module.get_current_user] = lambda: user
+
+    payload = {
+        "scenes": [
+            {
+                "prompt": "Scene one",
+                "duration_seconds": 5,
+                "input_images": [_image(1)],
+                "input_videos": [],
+                "input_audios": [],
+            },
+            {
+                "prompt": "Scene two",
+                "duration_seconds": 5,
+                "input_images": [_image(2)],
+                "input_videos": [],
+                "input_audios": [],
+            },
+        ],
+        "input_images": [],
+        "input_videos": [],
+        "input_audios": [],
+    }
+
+    transport = httpx.ASGITransport(app=app_module.app)
+    try:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            response = await client.post("/v2/h3/sequence", json=payload)
+            assert response.status_code == 200, response.text
+            sequence_id = response.json()["sequence_id"]
+            for task in list(app_module._h3_sequence_tasks.values()):
+                await task
+    finally:
+        app_module.app.dependency_overrides.pop(app_module.get_current_user, None)
+
+    assert len(calls) == 2
+    assert calls[0].input_images == [_image(1)]
+    assert calls[0].input_videos == []
+    assert calls[0].input_audios == []
+    assert calls[1].input_images == [_image(2)]
+    assert calls[1].input_videos == []
+    assert calls[1].input_audios == []
+    state = runner_env.get(sequence_id, "user-1")
+    assert state["status"] == "completed"
+    assert "data:image" not in json.dumps(state)
+
+
 def test_sequence_endpoint_maps_per_scene_reference_errors_to_400(endpoint_env):
     client, _store, _check_calls = endpoint_env
     response = client.post(

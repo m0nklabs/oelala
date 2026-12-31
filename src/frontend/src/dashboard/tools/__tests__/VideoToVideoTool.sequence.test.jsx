@@ -1090,6 +1090,28 @@ const addGlobalLora = async (loraPath) => {
         expect(body.scenes[1].input_audios).toBeUndefined()
       })
 
+      it('rejects a combined reference payload over the encoded budget before reading files', async () => {
+        h3ConfigResponse = { max_reference_total: 5, max_reference_total_bytes: 40 }
+        const { container } = render(<VideoToVideoTool />)
+        await waitFor(() => expect(screen.getByText('0/5 files')).toBeTruthy())
+        addImage(container)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fireEvent.click(screen.getByLabelText('Remove image 1 from scene 2'))
+        addSceneImage(container, 2, 'scene2.png')
+        fillScenePrompts()
+        fireEvent.click(screen.getByRole('button', { name: /Generate Sequence/i }))
+
+        await waitFor(() =>
+          expect(
+            screen.getByText(
+              /The shared and per-scene reference media together are too large/
+            )
+          ).toBeTruthy()
+        )
+        expect(postBodies).toHaveLength(0)
+      })
+
       it('blocks sequence submit when a scene override loses every visual reference', async () => {
         const { container } = render(<VideoToVideoTool />)
         addImage(container)
