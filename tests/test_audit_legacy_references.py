@@ -5782,6 +5782,32 @@ def test_a_shared_origin_reports_each_repositories_own_relative_hooks_hit(
         assert len(marker_hits) == 1, (repo, hits)
 
 
+def test_duplicate_records_from_one_shared_origin_are_reported_once(
+    tmp_path, monkeypatch
+):
+    """One scan that lists the same shared finding twice still reports it once."""
+    old = tmp_path / "old-checkout"
+    (old / "hooks").mkdir(parents=True)
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text(
+        f"[core]\n\thooksPath = {old / 'hooks'}\n\thooksPath = {old / 'hooks'}\n"
+    )
+    root = tmp_path / "repos"
+    _repo_with_commit(root / "one")
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    hits = audit.scan_repos(root, str(old))
+    shared = [
+        hit
+        for hit in hits
+        if hit.get("file") == f"file:{global_config}"
+        and str(old / "hooks") in str(hit.get("text", ""))
+    ]
+
+    assert len(shared) == 1, hits
+
+
 def test_a_tilde_dotfile_reference_is_reported(tmp_path, capsys):
     home = tmp_path / "home"
     old = home / "oelala"

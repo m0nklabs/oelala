@@ -1267,8 +1267,9 @@ def scan_git_config_semantics(
     ``scan_repos`` avoid scanning one shared ``core.hooksPath`` tree once per repository: a path
     already scanned is skipped, while the first scan's hits remain in the result. ``seen_origins``
     dedupes config findings across repositories: it holds origin-scoped finding fingerprints
-    already reported, so identical origin/symlink/payload hits are kept once while every
-    repository's own config and repo-relative values are still resolved and inspected.
+    already reported (in this scan or an earlier repository scan), so identical
+    origin/symlink/payload hits are kept once while every repository's own config and
+    repo-relative values are still resolved and inspected.
     """
     found: list[dict] = []
     gitdir = _git_dir(repository)
@@ -1346,7 +1347,7 @@ def scan_git_config_semantics(
                         str(bool(hit.get("status"))),
                     )
                 )
-                if signature in already_seen:
+                if signature in already_seen or signature in call_signatures:
                     continue
                 call_signatures.add(signature)
             found.append(hit)
