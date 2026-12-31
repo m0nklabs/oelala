@@ -17,6 +17,16 @@ Real environment variables win over the file (`load_dotenv` does not override). 
 systemd `Environment=` lines and for tests, which must be able to pin a value without editing a
 deployment's `.env`.
 
+The RunPod deploy scripts (`deploy/runpod-minimax-h3/deploy.sh` and
+`scripts/apply_runpod_endpoint_defaults.py`) use the same precedence: `OELALA_ENV_FILE` when set
+(a missing path exits with an error), otherwise `<checkout>/.env`. `deploy.sh` exports the resolved
+`RUNPOD_API_KEY` and `OELALA_ENV_FILE` to the endpoint-defaults subprocess, so a shared or sibling
+env file works in one run:
+
+```bash
+OELALA_ENV_FILE=/path/to/shared.env deploy/runpod-minimax-h3/deploy.sh --skip-build
+```
+
 ## Runtime layout keys
 
 Eleven optional keys decide where the backend reads and writes. **Unset, every path keeps its

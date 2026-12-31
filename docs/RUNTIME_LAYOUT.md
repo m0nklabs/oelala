@@ -288,6 +288,11 @@ to a directory, and it is the one [#284] has to repoint; `EnvironmentFile` carri
 Three of the four therefore point *into* the checkout through `WorkingDirectory`, and the backend
 additionally loads its `.env` from there. That is the complete list a cutover has to rewrite.
 
+The RunPod deploy scripts (`deploy/runpod-minimax-h3/deploy.sh` and
+`scripts/apply_runpod_endpoint_defaults.py`) resolve the env file the same way as the backend:
+`OELALA_ENV_FILE` when set, otherwise the checkout's `.env`. A deployment whose unit points at a
+sibling env file therefore runs them with the same `OELALA_ENV_FILE` export.
+
 ## Target layout
 
 ```

@@ -4149,20 +4149,26 @@ def test_a_crontab_command_external_script_is_content_scanned(tmp_path):
 
 
 @pytest.mark.parametrize("layout", ["file", "directory"])
-def test_a_system_crontab_job_external_script_is_reported(tmp_path, layout):
+def test_a_system_crontab_job_external_script_is_reported(
+    tmp_path, monkeypatch, capsys, layout
+):
     """`/etc/crontab` and `/etc/cron.d/*` put a username between schedule and command."""
     old = tmp_path / "old-checkout"
     old.mkdir()
-    script = _write(tmp_path / "opt" / "start.sh", f"#!/bin/sh\nexec {old}/run.sh\n")
-    cron_root = tmp_path / "cron"
+    owner_home = tmp_path / "var" / "root"
+    script = _write(owner_home / "opt" / "start.sh", f"#!/bin/sh\nexec {old}/run.sh\n")
+    cron_root = tmp_path / ("crontab" if layout == "file" else "cron.d")
     _write(
         cron_root if layout == "file" else cron_root / "job",
-        f"0 4 * * * root {script}\n",
+        "0 4 * * * root ~/opt/start.sh\n",
     )
     empty = tmp_path / "empty"
     empty.mkdir()
+    # The job owner's passwd home, not the process HOME, resolves the `~` command path.
+    monkeypatch.setenv("HOME", str(tmp_path / "proc-home"))
+    _fake_passwd_home(monkeypatch, owner_home, "root")
 
-    completed = _run_cli(
+    code = audit.main([
         "--path",
         str(old),
         "--units-dir",
@@ -4177,10 +4183,10 @@ def test_a_system_crontab_job_external_script_is_reported(tmp_path, layout):
         str(empty),
         "--no-crontab",
         "--json",
-    )
-    report = json.loads(completed.stdout)
+    ])
+    report = json.loads(capsys.readouterr().out)
 
-    assert completed.returncode == 1, (completed.returncode, report)
+    assert code == 1, (code, report)
     assert any(
         not hit.get("status") and hit["file"] == str(script)
         for hit in report["cron"]
@@ -6485,14 +6491,31 @@ def test_deeply_nested_direct_url_json_is_not_a_recursion_error(monkeypatch):
 
     values, error = audit._direct_url_path_values(deeply_nested)
 
+    # Which marker wins depends on the interpreter: some CPython builds trip the C
+    # recursion guard inside json.loads(), while others parse the document and the
+    # iterative walk then crosses MAX_DIRECT_URL_DEPTH. Either way the payload is
+    # reported as malformed metadata and no RecursionError escapes.
     assert values == []
-    assert "nesting depth" in error, error
+    assert error in {"RecursionError", "nesting depth exceeded"}, error
 
     def raise_recursion_error(*_args, **_kwargs):
         raise RecursionError("maximum recursion depth exceeded")
 
     monkeypatch.setattr(audit.json, "loads", raise_recursion_error)
     assert audit._direct_url_path_values("{}") == ([], "RecursionError")
+
+
+def test_direct_url_iterative_walk_reports_depth_marker_without_recursing(monkeypatch):
+    """A parser-accepted document past MAX_DIRECT_URL_DEPTH reports the depth marker."""
+    nested: list = []
+    current = nested
+    for _ in range(audit.MAX_DIRECT_URL_DEPTH + 2):
+        child: list = []
+        current.append(child)
+        current = child
+
+    monkeypatch.setattr(audit.json, "loads", lambda _text: nested)
+    assert audit._direct_url_path_values("{}") == ([], "nesting depth exceeded")
 
 
 def test_malformed_direct_url_json_parse_errors_are_not_swallowed():
