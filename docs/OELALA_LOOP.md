@@ -444,8 +444,10 @@ Loop-specific merge practice:
 
 ### 5.3 Deploy after merge
 
-A §5.2-qualified pull request is merged by the loop directly: never ask the operator whether to
-merge — the rules decide, and the loop acts. Merging is not the end of the pass: once
+A §5.2-qualified pull request that touches no human-gated area is merged by the loop directly:
+never ask the operator whether to merge — the rules decide, and the loop acts. A pull request
+that touches a human-gated area is not auto-merged: it needs the operator's approval before
+merge and deploy. Merging is not the end of the pass: once
 `origin/main` CI is green after the merge, deploy merged main as the normal flow. If main CI was
 still running when the previous run ended, deploy the pending merged main at the start of the
 next run before any new merge:
