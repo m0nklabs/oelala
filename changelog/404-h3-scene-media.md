@@ -19,3 +19,5 @@
 - Regeneration resolves a scene's submitted override from a snapshot when its editor row was removed, instead of silently falling back to the shared references.
 - Sequence submit sends per-scene media kinds only when their list differs from the shared references (copied shared kinds stay inherited), and sends shared kinds only when at least one scene inherits them, so unused or duplicated media is not shipped or charged against the request budget.
 - Sequence submit pre-checks the combined encoded size of the shared and per-scene reference media against the backend `H3_REFERENCE_MAX_TOTAL_BYTES` budget before reading files, surfacing oversized requests locally instead of as a late HTTP 400.
+- MyMediaTool now lets an explicit `filter` prop win over the stored `oelala_media_type_filter` preference (the stored value still applies when no filter is passed), so the scene picker's all-media filter is not overridden by a previously saved type.
+- Sequence submit stays enabled while at least one scene has a visual reference so the validation can name the specific scene that still needs media instead of only disabling the button.

@@ -272,8 +272,9 @@ When touching an area, read its detail-skill:
   frontend omits per-scene fields for inheriting scenes, copies the shared media on override,
   snapshots submitted overrides for regeneration after editor rows are removed, sends a
   per-scene kind only when its list differs from the shared list (sending shared kinds only
-  when a scene inherits them), and guards submit and regeneration with the scene's effective
-  references.
+  when a scene inherits them), pre-checks the combined encoded reference budget, and guards
+  submit and regeneration with the scene's effective references. MyMediaTool lets an explicit
+  `filter` prop win over the stored media-type preference; only an unfiltered view restores it.
   Evidence: PR #404, 2026-12-30.
 - **Parameters panel resize**: the Dashboard Parameters panel width is applied through the
   `--parameters-panel-width` CSS custom property on `.controls-panel`, never an inline `width`,

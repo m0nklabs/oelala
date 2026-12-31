@@ -221,7 +221,7 @@ const saveFavorites = (favorites) => {
   }
 }
 
-export default function MyMediaTool({ filter: filterProp = 'all', selectionMode = false, multiSelect = false, onSelectItem = null, onSelectItems = null, onSendToTool = null, refreshToken = 0 }) {
+export default function MyMediaTool({ filter: filterProp, selectionMode = false, multiSelect = false, onSelectItem = null, onSelectItems = null, onSendToTool = null, refreshToken = 0 }) {
   const [mediaList, setMediaList] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -242,8 +242,11 @@ export default function MyMediaTool({ filter: filterProp = 'all', selectionMode 
   const [hideStartImages, setHideStartImages] = useState(true)  // Hide start images by default
   const [profile, setProfile] = useState(loadProfile) // 'auto', '1280x1024', '1080p', '1440p', '4k'
   const [filter, setFilter] = useState(() => {
+    // An explicit filter prop always wins (pickers pass the media kind they
+    // accept); only an unfiltered media view restores the stored preference.
+    if (filterProp !== undefined) return filterProp
     const saved = localStorage.getItem('oelala_media_type_filter')
-    return saved && ['all', 'video', 'image', 'audio', 'prompts'].includes(saved) ? saved : filterProp
+    return saved && ['all', 'video', 'image', 'audio', 'prompts'].includes(saved) ? saved : 'all'
   }) // 'all', 'video', 'image', 'audio', 'prompts' — internal state from dropdown
 
   const [currentFolder, setCurrentFolder] = useState('/')

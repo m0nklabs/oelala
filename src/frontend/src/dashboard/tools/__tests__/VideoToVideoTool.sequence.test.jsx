@@ -1128,6 +1128,25 @@ const addGlobalLora = async (loraPath) => {
         expect(postBodies).toHaveLength(0)
       })
 
+      it('names the empty scene when some scenes have visual references and others do not', async () => {
+        const { container } = render(<VideoToVideoTool />)
+        switchToSequence()
+        fireEvent.click(screen.getByLabelText('Override media for scene 1'))
+        addSceneImage(container, 1, 'scene1.png')
+        fireEvent.click(screen.getByLabelText('Override media for scene 2'))
+        fillScenePrompts()
+
+        const generate = screen.getByRole('button', { name: /Generate Sequence/i })
+        expect(generate.disabled).toBe(false)
+        fireEvent.click(generate)
+        await waitFor(() =>
+          expect(
+            screen.getByText('Scene 2 needs at least one reference image or video')
+          ).toBeTruthy()
+        )
+        expect(postBodies).toHaveLength(0)
+      })
+
       it('enforces per-scene reference limits in the media override controls', async () => {
         h3ConfigResponse = {
           max_reference_images: 1,

@@ -134,6 +134,30 @@ describe('MyMediaTool multi-select picker', () => {
     expect(screen.getByText('sound.mp3')).toBeTruthy()
   })
 
+  it('lets an explicit filter prop win over the stored media type preference', async () => {
+    window.localStorage.setItem('oelala_media_type_filter', 'video')
+    const onSelectItems = vi.fn()
+    render(
+      <MyMediaTool
+        filter="all"
+        selectionMode
+        multiSelect
+        onSelectItems={onSelectItems}
+      />
+    )
+
+    await screen.findByText('one.png')
+    expect(listUnifiedMediaMock.mock.calls[0][0]).toBe('all')
+  })
+
+  it('restores the stored media type when no filter prop is passed', async () => {
+    window.localStorage.setItem('oelala_media_type_filter', 'video')
+    render(<MyMediaTool />)
+
+    await screen.findByText('one.png')
+    expect(listUnifiedMediaMock.mock.calls[0][0]).toBe('video')
+  })
+
   it('keeps single-select pickers calling onSelectItem immediately', async () => {
     const onSelectItem = vi.fn()
     const { container } = render(

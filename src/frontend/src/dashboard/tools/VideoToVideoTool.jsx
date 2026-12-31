@@ -591,7 +591,7 @@ export default function VideoToVideoTool({
     !busy &&
     !sequenceActive &&
     !regeneratingScene
-  const sequenceHasVisualReferences = scenes.every((scene) => {
+  const anySceneHasVisualReferences = scenes.some((scene) => {
     const refs = scene.references ?? {
       images: refImages,
       videos: refVideos,
@@ -600,7 +600,7 @@ export default function VideoToVideoTool({
     return refs.images.length + refs.videos.length > 0
   })
   const canSubmitSequence =
-    (hasVisualReference || sequenceHasVisualReferences) &&
+    (hasVisualReference || anySceneHasVisualReferences) &&
     !referenceLimitExceeded &&
     !busy &&
     !sequenceActive &&
