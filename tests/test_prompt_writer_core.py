@@ -1249,6 +1249,17 @@ VALID_T2VA = (
     "overall_soundscape:\nWooden shutters scrape open.\n\n"
     "non_diegetic_music:\nN/A"
 )
+I2VA_ALIGNMENT = (
+    "For the target video, at 0.00 seconds into the target video, "
+    "<Picture 1> (from [Shot 1]) is fully referenced."
+)
+VALID_I2VA = (
+    f"{I2VA_ALIGNMENT}\n"
+    "integrated_multimodal_description:\n"
+    "[Shot 1] A baker opens the shop at sunrise while the camera holds steady.\n\n"
+    "overall_soundscape:\nWooden shutters scrape open.\n\n"
+    "non_diegetic_music:\nN/A"
+)
 
 
 def _valid_reference_answer(required_tag: str = "<Picture 1>") -> str:
@@ -1293,6 +1304,35 @@ def test_generate_single_t2va_uses_the_vendored_guide():
     )
     assert "[Shot 1]" in system
     assert fake.calls[0]["model"] == "model-x"
+
+
+def test_generate_i2va_validates_and_repairs_frame_alignment_once():
+    broken = VALID_I2VA.replace(I2VA_ALIGNMENT, "A bakery at sunrise.")
+    deps, fake = _deps(
+        [broken, VALID_I2VA],
+        analyses=["A baker standing in a doorway."],
+        media={"images": {"first.png": _png_bytes()}},
+    )
+    normalized = validate_writer_request(
+        {
+            "mode": "h3_video_i2va",
+            "brief": "A baker opens his shop at sunrise.",
+            "duration_s": 5,
+            "aspect_ratio": "16:9",
+            "references": [{"kind": "image", "url": "/user/media/images/first.png"}],
+        }
+    )
+    result = asyncio.run(
+        generate_single("h3_video_i2va", normalized, "model-x", deps, "user-1")
+    )
+    assert result["prompt"] == VALID_I2VA
+    assert result["repair_attempted"] is True
+    assert result["repair_applied"] is True
+    assert [call["purpose"] for call in fake.calls] == ["generation", "repair"]
+    assert fake.calls[1]["temperature"] == 0.2
+    repair_user = fake.calls[1]["messages"][-1]["content"]
+    assert "frame-alignment instruction" in repair_user
+    assert "Base profile" in repair_user
 
 
 def test_h3_image_writer_receives_reference_analyses():

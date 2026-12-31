@@ -58,6 +58,7 @@ DEFAULT_SEQUENCE_INSTRUCTIONS = (
     "Do not add camera moves or cuts unless the user requests them. "
     "Honor the Chunk Direction for each interval and the shared brief as the overall intent."
 )
+BASE_VIDEO_MODES = {"T2VA", "I2VA", "L2VA", "FL2VA"}
 SECTION_NAMES = (
     "subject_definitions",
     "summary",
@@ -430,24 +431,71 @@ async def _complete(
     )
 
 
-async def run_prompt_generation(
+async def _validate_or_repair_base(
+    prompt: str,
     assembled: dict[str, Any],
     model: str,
     deps: WriterDependencies,
-) -> dict[str, Any]:
-    """Generate one prompt, run the Reference audit and one narrow repair pass."""
-    messages = guardian_messages(assembled["messages"])
-    response = await _complete(
-        deps, messages, model, temperature=1.0, max_tokens=None, purpose="generation"
-    )
-    prompt = _generation_text(response, what="final prompt")
-    audit, policy = _audit_generated(prompt, assembled)
+) -> tuple[str, dict[str, Any]]:
+    """Validate one Base video prompt and attempt one format correction."""
+    input_data = assembled["input"]
+    mode = input_data["mode"]
+    duration = input_data.get("duration_seconds")
+    assets = input_data["media_manifest"]["assets"]
     repair: dict[str, Any] = {
         "attempted": False,
         "applied": False,
         "failure": None,
         "reason": None,
     }
+    try:
+        return plain_chunk_prompt(prompt, mode, duration, assets, "official"), repair
+    except PromptWriterError as error:
+        if error.code != "INVALID_SEQUENCE_PROMPT":
+            raise
+        original_error = error
+    repair["attempted"] = True
+    repair["reason"] = "official H3 format contract"
+    repair_request = assemble_repair(assembled, prompt, original_error)
+    try:
+        repair_response = await _complete(
+            deps,
+            guardian_messages(repair_request.get("messages", [])),
+            model,
+            temperature=0.2,
+            max_tokens=None,
+            purpose="repair",
+        )
+        candidate = _generation_text(repair_response, what="corrected prompt")
+        repaired = plain_chunk_prompt(candidate, mode, duration, assets, "official")
+        preserve_content(prompt, repaired, mode, "official")
+    except Exception as error:  # noqa: BLE001 - repair failure keeps the draft
+        repair["failure"] = f"the correction failed ({error})"
+        return prompt, repair
+    repair["applied"] = True
+    return repaired, repair
+
+
+async def run_prompt_generation(
+    assembled: dict[str, Any],
+    model: str,
+    deps: WriterDependencies,
+) -> dict[str, Any]:
+    """Generate one prompt, validate it and run one narrow repair pass."""
+    messages = guardian_messages(assembled["messages"])
+    response = await _complete(
+        deps, messages, model, temperature=1.0, max_tokens=None, purpose="generation"
+    )
+    prompt = _generation_text(response, what="final prompt")
+    repair: dict[str, Any] = {
+        "attempted": False,
+        "applied": False,
+        "failure": None,
+        "reason": None,
+    }
+    if assembled["input"]["mode"] in BASE_VIDEO_MODES:
+        prompt, repair = await _validate_or_repair_base(prompt, assembled, model, deps)
+    audit, policy = _audit_generated(prompt, assembled)
     if assembled["input"]["mode"] == "Reference" and audit.get("repair_required"):
         failed_checks = audit_failures(audit)
         repair["reason"] = ", ".join(failed_checks) or "official format audit"

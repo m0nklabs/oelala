@@ -611,6 +611,40 @@ def test_generate_prompt_minimax_h3_forwards_style_and_motion(client, monkeypatc
     assert current in refined_user
 
 
+def test_generate_prompt_minimax_h3_refine_assembly_errors_fall_back(
+    client, monkeypatch
+):
+    complete = AsyncMock(
+        return_value={"content": VALID_T2VA, "finish_reason": "stop", "usage": {}}
+    )
+    monkeypatch.setattr(app_module, "_guardian_chat_completion", complete)
+    context_overflow = asyncio.run(
+        app_module.generate_prompt_with_llm(
+            "A baker opens his shop.",
+            "cinematic",
+            "refine",
+            False,
+            refine_instruction="x" * 1_995,
+            target_model="minimax_h3",
+            duration_s=5.0,
+        )
+    )
+    assert context_overflow is None
+    current_overflow = asyncio.run(
+        app_module.generate_prompt_with_llm(
+            "x" * 20_001,
+            None,
+            "refine",
+            False,
+            refine_instruction="Make it slower.",
+            target_model="minimax_h3",
+            duration_s=5.0,
+        )
+    )
+    assert current_overflow is None
+    assert complete.await_count == 0
+
+
 # ── Vision helper (multi-image + configured model) ────────────────────────────
 
 

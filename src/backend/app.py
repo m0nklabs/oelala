@@ -9119,7 +9119,11 @@ async def _generate_h3_prompt_with_writer(
     """Generate a MiniMax-H3 prompt through the vendored Writer pipeline."""
     import random
 
-    from generation.prompt_writer.assembly import assemble_refinement, assemble_request
+    from generation.prompt_writer.assembly import (
+        AssemblyError,
+        assemble_refinement,
+        assemble_request,
+    )
     from generation.prompt_writer.pipeline import guardian_messages
 
     rolled_scene: Optional[dict] = None
@@ -9168,19 +9172,23 @@ async def _generate_h3_prompt_with_writer(
         extra_context = [part for part in (style_context, motion_context) if part]
         if extra_context:
             instruction += "\n\n" + "\n".join(extra_context)
-        assembled = assemble_refinement(
-            {
-                "mode": upstream_mode,
-                "creative_brief": base_input,
-                "duration_seconds": duration,
-                "aspect_ratio": "16:9",
-                "current_prompt": base_input,
-                "instruction": instruction,
-                "media_manifest": {"assets": manifest_assets, "valid": True},
-                "system_prompt_override": override,
-            },
-            None,
-        )
+        try:
+            assembled = assemble_refinement(
+                {
+                    "mode": upstream_mode,
+                    "creative_brief": base_input,
+                    "duration_seconds": duration,
+                    "aspect_ratio": "16:9",
+                    "current_prompt": base_input,
+                    "instruction": instruction,
+                    "media_manifest": {"assets": manifest_assets, "valid": True},
+                    "system_prompt_override": override,
+                },
+                None,
+            )
+        except AssemblyError as error:
+            logger.warning(f"⚠️ H3 Writer request rejected: {error}")
+            return None
     else:
         brief = base_input
         if style_context:
@@ -9220,16 +9228,20 @@ async def _generate_h3_prompt_with_writer(
                 )
             except Exception as exc:  # noqa: BLE001 - randomizing must never break the call
                 logger.warning(f"⚠️ Scene roll failed, continuing without it: {exc}")
-        assembled = assemble_request(
-            {
-                "mode": upstream_mode,
-                "creative_brief": brief,
-                "duration_seconds": duration,
-                "aspect_ratio": "16:9",
-                "media_manifest": {"assets": manifest_assets, "valid": True},
-                "system_prompt_override": override,
-            }
-        )
+        try:
+            assembled = assemble_request(
+                {
+                    "mode": upstream_mode,
+                    "creative_brief": brief,
+                    "duration_seconds": duration,
+                    "aspect_ratio": "16:9",
+                    "media_manifest": {"assets": manifest_assets, "valid": True},
+                    "system_prompt_override": override,
+                }
+            )
+        except AssemblyError as error:
+            logger.warning(f"⚠️ H3 Writer request rejected: {error}")
+            return None
 
     messages = guardian_messages(assembled["messages"])
     try:
