@@ -144,13 +144,14 @@ export default function PromptGeneratorTool({ onSendToTool }) {
     () => (targetIsH3 ? h3Models : legacyModels),
     [targetIsH3, h3Models, legacyModels]
   )
-  // Distinct models currently selectable for comparison, current choice first.
+  // All distinct selectable models, current choice first. The three-model cap
+  // is enforced when the selection changes and again in handleCompare.
   const compareCandidates = useMemo(() => {
     const ids = activeModels.map((model) => model.id).filter(Boolean)
     const ordered = ids.includes(enhanceModel)
       ? [enhanceModel, ...ids.filter((id) => id !== enhanceModel)]
       : ids
-    return [...new Set(ordered)].slice(0, 3)
+    return [...new Set(ordered)]
   }, [activeModels, enhanceModel])
   const compareSeed = useMemo(() => compareCandidates.slice(0, 2), [compareCandidates])
 

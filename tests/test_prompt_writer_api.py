@@ -933,6 +933,51 @@ def test_vision_helpers_use_multimodal_blocks_and_the_configured_model(
     )
 
 
+def test_vision_helpers_map_exhausted_503_to_retryable_503(client, monkeypatch):
+    monkeypatch.setattr(
+        guardian_client, "wait_for_comfyui_idle", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        guardian_client, "free_comfyui_vram", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(app_module.asyncio, "sleep", AsyncMock(return_value=None))
+
+    class _Unavailable:
+        status_code = 503
+        text = "model loading"
+
+        def raise_for_status(self):
+            request = app_module.httpx.Request(
+                "POST", "http://guardian.test.invalid/v1/chat/completions"
+            )
+            raise app_module.httpx.HTTPStatusError(
+                "Service Unavailable", request=request, response=self
+            )
+
+    class _UnavailableClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None):
+            return _Unavailable()
+
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", _UnavailableClient)
+    with pytest.raises(app_module.HTTPException) as raised:
+        asyncio.run(
+            app_module.analyze_image_with_vision(
+                base64.b64encode(_png_bytes()).decode("ascii"), "What colour is it?"
+            )
+        )
+    assert raised.value.status_code == 503
+    assert "still loading" in raised.value.detail
+
+
 def test_caption_image_requires_a_configured_vision_model(client, monkeypatch):
     monkeypatch.delenv("VISION_MODEL", raising=False)
     response = client.post(

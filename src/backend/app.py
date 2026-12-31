@@ -10201,12 +10201,20 @@ async def analyze_vision_content(
             raise HTTPException(status_code=503, detail="Vision model not available")
         except httpx.HTTPStatusError as error:
             status = error.response.status_code
-            if status in (502, 503, 504) and attempt < max_retries - 1:
-                logger.info(
-                    f"⏳ Guardian {status} (vision), retry {attempt + 1}/{max_retries} in {retry_delay}s..."
+            if status in (502, 503, 504):
+                if attempt < max_retries - 1:
+                    logger.info(
+                        f"⏳ Guardian {status} (vision), retry {attempt + 1}/{max_retries} in {retry_delay}s..."
+                    )
+                    await asyncio.sleep(retry_delay)
+                    continue
+                logger.error(
+                    f"Vision analysis still unavailable after {max_retries} attempts: {error}"
                 )
-                await asyncio.sleep(retry_delay)
-                continue
+                raise HTTPException(
+                    status_code=503,
+                    detail="Vision model still loading after retries — try again in a moment",
+                )
             logger.error(f"Vision analysis failed: {error}")
             raise HTTPException(
                 status_code=500, detail=f"Vision analysis failed: {status}"
