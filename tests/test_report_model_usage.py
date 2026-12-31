@@ -34,6 +34,28 @@ def _allocated(path: Path) -> int:
     return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
 
 
+def _count_script_stats(target: Path, monkeypatch):
+    """A getter counting ``Path.stat`` calls on *target* issued by the report script itself.
+
+    CPython 3.12's ``Path.resolve()`` calls ``p.stat()`` internally while 3.14 does not, so
+    counting raw ``Path.stat`` hits depends on the interpreter; restricting the count to frames
+    inside ``report_model_usage.py`` measures only the script's own sizing stats.
+    """
+    calls = 0
+    real_stat = Path.stat
+    script = os.path.realpath(report.__file__)
+
+    def counting_stat(self, *args, **kwargs):
+        nonlocal calls
+        caller = sys._getframe(1).f_code.co_filename
+        if self == target and os.path.realpath(caller) == script:
+            calls += 1
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", counting_stat)
+    return lambda: calls
+
+
 def test_a_known_filename_is_found_in_any_file_type(tmp_path):
     """The real path: known filenames are substring-tested against the file text."""
     candidates = {"wan_q6.gguf", "krea2_turbo_int8_convrot.safetensors"}
@@ -1744,19 +1766,10 @@ def test_a_deferred_symlink_stays_in_one_sizing_stat(tmp_path, monkeypatch, as_r
     models.mkdir()
     link = models / "linked.safetensors"
     link.symlink_to(target)
-    calls = 0
-    real_stat = Path.stat
-
-    def counting_stat(self, *args, **kwargs):
-        nonlocal calls
-        if self == target:
-            calls += 1
-        return real_stat(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", counting_stat)
+    count_calls = _count_script_stats(target, monkeypatch)
     inventory = report._weight_inventory([link] if as_root else [models])
 
-    assert calls == 1
+    assert count_calls() == 1
     assert [(Path(e[0]).name, e[3], e[1]) for e in inventory] == [
         ("linked.safetensors", True, 16)
     ]
@@ -1769,26 +1782,17 @@ def test_describe_weight_defers_the_symlink_target_stat(tmp_path, monkeypatch):
     models.mkdir()
     link = models / "linked.safetensors"
     link.symlink_to(target)
-    calls = 0
-    real_stat = Path.stat
-
-    def counting_stat(self, *args, **kwargs):
-        nonlocal calls
-        if self == target:
-            calls += 1
-        return real_stat(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "stat", counting_stat)
+    count_calls = _count_script_stats(target, monkeypatch)
 
     deferred = report._describe_weight(link, defer_symlink_sizes=True)
     assert deferred is not None
     assert deferred[1] == 0
-    assert calls == 0
+    assert count_calls() == 0
 
     eager = report._describe_weight(link)
     assert eager is not None
     assert eager[1] == 16
-    assert calls == 1
+    assert count_calls() == 1
 
 
 @pytest.mark.skipif(

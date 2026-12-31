@@ -269,6 +269,8 @@ When touching an area, read its detail-skill:
   defer_symlink_sizes=True)` must not stat a symlink target (the entry carries size 0); the
   single target stat and unreadable-target warning belong to `_linked_target_size`. Statting
   eagerly and again in the deferred pass double-counts stats and emits duplicate warnings.
+  Tests counting `Path.stat` must count only script frames: CPython 3.12's `Path.resolve()`
+  calls `p.stat()` internally (3.14 does not), which made a raw count 3 instead of 1 in CI.
   Evidence: issue #342.
 
 ## Maintenance
