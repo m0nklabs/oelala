@@ -125,7 +125,7 @@ handoffs and host restrictions.
 - each subagent works in its own worktree and branch off `origin/main`, opens its own PR
   (`Closes #N`), posts `/review` after its last commit and reports back with its evidence;
 - subagents may not merge, deploy, close issues, comment the run report or touch schedules — the
-  lead (the loop session) owns verification, review handling, the waiting window, merges (§5.2)
+  lead (the loop session) owns final verification, review handling, the waiting window, merges (§5.2)
   and the run report;
 - subagents follow the constraints of this procedure and the standard rules; the lead verifies
   their evidence as its own.
@@ -144,26 +144,29 @@ work as possible in parallel.
 
 - **all** open-PR remediation (batched: one coherent tested push per PR head);
 - **triage every open issue every run** (§4.1, §6) and **delegate as much executable issue work
-  as possible in parallel**: spawn up to five subagents in one block for the highest-value
-  executable issues not already in a PR (§6), each opening its own PR (`Closes #N`). There is no
-  "one implementation" cap: the limits are the host's subagent capacity (5) and the open-PR cap
-  below;
+  as possible in parallel**: spawn up to five subagents in one block — sized to the open-PR
+  headroom below — for the highest-value executable issues not already in a PR (§6), each
+  opening its own PR (`Closes #N`). There is no "one implementation" cap: the limits are the
+  host's subagent capacity (5) and the open-PR cap below;
 - **at most one** pipeline-seeding action (§6) when PRs and issues are empty;
 - **issue work does not stop because pull requests are open.** A pull request with no open
   findings is not work the agent can advance; a pull request with open findings is. So:
   remediate what has findings, and delegate the executable issues in parallel even when several
   pull requests are parked;
 - **the loop's own open pull requests are capped at 10, and the cap bites at 10** (raised from 6
-  on 2026-12-30 because up to five parallel subagents each open a PR). With ten already open it
-  opens no eleventh: it lands or closes one first, and says so in the report. Subagent PRs count
-  toward the cap;
+  on 2026-12-30 because up to five parallel subagents each open a PR). Subagent PRs count toward
+  the cap, and the swarm is sized to the remaining headroom (`min(5, 10 - open loop PRs)`) at
+  spawn time, counting spawned-but-not-yet-opened subagents toward the cap, so parallel opening
+  cannot exceed it. With ten already open it opens no eleventh: it lands or closes one first,
+  and says so in the report;
 - **delegate by default.** Issue implementations, independent PR remediation branches,
-  review-waiting/background jobs, audits and verification go to subagents; only coordination,
-  merge gates and the run report stay inline. Use the host's subagent tooling with the Guardian
-  cloud route (provider `guardian`, model `openrouter/deepseek/deepseek-v4.1-flash-1214`,
-  reasoning effort `max`) — never a local-VRAM clone. Every delegate gets a standalone brief
-  (task, scope/file ownership, constraints, definition of done, return format) and uses a todo
-  list. The lead reviews the integrated diff and reruns the tests before claiming.
+  review-waiting/background jobs, audits and independent verification passes go to subagents;
+  coordination, review handling, the waiting window, merge gates, final verification and the run
+  report stay inline with the lead (§2). Use the host's subagent tooling with the Guardian cloud
+  route (provider `guardian`, model `openrouter/deepseek/deepseek-v4.1-flash-1214`, reasoning
+  effort `max`) — never a local-VRAM clone. Every delegate gets a standalone brief (task,
+  scope/file ownership, constraints, definition of done, return format) and uses a todo list.
+  The lead reviews the integrated diff and reruns the tests before claiming.
 
 A finished short run beats a long speculative one. "Nothing to do" is a valid,
 reportable outcome.
@@ -433,7 +436,8 @@ gh api --paginate "repos/m0nklabs/oelala/issues?state=open&sort=created&directio
   operator, or named in the operator's direction for the run), then the existing preference
   below. An issue carrying several priority labels takes its highest.
 - **Delegate instead of implementing inline.** Spawn a parallel subagent swarm — up to five
-  subagents in one block — for the highest-value executable issues, one issue per subagent.
+  subagents in one block, sized to the remaining open-PR headroom (§3) — for the highest-value
+  executable issues, one issue per subagent.
   Each receives a standalone brief (task, scope/file ownership, constraints, definition of done,
   return format) and works in its own worktree/branch (`feat/<slug>-<issue>` or
   `fix/<slug>-<issue>` off `origin/main`), adds tests that pin the changed contract, opens its
@@ -452,7 +456,9 @@ of them (#226) turned out to be a four-line fix.
 Within the priority ordering, prefer the issue that is (a) a hard rule violation, (b) blocks
 another issue, or (c) has a testable contract. Never open an issue implementation in the same
 files as an open pull request's pending findings — skip that issue in this run (do not hand it
-to a subagent) until the PR merges; the swarm works the other executable issues meanwhile.
+to a subagent) until the PR merges — or in the same files as another subagent in the current
+swarm (keep the swarm's file ownership disjoint); the swarm works the other executable issues
+meanwhile.
 
 **If no open PR or executable issue exists**, seed the pipeline from the unmerged
 remote branches (state 2026-10-25, ahead/behind vs `origin/main`):
