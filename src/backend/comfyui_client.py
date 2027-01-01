@@ -172,11 +172,17 @@ MINIMAX_H3_REF2V_TURBO_PRESETS = {
 #     10Eros_Max_raw_v1.0_ref2va_int8.safetensors                   non-turbo raw int8  (20.2 GB)
 #   dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot  DaSiWa GXS3 v6 Turbo int8
 #   dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot                     DaSiWa GXS3 v6 int8 (non-turbo)
+#   Sulphur-3 (SulphurAI/Sulphur-3, uncensored FL2VA finetune, MiniMax H3 Community License):
+#     s3.safetensors                                                     non-turbo (40.2 GB, 80 GB workers)
+#     s3_w4a8.safetensors                                                non-turbo w4a8 quant (11.4 GB, 48 GB workers)
+#   Sulphur-3 is FL2VA-only (t2v/i2v). Its s3_ref2va.safetensors sibling is
+#   untrained and deliberately not registered, so R2V stays on Ref2VA checkpoints.
 #
 # "turbo" variants carry a baked distillation and are sampled with few steps;
 # non-turbo variants need the caller's full step count. The Eros v1.0 8-step
 # Turbo files are designed for 8 steps (the "standard" quality mode); "draft"
 # still sends 4 steps, so prefer Standard for those checkpoints.
+# Variants flagged "supports_r2v": False are rejected by the R2V builder.
 MINIMAX_H3_VARIANTS = {
     "official": {
         "checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -203,6 +209,18 @@ MINIMAX_H3_VARIANTS = {
         "checkpoint": "dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot.safetensors",
         "turbo": False,
         "min_steps": 20,
+    },
+    "sulphur": {
+        "checkpoint": "s3.safetensors",
+        "turbo": False,
+        "min_steps": 20,
+        "supports_r2v": False,
+    },
+    "sulphur_w4a8": {
+        "checkpoint": "s3_w4a8.safetensors",
+        "turbo": False,
+        "min_steps": 20,
+        "supports_r2v": False,
     },
 }
 
@@ -1429,7 +1447,9 @@ class ComfyUIClient:
         6/3, "standard" = 8-step LoRA, "full" = base 20-step behaviour).
         *model_variant* selects the checkpoint ("official" = Comfy-Org,
         "eros" = H3 Eros Max NSFW finetune with turbo baked in — draft/
-        standard only; "full" falls back to official).
+        standard only; "full" falls back to official). Variants flagged
+        "supports_r2v": False (FL2VA-only finetunes) are rejected by the R2V
+        builder.
         *conditioning_node* replaces node 5 entirely (complete class_type +
         inputs dict) — used by the Reference-to-Video builders to swap in
         MiniMaxH3ReferenceToVideo. Its output contract matches the default
@@ -2022,6 +2042,13 @@ class ComfyUIClient:
         carries the full list and is preferred. The legacy name is prepended
         only when it is not already present.
         """
+        variant = MINIMAX_H3_VARIANTS.get(model_variant)
+        if variant and not variant.get("supports_r2v", True):
+            raise ValueError(
+                f"MiniMax-H3 variant '{model_variant}' is an FL2VA-only checkpoint "
+                "and is not trained for Reference-to-Video; choose a Ref2VA variant "
+                "or 'official'."
+            )
         length = self._align_minimax_h3_frames(num_frames, frame_step, frame_offset)
         if seed < 0:
             seed = random.randint(0, 2**31 - 1)

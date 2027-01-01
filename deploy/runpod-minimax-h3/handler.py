@@ -18,6 +18,7 @@ On-demand models fetched for the job's workflow:
   - minimax_h3_fl2v_turbo_4step/8step LoRAs           ( 1.96 GB each, t2v/i2v turbo modes)
   - minimax_h3_ref2v_turbo_4step LoRA                 ( 1.96 GB, r2v draft turbo mode)
   - community checkpoints / LoRAs registered below
+    (Eros Max v1.0, DaSiWa GXS3 v6, Sulphur-3 FL2VA + w4a8 quant)
 
 The workflow is provided by the Oelala backend (ComfyUIClient
 build_cloud_minimax_h3_{t2v,i2v,r2v}_workflow) and uses ComfyUI core nodes
@@ -260,6 +261,27 @@ MINIMAX_H3_MODELS = [
         "target_dir": "diffusion_models",
         "size_gb": 20.97,
         "description": "DaSiWa GXS3 v6 int8 non-turbo (full step count; model_variant='dasiwa')",
+        "startup_required": False,
+    },
+    # Sulphur-3 (SulphurAI/Sulphur-3, public) — uncensored FL2VA finetune.
+    # s3_ref2va.safetensors is untrained and deliberately not registered:
+    # Reference-to-Video stays on trained Ref2VA checkpoints.
+    {
+        "filename": "s3.safetensors",
+        "repo": "SulphurAI/Sulphur-3",
+        "hf_path": "s3.safetensors",
+        "target_dir": "diffusion_models",
+        "size_gb": 40.23,
+        "description": "Sulphur-3 uncensored MiniMax-H3 FL2VA finetune, t2v/i2v only (full precision, 80 GB workers; model_variant='sulphur')",
+        "startup_required": False,
+    },
+    {
+        "filename": "s3_w4a8.safetensors",
+        "repo": "SulphurAI/Sulphur-3",
+        "hf_path": "quantized/s3_w4a8.safetensors",
+        "target_dir": "diffusion_models",
+        "size_gb": 11.43,
+        "description": "Sulphur-3 uncensored MiniMax-H3 FL2VA finetune, t2v/i2v only (w4a8 lower-VRAM quant for 48 GB workers; model_variant='sulphur_w4a8')",
         "startup_required": False,
     },
 ]

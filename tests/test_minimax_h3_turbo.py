@@ -13,6 +13,8 @@ and unchanged behaviour for the default full mode.
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src", "backend"))
 
 from comfyui_client import ComfyUIClient, MINIMAX_H3_TURBO_PRESETS  # noqa: E402
@@ -258,3 +260,82 @@ def test_dasiwa_variants():
     )
     assert plain["7"]["inputs"]["sampler_name"] == "res_multistep"
     assert plain["8"]["inputs"]["steps"] == 20
+
+
+def test_sulphur_is_a_non_turbo_full_step_variant():
+    """Sulphur-3 runs the base sampler at 20 steps even for draft/standard calls."""
+    client = ComfyUIClient()
+    wf = client.build_cloud_minimax_h3_t2v_workflow(
+        prompt="test prompt",
+        aspect_ratio="16:9",
+        megapixels=0.4,
+        num_frames=73,
+        steps=6,
+        seed=42,
+        quality_mode="standard",
+        model_variant="sulphur",
+    )
+    assert wf["1"]["inputs"]["unet_name"] == "s3.safetensors"
+    assert wf["7"]["inputs"]["sampler_name"] == "res_multistep"
+    assert wf["8"]["inputs"]["steps"] == 20
+    assert not any(n["class_type"] == "LoraLoaderModelOnly" for n in wf.values())
+    assert not any(n["class_type"] == "MiniMaxH3SigmaShift" for n in wf.values())
+
+
+def test_sulphur_w4a8_uses_the_quantized_checkpoint():
+    client = ComfyUIClient()
+    wf = client.build_cloud_minimax_h3_t2v_workflow(
+        prompt="test prompt",
+        aspect_ratio="16:9",
+        megapixels=0.4,
+        num_frames=73,
+        steps=20,
+        seed=42,
+        quality_mode="draft",
+        model_variant="sulphur_w4a8",
+    )
+    assert wf["1"]["inputs"]["unet_name"] == "s3_w4a8.safetensors"
+    assert wf["7"]["inputs"]["sampler_name"] == "res_multistep"
+    assert wf["8"]["inputs"]["steps"] == 20
+
+
+def test_sulphur_i2v_uses_the_fl2va_checkpoint():
+    client = ComfyUIClient()
+    wf = client.build_cloud_minimax_h3_i2v_workflow(
+        image_name="input.png",
+        prompt="test prompt",
+        aspect_ratio="16:9",
+        megapixels=0.4,
+        num_frames=73,
+        steps=20,
+        seed=42,
+        quality_mode="full",
+        model_variant="sulphur",
+    )
+    assert wf["1"]["inputs"]["unet_name"] == "s3.safetensors"
+    assert wf["8"]["inputs"]["steps"] == 20
+
+
+@pytest.mark.parametrize("variant", ["sulphur", "sulphur_w4a8"])
+def test_sulphur_variants_are_rejected_for_r2v(variant):
+    """FL2VA-only Sulphur checkpoints must never run in the Ref2VA graph."""
+    client = ComfyUIClient()
+    with pytest.raises(ValueError, match="FL2VA-only"):
+        client.build_cloud_minimax_h3_r2v_workflow(
+            prompt="Use <Picture 1>",
+            ref_image_names=["r2v_ref_0.png"],
+            num_frames=124,
+            seed=42,
+            model_variant=variant,
+        )
+    official = client.build_cloud_minimax_h3_r2v_workflow(
+        prompt="Use <Picture 1>",
+        ref_image_names=["r2v_ref_0.png"],
+        num_frames=124,
+        seed=42,
+        model_variant="official",
+    )
+    assert (
+        official["1"]["inputs"]["unet_name"]
+        == "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+    )

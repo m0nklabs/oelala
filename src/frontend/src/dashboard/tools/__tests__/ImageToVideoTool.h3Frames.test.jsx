@@ -166,6 +166,8 @@ describe('ImageToVideoTool H3 duration frames', () => {
         'eros_int8',
         'dasiwa_turbo',
         'dasiwa',
+        'sulphur',
+        'sulphur_w4a8',
         'official',
       ])
     )
@@ -176,5 +178,17 @@ describe('ImageToVideoTool H3 duration frames', () => {
     await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
 
     expect(generateMock.mock.calls[0][0].model_variant).toBe('eros_int8')
+  })
+
+  it('sends the Sulphur-3 W4A8 variant selection', async () => {
+    const { container } = render(<ImageToVideoTool />)
+    uploadImage(container)
+
+    const select = h3VariantSelect(container)
+    fireEvent.change(select, { target: { value: 'sulphur_w4a8' } })
+    submit()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+
+    expect(generateMock.mock.calls[0][0].model_variant).toBe('sulphur_w4a8')
   })
 })

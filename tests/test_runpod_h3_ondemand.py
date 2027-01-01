@@ -72,6 +72,8 @@ def test_startup_models_are_only_the_shared_core(handler_module):
     }
     assert "minimax_h3_fl2va_pruned_int8_convrot.safetensors" not in startup
     assert "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors" not in startup
+    assert "s3.safetensors" not in startup
+    assert "s3_w4a8.safetensors" not in startup
 
 
 def test_worker_saves_reference_images_videos_and_audio(
@@ -278,14 +280,60 @@ def test_ensure_models_skips_on_demand_entries(handler_module, monkeypatch):
     }
 
 
-def test_hf_local_dir_lands_every_registry_entry_on_target(handler_module, tmp_path):
-    """The download must land on the target, so no move (and no nesting) is needed."""
+def test_sulphur_models_are_registered_on_demand(handler_module):
+    models = {m["filename"]: m for m in handler_module.MINIMAX_H3_MODELS}
+    assert models["s3.safetensors"]["repo"] == "SulphurAI/Sulphur-3"
+    assert models["s3.safetensors"]["hf_path"] == "s3.safetensors"
+    assert models["s3.safetensors"]["target_dir"] == "diffusion_models"
+    assert models["s3.safetensors"]["size_gb"] == 40.23
+    assert models["s3.safetensors"]["startup_required"] is False
+    assert models["s3_w4a8.safetensors"]["repo"] == "SulphurAI/Sulphur-3"
+    assert (
+        models["s3_w4a8.safetensors"]["hf_path"] == "quantized/s3_w4a8.safetensors"
+    )
+    assert models["s3_w4a8.safetensors"]["target_dir"] == "diffusion_models"
+    assert models["s3_w4a8.safetensors"]["size_gb"] == 11.43
+    assert models["s3_w4a8.safetensors"]["startup_required"] is False
+    assert "s3_ref2va.safetensors" not in models
+
+
+def test_ensure_workflow_models_fetches_sulphur_quant_only(
+    handler_module, monkeypatch
+):
+    requested = []
+
+    def fake_download(model):
+        requested.append(model["filename"])
+        return True
+
+    monkeypatch.setattr(handler_module, "download_model", fake_download)
+    workflow = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "s3_w4a8.safetensors"}}
+    }
+    downloaded, missing = handler_module.ensure_workflow_models(workflow)
+    assert downloaded == ["s3_w4a8.safetensors"]
+    assert missing == []
+    assert requested == ["s3_w4a8.safetensors"]
+
+
+def test_hf_local_dir_lands_registry_downloads_without_nesting(
+    handler_module, tmp_path
+):
+    """hf_hub_download lands directly under the models root (no extra nesting)."""
     handler_module.COMFYUI_PATH = str(tmp_path)
     for model in handler_module.MINIMAX_H3_MODELS:
         target = tmp_path / "models" / model["target_dir"] / model["filename"]
         local_dir = handler_module._hf_local_dir(model["hf_path"], target)
-        assert local_dir / model["hf_path"] == target, (
-            f"{model['filename']}: hf_hub_download would nest it under {local_dir}"
+        expected = target
+        if (
+            "/" in model["hf_path"]
+            and model["hf_path"].split("/", 1)[0] != model["target_dir"]
+        ):
+            # An upstream subfolder that differs from the ComfyUI target dir
+            # (e.g. quantized/) downloads under models/ and is moved on arrival.
+            expected = tmp_path / "models" / model["hf_path"]
+        assert local_dir / model["hf_path"] == expected, (
+            f"{model['filename']}: hf_hub_download would land under {local_dir}"
         )
 
 
@@ -364,6 +412,38 @@ def test_download_model_uses_current_huggingface_hub_signature(
         }
     ]
     assert (tmp_path / "models" / "diffusion_models" / model["filename"]).is_file()
+
+
+def test_download_model_moves_quantized_subfolder_to_target(
+    handler_module, tmp_path, monkeypatch
+):
+    """Sulphur's quantized/ hf_path downloads under models/ and is moved into diffusion_models/."""
+    handler_module.COMFYUI_PATH = str(tmp_path)
+    model = next(
+        m
+        for m in handler_module.MINIMAX_H3_MODELS
+        if m["filename"] == "s3_w4a8.safetensors"
+    )
+    fake_hf = types.ModuleType("huggingface_hub")
+
+    def fake_hf_hub_download(repo_id, filename, local_dir=None, **kwargs):
+        path = Path(local_dir) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * 1_100_000)
+        return str(path)
+
+    fake_hf.hf_hub_download = fake_hf_hub_download
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hf)
+    monkeypatch.setattr(handler_module, "HF_TOKEN", None)
+    monkeypatch.setattr(
+        handler_module, "_check_download_capacity", lambda size_gb: True
+    )
+    monkeypatch.setattr(handler_module, "_find_cached_model", lambda filename: None)
+
+    assert handler_module.download_model(model) is True
+    target = tmp_path / "models" / "diffusion_models" / "s3_w4a8.safetensors"
+    assert target.is_file()
+    assert not (tmp_path / "models" / "quantized").exists()
 
 
 def test_prune_empty_parents_stops_at_the_models_root(handler_module, tmp_path):

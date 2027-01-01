@@ -812,6 +812,9 @@ describe('VideoToVideoTool H3 reference inputs', () => {
     expect(checkpointLabel.textContent).toBe('Checkpoint')
     expect(checkpoint.value).toBe('eros_int8_turbo')
     expect(screen.getByText(/NSFW finetune trained for reference inputs/)).toBeTruthy()
+    const checkpointValues = [...checkpoint.options].map((option) => option.value)
+    expect(checkpointValues).not.toContain('sulphur')
+    expect(checkpointValues).not.toContain('sulphur_w4a8')
 
     fireEvent.change(checkpoint, { target: { value: 'eros_int8' } })
     const prompt = screen.getByPlaceholderText(/Use <Picture 1>/)
