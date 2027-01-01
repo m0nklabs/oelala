@@ -292,6 +292,33 @@ def test_repeated_php_inline_code_phases_are_still_reported(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_php_configuration_option_after_the_script_is_still_reported(tmp_path):
+    """`php -f /opt/gate.php -c /srv/old/php.ini` still consumes the configuration in the tree."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["php", "-f", "/opt/gate.php", "-c", f"{NEEDLE}/php.ini"],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_php_attached_script_with_configuration_option_is_still_reported(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path,
+        ["php", "-f/opt/gate.php", "-c", f"{NEEDLE}/php.ini"],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_php_positional_argument_after_the_script_is_not_a_second_script(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, ["php", "-f", "/opt/gate.php", NEEDLE]
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
 def test_an_unrecognized_launcher_argument_is_still_reported(tmp_path):
     """`java -jar /srv/old/supervisor.jar` is an independent dependency, not a forwarding wrapper."""
     proc = _ancestor_proc(

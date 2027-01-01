@@ -5952,6 +5952,9 @@ _INTERPRETER_VALUE_FLAGS = {
 }
 #: Interpreter flags whose value IS the script path (PHP's `-f script` / `-F script`).
 _SCRIPT_FLAGS = {"php": {"-f", "-F"}}
+#: PHP accepts configuration options after the script-selection option; later positional
+#: operands are the script's arguments, not another script.
+_CONTINUE_AFTER_SCRIPT_FAMILIES = frozenset({"php"})
 #: Interpreter options that take no value (long options; short clusters are checked against
 #: `_INTERPRETER_SHORT_FLAGS`). Anything unknown stays unclassified and is reported, not exempted.
 _INTERPRETER_FLAGS = {
@@ -6122,7 +6125,9 @@ def _interpreter_executed_tokens(
     plain_flags = _INTERPRETER_FLAGS.get(family, set())
     short_flags = _INTERPRETER_SHORT_FLAGS.get(family, set())
     continue_after_inline = family in _CONTINUE_AFTER_INLINE_FAMILIES
+    continue_after_script = family in _CONTINUE_AFTER_SCRIPT_FAMILIES
     saw_inline = False
+    saw_script = False
     stdin_mode = False
     i = index + 1
     while i < len(argv):
@@ -6176,7 +6181,11 @@ def _interpreter_executed_tokens(
                 tokens.append(_cmdline_path(argv[i + 1], cwd))
             else:
                 return tokens, False
-            return tokens, True
+            saw_script = True
+            if not continue_after_script:
+                return tokens, True
+            i += 1 if separator else 2
+            continue
         attached_script = False
         for script_flag in script_flags:
             if (
@@ -6188,7 +6197,11 @@ def _interpreter_executed_tokens(
                 attached_script = True
                 break
         if attached_script:
-            return tokens, True
+            saw_script = True
+            if not continue_after_script:
+                return tokens, True
+            i += 1
+            continue
         if family == "python" and flag == "-m":
             return tokens, i + 1 < len(argv)  # a module name is not a filesystem path
         if flag in value_flags:
@@ -6278,7 +6291,7 @@ def _interpreter_executed_tokens(
         # Unknown option: do not guess whether it consumes the next token or the real script.
         _append_candidates(tokens, argv, i, cwd)
         return tokens, False
-    if i < len(argv) and not saw_inline and not stdin_mode:
+    if i < len(argv) and not saw_inline and not saw_script and not stdin_mode:
         tokens.append(_cmdline_path(argv[i], cwd))
     return tokens, True
 
