@@ -180,10 +180,13 @@ async def test_health_keeps_not_degraded_when_comfyui_available_and_runpod_down(
 
 @pytest.mark.asyncio
 async def test_health_reports_runpod_unavailable_without_endpoint(monkeypatch):
-    def _never_get(*args, **kwargs):
-        raise AssertionError("no network call expected without a configured endpoint")
+    calls = []
 
-    monkeypatch.setattr(app_module.httpx, "get", _never_get)
+    def _spy_get(url, **kwargs):
+        calls.append(url)
+        return _FakeResponse(200, {"status": "healthy"})
+
+    monkeypatch.setattr(app_module.httpx, "get", _spy_get)
 
     response = await _get_health(
         monkeypatch, _FakeRunpod(has_endpoint=False, endpoint_id=None)
@@ -193,14 +196,18 @@ async def test_health_reports_runpod_unavailable_without_endpoint(monkeypatch):
     body = response.json()
     assert body["runpod_available"] is False
     assert body["degraded"] is True
+    assert calls == []
 
 
 @pytest.mark.asyncio
 async def test_health_reports_runpod_unavailable_without_api_key(monkeypatch):
-    def _never_get(*args, **kwargs):
-        raise AssertionError("no network call expected without an API key")
+    calls = []
 
-    monkeypatch.setattr(app_module.httpx, "get", _never_get)
+    def _spy_get(url, **kwargs):
+        calls.append(url)
+        return _FakeResponse(200, {"status": "healthy"})
+
+    monkeypatch.setattr(app_module.httpx, "get", _spy_get)
 
     response = await _get_health(monkeypatch, _FakeRunpod(api_key=""))
 
@@ -208,6 +215,7 @@ async def test_health_reports_runpod_unavailable_without_api_key(monkeypatch):
     body = response.json()
     assert body["runpod_available"] is False
     assert body["degraded"] is True
+    assert calls == []
 
 
 def test_runpod_reachable_does_not_probe_unconfigured_client(monkeypatch):
