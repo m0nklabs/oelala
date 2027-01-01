@@ -291,8 +291,14 @@ def test_non_https_warning_redacts_path_query_and_credentials(caplog):
     url = f"http://user:pass@hooks.example.invalid/internal-path?token={TOKEN}#frag"
     WebhookCreate(name="test", url=url, events=["job.completed"])
 
-    assert "Non-HTTPS webhook URL configured" in caplog.text
-    assert "http://hooks.example.invalid" in caplog.text
+    warning_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "webhooks_api"
+    ]
+    assert warning_messages == [
+        "⚠️ Non-HTTPS webhook URL configured: http://hooks.example.invalid"
+    ]
     assert TOKEN not in caplog.text
     assert "user:pass" not in caplog.text
     assert "internal-path" not in caplog.text
@@ -391,8 +397,17 @@ async def test_deliver_webhook_delivers_public_resolution(
     assert post_kwargs["headers"]["X-Webhook-Signature"].startswith("sha256=")
     service._log_delivery.assert_awaited_once()
     assert service._log_delivery.await_args.kwargs["result"]["status"] == "success"
-    assert "✅ Webhook delivered" in caplog.text
-    assert "https://webhooks.example.invalid " in caplog.text
+    delivered = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "webhook_service"
+        and record.getMessage().startswith("✅ Webhook delivered:")
+    ]
+    assert len(delivered) == 1
+    prefix, _, rest = delivered[0].partition(" -> ")
+    assert prefix == "✅ Webhook delivered: wh_test_1"
+    logged_url, _, _ = rest.partition(" ")
+    assert logged_url == "https://webhooks.example.invalid"
     assert TOKEN not in caplog.text
     assert "/hook" not in caplog.text
     assert SECRET not in caplog.text
