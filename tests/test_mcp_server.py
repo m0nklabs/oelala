@@ -446,6 +446,9 @@ def test_protocol_errors_and_notifications(make_server):
     cases = [
         ([], -32600),
         ("hello", -32600),
+        ({}, -32600),
+        ({"jsonrpc": "1.0", "method": "ping"}, -32600),
+        ({"jsonrpc": "2.0"}, -32600),
         ({"jsonrpc": "1.0", "id": 1, "method": "ping"}, -32600),
         ({"jsonrpc": "2.0", "id": 2, "method": "missing/method"}, -32601),
         (
@@ -1251,20 +1254,17 @@ def test_retrieve_doc_unknown_id_lists_forms(make_server):
 
 def test_search_retrieve_roundtrip_preserves_long_repo_doc_ids(make_server, tmp_path):
     root = tmp_path / "long_checkout"
-    nested = (
-        root
-        / "docs"
-        / ("section-" + "a" * 50)
-        / ("subsection-" + "b" * 50)
-        / ("guide-" + "c" * 30 + ".md")
-    )
+    nested = root / "docs"
+    for level in range(4):
+        nested = nested / (f"level-{level}-" + "a" * (70 + level))
+    nested = nested / ("guide-" + "c" * 30 + ".md")
     nested.parent.mkdir(parents=True)
     nested.write_text(
         "# Long path guide\n\nlong_path_marker_501 describes adapters in a deeply nested document.\n",
         encoding="utf-8",
     )
     expected_id = f"doc:{nested.relative_to(root).as_posix()}"
-    assert len(expected_id) > 100
+    assert len(expected_id) > 300
     harness = make_server(docs_root_value=root)
     payload = json.loads(
         tool_result_text(
@@ -1284,7 +1284,7 @@ def test_search_retrieve_roundtrip_preserves_long_repo_doc_ids(make_server, tmp_
 
 
 def test_search_retrieve_roundtrip_preserves_long_openapi_ids(make_server):
-    long_path = "/v2/" + ("long-segment-" * 8) + "estimate"
+    long_path = "/v2/" + ("segment-abc/" * 25) + "estimate"
     spec = {
         "openapi": "3.1.0",
         "paths": {
@@ -1305,7 +1305,7 @@ def test_search_retrieve_roundtrip_preserves_long_openapi_ids(make_server):
 
     harness = make_server(handler=handler)
     expected_id = f"openapi:{long_path}#post"
-    assert len(expected_id) > 100
+    assert len(expected_id) > 300
     payload = json.loads(
         tool_result_text(
             call_tool(
@@ -1543,6 +1543,25 @@ def test_serve_stdio_discards_oversized_newline_frame_and_keeps_serving(make_ser
     assert responses[0]["id"] is None
     assert responses[0]["error"]["code"] == -32700
     assert responses[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+def test_serve_stdio_answers_invalid_requests_and_keeps_serving(make_server, mcp):
+    harness = make_server()
+    frames = [
+        b"{}\n",
+        b'{"jsonrpc":"1.0","method":"ping"}\n',
+        b'{"jsonrpc":"2.0"}\n',
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}).encode() + b"\n",
+    ]
+    stdin = io.BytesIO(b"".join(frames))
+    stdout = io.BytesIO()
+    assert mcp.serve_stdio(harness.server, stdin=stdin, stdout=stdout) == 0
+    responses = [json.loads(line) for line in stdout.getvalue().decode("utf-8").splitlines()]
+    assert len(responses) == 4
+    for response in responses[:3]:
+        assert response["id"] is None
+        assert response["error"]["code"] == -32600
+    assert responses[3] == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
 
 def _run_stdio_server(docs_root, payload_text, env_overrides=None, extra_args=None, cwd=None):

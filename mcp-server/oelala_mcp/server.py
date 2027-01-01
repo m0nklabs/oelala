@@ -927,7 +927,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                     "id": {
                         "type": "string",
                         "minLength": 1,
-                        "maxLength": 300,
+                        "maxLength": MAX_SEARCH_OUTPUT_CHARS,
                         "description": "Document id returned by search_docs.",
                     },
                     "max_chars": {
@@ -1118,9 +1118,9 @@ class OelalaMcpServer:
         has_id = "id" in message
         message_id = message.get("id")
         if message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
-            if not has_id:
-                return None
-            return _error_response(message_id, -32600, "Invalid Request")
+            # Not a valid Request object, so it is not a valid notification either:
+            # JSON-RPC requires an Invalid Request error (null id when no id was sent).
+            return _error_response(message_id if has_id else None, -32600, "Invalid Request")
         method = message["method"]
         params = message.get("params")
         if params is None:
