@@ -749,11 +749,17 @@ _claimed_job_events: Dict[str, set[str]] = {}
 def claim_job_event(job_id: str, event_type: str) -> bool:
     """Claim a ``(job_id, event_type)`` emission slot at most once per process.
 
-    Callers that emit lifecycle events directly (local V2 jobs) claim first;
-    repeated polls/resolutions or duplicate callers get ``False`` and must
-    skip the trigger. Claims are never evicted by count: only
-    ``release_job_event_claims`` removes a job's claims once the job is no
-    longer resolvable.
+    Callers that emit lifecycle events directly (local and cloud/RunPod V2
+    jobs) claim first; repeated polls/resolutions or duplicate callers get
+    ``False`` and must skip the trigger. Claims are never evicted by count:
+    only ``release_job_event_claims`` removes a job's claims once the job is
+    no longer resolvable.
+
+    Durability gap: the claim map lives in process memory, so a backend
+    restart forgets it. A restored cloud job re-resolved after restart can
+    emit its terminal event a second time; durable claims/persisted event
+    state are out of scope for issue #466 (separate persistence/migration
+    decision).
     """
     job_key = str(job_id)
     event = str(event_type)

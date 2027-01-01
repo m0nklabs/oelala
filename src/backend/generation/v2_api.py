@@ -91,18 +91,30 @@ async def _resolve_user(
     return None
 
 
-async def _emit_local_job_queued(
+# Queued V2 dispatch results that emit ``job.queued``: local jobs queued in
+# ComfyUI and cloud jobs accepted by RunPod.
+_QUEUED_V2_RESULTS = {
+    (ComputeTarget.LOCAL, "queued_local"),
+    (ComputeTarget.CLOUD, "queued_cloud"),
+}
+
+
+async def _emit_v2_job_queued(
     req: GenerationRequest,
     result: GenerationResult,
     user: Any,
 ) -> None:
-    """Emit ``job.queued`` once after a successful local V2 dispatch.
+    """Emit ``job.queued`` once after a successful local or cloud V2 dispatch.
 
-    Only queued local jobs emit: cloud dispatch (a documented follow-up) and
-    immediate non-queued results (e.g. synchronous captions) are skipped.
+    Cloud decision (issue #466): cloud dispatch is covered here as well.
+    Cloud adapters return ``queued_cloud`` only after RunPod accepted the job;
+    failed submissions raise before a result exists, so they emit nothing.
+    Direct dispatch does not poll ComfyUI's or RunPod's queue, so a queued job
+    reports itself as position 1 of 1 pending work item on both targets.
+    Immediate non-queued results (e.g. synchronous captions) are skipped.
     Delivery failures are logged and never fail the generation response.
     """
-    if result.compute_target != ComputeTarget.LOCAL or result.status != "queued_local":
+    if (result.compute_target, result.status) not in _QUEUED_V2_RESULTS:
         return
     user_id = getattr(user, "id", None)
     if not user_id or not result.prompt_id:
@@ -120,8 +132,8 @@ async def _emit_local_job_queued(
         return
     job_type = f"{req.operation.value}_{req.target_type.value}"
     try:
-        # Direct V2 dispatch does not poll ComfyUI's queue; report the newly
-        # dispatched job as position 1 of 1 pending work item.
+        # Direct V2 dispatch does not poll ComfyUI's or RunPod's queue; report
+        # the newly dispatched job as position 1 of 1 pending work item.
         await trigger_job_queued(
             user_id=str(user_id),
             job_id=result.prompt_id,
@@ -156,7 +168,7 @@ async def v2_generate(
             check_credits_fn=_check_credits_fn,
             deduct_credits_fn=_deduct_credits_fn,
         )
-        await _emit_local_job_queued(req, result, user)
+        await _emit_v2_job_queued(req, result, user)
         return result
     except PayloadTooLargeError as e:
         logger.warning(f"⚠️ V2 generate request too large: {e}")

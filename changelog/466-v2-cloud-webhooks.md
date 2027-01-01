@@ -1,0 +1,7 @@
+### Added
+- Cloud/RunPod V2 jobs now emit signed webhook lifecycle events through the existing `webhook_service` helpers: `job.queued` after a successful cloud `/v2/generate` dispatch (the adapter returns `queued_cloud` only after RunPod accepts the job; failed submissions emit nothing), and `job.completed` / `job.failed` once when a cloud job reaches a terminal state (`_handle_cloud_job_status`, queue timeout, purged/expired 404, empty/failed output, and background cloud-poller expiry).
+- Cloud queued emission reports the freshly submitted job as queue position 1 of 1 because direct dispatch does not poll RunPod's queue, matching the local path.
+
+### Changed
+- Cloud/RunPod jobs are tagged `source: "v2"` at submission; legacy/non-V2 `active_jobs` entries remain skipped. Repeated status polls, background-poller resolutions and cache-evicted re-resolutions are at-most-once within the process via the shared job-keyed `claim_job_event` guard (never count-evicted); claims are released when a cloud job is dismissed before a result is cached.
+- Known durability gap: webhook claims are process-local memory. A backend restart forgets them, so a cloud job restored from `cloud_jobs.json` and re-resolved after restart can emit a terminal event a second time; durable claims/persisted event state stay out of scope (separate persistence/migration decision). No auth, DB-migration or dependency changes; secrets are never logged.
