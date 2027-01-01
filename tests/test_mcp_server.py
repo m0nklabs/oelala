@@ -1636,8 +1636,13 @@ def test_serve_stdio_negotiates_down_and_rejects_batches_and_invalid_ids(make_se
             }
         ).encode()
         + b"\n",
-        b'[{"jsonrpc":"2.0","id":"a","method":"ping"},'
-        b'{"jsonrpc":"2.0","id":"b","method":"ping"}]\n',
+        json.dumps(
+            [
+                {"jsonrpc": "2.0", "id": "a", "method": "ping"},
+                {"jsonrpc": "2.0", "id": "b", "method": "ping"},
+            ]
+        ).encode()
+        + b"\n",
         b'{"jsonrpc":"2.0","id":{},"method":"ping"}\n',
         b'{"jsonrpc":"2.0","id":[1],"method":"ping"}\n',
         b'{"jsonrpc":"2.0","id":true,"method":"ping"}\n',
