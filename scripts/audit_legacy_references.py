@@ -5783,6 +5783,10 @@ def scan_cron(
             )
             continue
         if path_info is not None and stat.S_ISREG(path_info.st_mode):
+            if excluded(path):
+                # The cron root itself is inside the tree being deleted: it disappears with the
+                # tree, so its content and any link under it are not external dependencies.
+                continue
             resolved = path
             try:
                 resolved = path.resolve()
@@ -5790,9 +5794,9 @@ def scan_cron(
                 # An unresolvable root cannot be placed against the tree; the lexical spelling
                 # decides, and scan_file reports the link/stat failure as NOT audited.
                 pass
-            if excluded(path) or excluded(resolved):
-                # The cron root itself is the audited tree or inside it: its content is not a
-                # dependency on that tree. Keep an external symlink pointing into it as a hit.
+            if excluded(resolved):
+                # The root is outside the tree but points into it: the external link itself is a
+                # live dependency even though its target's content is not scanned.
                 hits.extend(_link_hits(path, needle))
                 continue
             hits.extend(

@@ -310,3 +310,29 @@ def test_an_ancestor_cron_dir_through_a_symlink_still_excludes_the_tree(tmp_path
     hits = audit.scan_cron([str(home)], [], str(old), exclude=old)
 
     assert hits == [], hits
+
+
+def test_an_in_tree_cron_symlink_is_not_reported(tmp_path):
+    """A link inside the tree that points into the same tree disappears with it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "crontab").write_text(f"0 4 * * * cd {repo} && run\n")
+    link = repo / "crontab-link"
+    link.symlink_to(repo / "crontab")
+
+    hits = audit.scan_cron([str(link)], [], str(repo), exclude=repo)
+
+    assert hits == [], hits
+
+
+def test_an_external_cron_symlink_into_the_tree_is_reported(tmp_path):
+    """A cron root outside the tree whose link points into it is a live dependency."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "crontab").write_text("\n")
+    link = tmp_path / "cron-link"
+    link.symlink_to(repo / "crontab")
+
+    hits = audit.scan_cron([str(link)], [], str(repo), exclude=repo)
+
+    assert any(hit["file"] == str(link) for hit in hits), hits
