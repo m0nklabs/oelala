@@ -45,6 +45,7 @@ There is no API-key access to the V2 API and no `/v2/jobs` endpoint.
 - Interactive API docs: https://api.oelala.xyz/docs
 - API v1 guide: https://github.com/m0nklabs/oelala/blob/main/docs/API_v1.md
 - SDK and developer resources: https://github.com/m0nklabs/oelala/blob/main/sdk/README.md
+- Read-only MCP server (adapters, estimate, docs search/retrieve): https://github.com/m0nklabs/oelala/blob/main/mcp-server/README.md
 - Repository: https://github.com/m0nklabs/oelala
 """
 
