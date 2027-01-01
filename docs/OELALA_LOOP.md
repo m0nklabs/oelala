@@ -370,6 +370,18 @@ For every finding in the latest PR-Piet or Copilot review at the current head SH
    not register a dismissal; for a markerless PR-Piet finding, request a fresh `/review` and
    answer its new marker-bearing thread as described above.
 
+**Large-diff PR-Piet fallback (PR #406).** The default tier-1 PR-Piet run
+(`deepseek/deepseek-v4.1-flash-1214`, reasoning effort max, 131072 output cap) can fail repeatedly
+on a very large diff with empty/truncated output — five failed runs at ~173k tokens
+(`EmptyTruncatedResponseError: finish_reason 'length' but no content received`, then
+`FallbackEligibleError: model response did not contain a non-empty review mapping`), posting no
+review. The reusable PR-Piet workflow's parser `scripts/parse_review_command.py` supports
+`/review=<model>` gated by `config/models.allowed.yaml`; posting exactly
+`/review=deepseek/deepseek-v4.1-flash` produced a completed review on the same head (`COMMENTED`
+23:04:09Z). A failed run is never a review and workflows are never edited to bypass review; the
+allowlisted model override is the supported fallback when the default keeps failing on a large
+diff.
+
 Then one coherent batch per PR:
 
 ```bash
@@ -441,6 +453,12 @@ Loop-specific merge practice:
   lead confirms it as final verification before the window and the merge.
 - Record the anchor in the merge comment: the merge time and the answered-review link (or the
   auto-merge result with its re-verification).
+- A completed `COMMENTED` PR-Piet review on the current head with every finding handled (fixed, or
+  evidence-backed reply in the inline thread and the thread resolved from `m0nk111`) and 0 open
+  threads is merge-ready — `APPROVED` is not required. PR #406 merged that way (head `17d1168a`,
+  0 blocking, 1 non-blocking refuted with repo evidence and resolved, 15 checks passing), with the
+  15-minute window anchored at the last finding answer / check completion (23:05:05Z → 23:20:05Z;
+  merged 23:20:32Z → `bc7821e`). The merge gate must accept that state, not match only `APPROVED`.
 - Refresh the base with a merge commit **only when the dry run conflicts**; that push is new
   work, so the window restarts and a later run merges.
 - Never use `--admin` or `--auto`: a refused merge is a finding to report, not a gate to bypass.

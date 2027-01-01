@@ -412,6 +412,24 @@ When touching an area, read its detail-skill:
     `MAX_DIRECT_URL_DEPTH`; the deep `direct_url.json` recursion regression must accept both
     markers and add a deterministic test for the parser-accepted branch (monkeypatched
     `json.loads`) so it never depends on the CPython build. Evidence: issue #359, PR #444.
+- **PR-Piet large-diff review fallback**: the default tier-1 PR-Piet run
+  (`deepseek/deepseek-v4.1-flash-1214`, reasoning effort max, 131072 output cap) can fail repeatedly
+  on a very large diff (PR #406, ~173k tokens: five failed runs,
+  `EmptyTruncatedResponseError: finish_reason 'length' but no content received`, then
+  `FallbackEligibleError: model response did not contain a non-empty review mapping`; no review
+  posted). The reusable PR-Piet workflow's parser `scripts/parse_review_command.py` supports
+  `/review=<model>` gated by `config/models.allowed.yaml`; posting exactly
+  `/review=deepseek/deepseek-v4.1-flash` produced a completed review on the same head (`COMMENTED`
+  23:04:09Z). A failed run is never a review; never edit workflows to bypass review; use the
+  supported allowlisted model override when the default keeps failing on a large diff.
+- **COMMENTED-review merge readiness**: a completed `COMMENTED` PR-Piet review on the current head
+  with every finding handled (fix, or evidence-backed reply in the inline thread and resolved from
+  `m0nk111`), 0 open threads and passing checks is merge-ready; an `APPROVED` review is not
+  required. PR #406 merged on head `17d1168a` with a COMMENTED review (0 blocking, 1 non-blocking
+  refuted with repo evidence and resolved), 0 open threads, 15 checks passing, and the 15-minute
+  window anchored at the last finding answer / check completion (23:05:05Z → 23:20:05Z; merged
+  23:20:32Z → `bc7821e`). A merge gate that accepts only `APPROVED` is stricter than the rules and
+  aborts valid merges.
 
 ## Maintenance
 
