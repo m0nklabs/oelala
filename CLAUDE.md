@@ -530,8 +530,18 @@ When touching an area, read its detail-skill:
   `/webhooks/*`; derive runtime paths from `app.openapi()['paths']`. Compare normalized
   Pydantic property schemas (drop `title`/`description`/`default`, map `#/$defs/` to
   `#/components/schemas/`) so type/nullability drift fails, not just property names/required.
-  Note the truthful auth split: only `POST /v2/generate` requires JWT Bearer; `GET /v2/adapters`
-  and `POST /v2/estimate` are public. Evidence: issue #474, PR #475.
+  Note the truthful auth split: only `POST /v2/generate` requires JWT Bearer; `GET /v2/adapters`,
+  `GET /v2/catalog` and `POST /v2/estimate` are public. Evidence: issue #474, PR #475.
+
+- **Public V2 endpoint additions and the curated spec**: `sdk/openapi.json` is hand-maintained
+  (not generated), and the contract tests only assert documented→runtime, so a new public V2
+  operation needs the spec entry (X-Request-ID parameter/response headers, `V2Error`/
+  `V2ValidationError` envelopes, transitive component schemas from `app.openapi()`), plus
+  `docs/API_CONTRACT.md` and the `REQUIRED_OPERATIONS`/`V2_OPERATIONS`/`PUBLIC_OPERATIONS` test
+  lists. Tests that build the full adapter registry with `create_registry()` must isolate
+  `compute_backends._json_path` (missing file) and clear `COMPUTE_NODE_*`/`COMFYUI_WINDOWS_*`,
+  otherwise the gitignored host inventory changes which adapters register. Evidence: issue #500
+  (`GET /v2/catalog`).
 
 - **V2 module identity for test patching**: the app imports the V2 router as
   `src.backend.generation.v2_api`, while tests often import `generation.v2_api`; these are
