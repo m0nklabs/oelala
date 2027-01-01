@@ -3116,6 +3116,87 @@ def _local_job_history_error(job_data: dict) -> Optional[str]:
     return None
 
 
+async def _emit_v2_terminal_webhook(
+    prompt_id: str, job_info: dict, result: dict
+) -> None:
+    """Emit job.completed/job.failed once for a terminal local V2 job.
+
+    Only V2-tracked local jobs (``source == "v2"``) emit; legacy non-V2 jobs
+    and cloud/RunPod terminal paths (documented follow-up) are skipped.
+    Webhook failures are logged and never block status resolution.
+    """
+    if job_info.get("source") != "v2":
+        return
+    status = result.get("status")
+    if status not in ("completed", "failed"):
+        return
+    user_id = job_info.get("user_id") or result.get("user_id")
+    if not user_id:
+        return
+    try:
+        from webhook_service import (
+            WebhookEvent,
+            claim_job_event,
+            trigger_job_completed,
+            trigger_job_failed,
+        )
+    except ImportError as exc:  # pragma: no cover - deployment without webhooks
+        logger.warning(f"⚠️ Webhook service unavailable: {exc}")
+        return
+
+    event_type = (
+        WebhookEvent.JOB_COMPLETED if status == "completed" else WebhookEvent.JOB_FAILED
+    )
+    if not claim_job_event(prompt_id, event_type):
+        return
+
+    job_type = str(
+        job_info.get("job_type") or job_info.get("_job_type") or "generation"
+    )
+    try:
+        if status == "completed":
+            start_time = job_info.get("_start_time")
+            processing_time = (
+                round(max(0.0, time.time() - float(start_time)), 2)
+                if start_time
+                else None
+            )
+            metadata = {"compute_target": "local"}
+            if job_info.get("adapter_name"):
+                metadata["adapter_name"] = job_info["adapter_name"]
+            await trigger_job_completed(
+                user_id=str(user_id),
+                job_id=prompt_id,
+                job_type=job_type,
+                output_url=result.get("url"),
+                processing_time_seconds=processing_time,
+                metadata=metadata,
+            )
+        else:
+            await trigger_job_failed(
+                user_id=str(user_id),
+                job_id=prompt_id,
+                job_type=job_type,
+                error=str(result.get("error") or "Generation failed"),
+            )
+    except Exception as exc:
+        logger.warning(
+            f"⚠️ Failed to trigger {event_type} webhook for {prompt_id}: {exc}"
+        )
+
+
+def _release_local_webhook_claims(prompt_ids: list[str]) -> None:
+    """Drop V2 webhook dedupe claims once local jobs are unresolvable."""
+    if not prompt_ids:
+        return
+    try:
+        from webhook_service import release_job_event_claims
+    except ImportError:  # pragma: no cover - deployment without webhooks
+        return
+    for prompt_id in prompt_ids:
+        release_job_event_claims(prompt_id)
+
+
 async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[dict]:
     """Resolve a local ComfyUI job from history and trigger upload when ready."""
     import requests
@@ -3188,6 +3269,7 @@ async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[
             "_cached_at": time.time(),
         }
         _local_completed_cache[prompt_id] = result
+        await _emit_v2_terminal_webhook(prompt_id, job_info, result)
         return _get_cached_local_result(prompt_id)
 
     outputs = job_data.get("outputs", {})
@@ -3329,6 +3411,7 @@ async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[
         "_cached_at": time.time(),
     }
     _local_completed_cache[prompt_id] = result
+    await _emit_v2_terminal_webhook(prompt_id, job_info, result)
     return _get_cached_local_result(prompt_id)
 
 
@@ -3366,6 +3449,7 @@ async def _local_job_poller() -> None:
             ]
             for pid in stale_ids:
                 del _local_completed_cache[pid]
+            _release_local_webhook_claims(stale_ids)
 
         except asyncio.CancelledError:
             logger.info("🖼️ Local job poller stopping")
@@ -5021,6 +5105,8 @@ async def cancel_job(prompt_id: str):
 
         if prompt_id in active_jobs:
             del active_jobs[prompt_id]
+            if prompt_id not in _local_completed_cache:
+                _release_local_webhook_claims([prompt_id])
 
         return {"success": True, "prompt_id": prompt_id}
     except Exception as e:

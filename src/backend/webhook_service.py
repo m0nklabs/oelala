@@ -738,3 +738,32 @@ async def trigger_job_failed(
             "error": error,
         },
     )
+
+
+# Process-local at-most-once guard for job lifecycle webhook emissions.
+# Claims are keyed by job and retained while the job stays resolvable; the host
+# releases them when its job record/result cache is discarded.
+_claimed_job_events: Dict[str, set[str]] = {}
+
+
+def claim_job_event(job_id: str, event_type: str) -> bool:
+    """Claim a ``(job_id, event_type)`` emission slot at most once per process.
+
+    Callers that emit lifecycle events directly (local V2 jobs) claim first;
+    repeated polls/resolutions or duplicate callers get ``False`` and must
+    skip the trigger. Claims are never evicted by count: only
+    ``release_job_event_claims`` removes a job's claims once the job is no
+    longer resolvable.
+    """
+    job_key = str(job_id)
+    event = str(event_type)
+    events = _claimed_job_events.setdefault(job_key, set())
+    if event in events:
+        return False
+    events.add(event)
+    return True
+
+
+def release_job_event_claims(job_id: str) -> None:
+    """Drop every claimed event for a job that is no longer resolvable."""
+    _claimed_job_events.pop(str(job_id), None)

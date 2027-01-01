@@ -17,7 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from runpod_payload_limits import PayloadTooLargeError
 
-from .types import GenerationRequest, GenerationResult
+from .types import ComputeTarget, GenerationRequest, GenerationResult
 from .registry import AdapterRegistry
 from .router import GenerationRouter
 
@@ -91,6 +91,50 @@ async def _resolve_user(
     return None
 
 
+async def _emit_local_job_queued(
+    req: GenerationRequest,
+    result: GenerationResult,
+    user: Any,
+) -> None:
+    """Emit ``job.queued`` once after a successful local V2 dispatch.
+
+    Only queued local jobs emit: cloud dispatch (a documented follow-up) and
+    immediate non-queued results (e.g. synchronous captions) are skipped.
+    Delivery failures are logged and never fail the generation response.
+    """
+    if result.compute_target != ComputeTarget.LOCAL or result.status != "queued_local":
+        return
+    user_id = getattr(user, "id", None)
+    if not user_id or not result.prompt_id:
+        return
+    try:
+        from webhook_service import (
+            WebhookEvent,
+            claim_job_event,
+            trigger_job_queued,
+        )
+    except ImportError as exc:  # pragma: no cover - deployment without webhooks
+        logger.warning(f"⚠️ Webhook service unavailable: {exc}")
+        return
+    if not claim_job_event(result.prompt_id, WebhookEvent.JOB_QUEUED):
+        return
+    job_type = f"{req.operation.value}_{req.target_type.value}"
+    try:
+        # Direct V2 dispatch does not poll ComfyUI's queue; report the newly
+        # dispatched job as position 1 of 1 pending work item.
+        await trigger_job_queued(
+            user_id=str(user_id),
+            job_id=result.prompt_id,
+            job_type=job_type,
+            queue_position=1,
+            total_pending=1,
+        )
+    except Exception as exc:
+        logger.warning(
+            f"⚠️ Failed to trigger job.queued webhook for {result.prompt_id}: {exc}"
+        )
+
+
 @router.post("/generate", response_model=GenerationResult)
 async def v2_generate(
     req: GenerationRequest,
@@ -112,6 +156,7 @@ async def v2_generate(
             check_credits_fn=_check_credits_fn,
             deduct_credits_fn=_deduct_credits_fn,
         )
+        await _emit_local_job_queued(req, result, user)
         return result
     except PayloadTooLargeError as e:
         logger.warning(f"⚠️ V2 generate request too large: {e}")
