@@ -561,16 +561,19 @@ When touching an area, read its detail-skill:
   MiniMax-H3 LoRA addition (commit `3047838`) also touched only the YAML. Evidence: issue #485,
   PR #489.
 
-- **Gallery media_id UUID guard**: every gallery route taking `{media_id}` (`GET /{media_id}`,
+- **Gallery UUID path-param guard**: every gallery route taking `{media_id}` (`GET /{media_id}`,
   `/{media_id}/workflow`, `/{media_id}/file`, `POST /{media_id}/like`, `DELETE /{media_id}`)
-  validates the id through the shared `validate_media_id` dependency (`src/backend/gallery_api.py`)
-  before any Supabase call, returns `404 {"detail": "Media not found"}` for non-UUIDs and
-  canonicalizes valid UUIDs. Without the guard, malformed paths (e.g. external-scanner
-  `GET /api/gallery/publish`) reach PostgREST as `published_media.id = 'publish'` (a uuid column)
-  and log a 500 `22P02` traceback. FastAPI matches routes in definition order:
-  `/users/{user_id}` is declared before `/{media_id}/file`, so `/api/gallery/users/file` hits the
-  user endpoint, not `media_id="users"`; new `{media_id}` routes must reuse the dependency.
-  Evidence: issue #488.
+  and `GET /api/gallery/users/{user_id}` validates the id through the shared `_validate_uuid`
+  helper (`src/backend/gallery_api.py`) before any Supabase call: `validate_media_id` returns
+  `404 {"detail": "Media not found"}`, `validate_user_id` returns `404 {"detail": "User not found"}`,
+  and both canonicalize valid UUIDs. A dependency's parameter name must match the path parameter:
+  `validate_media_id(media_id)` cannot guard `/users/{user_id}` because FastAPI would turn
+  `media_id` into a required query param and pass the raw `user_id`. Without the guards,
+  malformed paths reach PostgREST as uuid filters (e.g. `published_media.id = 'publish'` or
+  `published_media.user_id = 'file'`) and log a 500 `22P02` traceback. FastAPI matches routes in
+  definition order: `/users/{user_id}` is declared before `/{media_id}/file`, so
+  `/api/gallery/users/file` hits the user endpoint, not `media_id="users"`; new `{media_id}` or
+  `{user_id}` routes must reuse the matching guard. Evidence: issues #488, #497.
 
 ## Maintenance
 

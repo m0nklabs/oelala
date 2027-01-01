@@ -120,6 +120,19 @@ class GalleryListResponse(BaseModel):
 router = APIRouter(prefix="/api/gallery", tags=["gallery"])
 
 
+def _validate_uuid(value: str, not_found_detail: str) -> str:
+    """Canonicalize a gallery path parameter UUID or raise a clean 404.
+
+    Gallery path parameters map to PostgreSQL ``uuid`` columns. Passing a
+    malformed value to PostgREST raises 22P02 ("invalid input syntax for type
+    uuid") and logs an error traceback, so reject it before any Supabase call.
+    """
+    try:
+        return str(UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=404, detail=not_found_detail) from None
+
+
 def validate_media_id(media_id: str) -> str:
     """Validate a gallery media_id path parameter as a UUID.
 
@@ -129,10 +142,19 @@ def validate_media_id(media_id: str) -> str:
     requesting ``GET /api/gallery/publish``) with a clean 404 before any
     Supabase call, and return the canonical UUID string for valid ones.
     """
-    try:
-        return str(UUID(media_id))
-    except (ValueError, AttributeError, TypeError):
-        raise HTTPException(status_code=404, detail="Media not found") from None
+    return _validate_uuid(media_id, "Media not found")
+
+
+def validate_user_id(user_id: str) -> str:
+    """Validate a gallery user_id path parameter as a UUID.
+
+    ``published_media.user_id`` is a ``uuid`` column, so a malformed user id
+    (for example external scanners requesting ``GET /api/gallery/users/file``)
+    would otherwise reach PostgREST and trigger the same 22P02 500 as a
+    malformed media id. Reject it with a clean 404 before any Supabase call
+    and return the canonical UUID string for valid ids.
+    """
+    return _validate_uuid(user_id, "User not found")
 
 
 # ============================================================================
@@ -666,7 +688,7 @@ async def get_published_media_workflow(media_id: str = Depends(validate_media_id
 # ============================================================================
 @router.get("/users/{user_id}")
 async def get_user_published_media(
-    user_id: str,
+    user_id: str = Depends(validate_user_id),
     page: int = Query(1, ge=1),
     per_page: int = Query(30, ge=1, le=100),
     viewer: Optional[User] = Depends(get_optional_user),
