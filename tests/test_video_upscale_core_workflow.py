@@ -22,7 +22,6 @@ sys.path.insert(0, str(backend_dir))
 
 from generation.adapters.local.upscale_video import (  # noqa: E402
     DEFAULT_UPSCALE_MODEL,
-    SEEDVR2_UNAVAILABLE_MESSAGE,
     UPSCALE_CREDITS,
     UPSCALE_MODELS,
     VideoUpscaleAdapter,
@@ -115,7 +114,10 @@ def test_presets_keep_credits_and_use_installed_model_filename():
     # old lowercase/hyphen typo that made UpscaleModelLoader fail validation).
     assert UPSCALE_MODELS["realesrgan"] == "RealESRGAN_x4plus.pth"
     assert DEFAULT_UPSCALE_MODEL == "RealESRGAN_x4plus.pth"
-    assert UPSCALE_CREDITS["seedvr2"] == 10
+    # The quality/SeedVR2 preset was removed in issue #490, so no SeedVR2
+    # model or credit mapping may remain.
+    assert "seedvr2" not in UPSCALE_MODELS
+    assert "seedvr2" not in UPSCALE_CREDITS
 
     balanced = adapter.build_workflow(_req(upscale_preset="balanced"))
     assert (
@@ -132,7 +134,31 @@ def test_presets_keep_credits_and_use_installed_model_filename():
 
     assert adapter.cost(_req(upscale_preset="fast")) == 2
     assert adapter.cost(_req(upscale_preset="balanced")) == 5
-    assert adapter.cost(_req(upscale_preset="quality")) == 10
+
+
+def test_removed_quality_preset_falls_back_to_default_pipeline():
+    adapter = VideoUpscaleAdapter()
+    req = _req(upscale_preset="quality")
+
+    assert adapter._resolve_model(req) == "lanczos"
+    assert adapter.cost(req) == 2
+    workflow = adapter.build_workflow(req)
+    assert {node["class_type"] for node in workflow.values()} == CORE_NODE_TYPES
+    assert (
+        _nodes_by_type(workflow)["UpscaleModelLoader"]["inputs"]["model_name"]
+        == "RealESRGAN_x4plus.pth"
+    )
+
+
+def test_upscale_models_endpoint_does_not_advertise_quality():
+    from fastapi.testclient import TestClient
+
+    from app import app
+
+    response = TestClient(app).get("/upscale/models")
+
+    assert response.status_code == 200
+    assert set(response.json()["presets"]) == {"fast", "balanced"}
 
 
 @pytest.mark.asyncio
@@ -184,15 +210,18 @@ async def test_execute_raises_when_client_returns_no_prompt_id():
 
 
 @pytest.mark.asyncio
-async def test_quality_preset_fails_before_queueing():
+async def test_execute_stale_quality_preset_queues_core_workflow():
     client = MagicMock()
+    client.queue_prompt.return_value = "prompt-490"
     adapter = VideoUpscaleAdapter(comfyui_client_fn=lambda: client)
 
-    with pytest.raises(ValueError) as exc_info:
-        await adapter.execute(_req(upscale_preset="quality"))
+    result = await adapter.execute(_req(upscale_preset="quality"))
 
-    assert str(exc_info.value) == SEEDVR2_UNAVAILABLE_MESSAGE
-    client.queue_prompt.assert_not_called()
+    assert result.prompt_id == "prompt-490"
+    assert result.meta == {"model": "lanczos", "scale": 4.0}
+    client.queue_prompt.assert_called_once()
+    workflow_arg = client.queue_prompt.call_args.args[0]
+    assert {node["class_type"] for node in workflow_arg.values()} == CORE_NODE_TYPES
 
 
 @pytest.mark.asyncio

@@ -11648,7 +11648,6 @@ UPSCALE_CREDITS = {
     "video_lanczos": 5,  # Fast interpolation (no GPU)
     "video_bicubic": 5,  # Fast interpolation (no GPU)
     "video_esrgan": 15,  # AI per-frame upscale
-    "video_seedvr2": 30,  # Full AI video upscaler (slow, best quality)
 }
 
 
@@ -11667,11 +11666,6 @@ def list_upscale_models():
                 "method": "realesrgan",
                 "description": "RealESRGAN 4x — AI per-frame upscale",
                 "credits": 15,
-            },
-            "quality": {
-                "method": "seedvr2",
-                "description": "SeedVR2 3B — AI video upscaler, best quality",
-                "credits": 30,
             },
         },
     }
@@ -11717,7 +11711,7 @@ async def upscale_video(
     model: str = Form("lanczos"),
     scale: float = Form(2.0),
     preset: str = Form(
-        "", description="Quality preset: fast, balanced, quality (overrides model)"
+        "", description="Quality preset: fast, balanced (overrides model)"
     ),
     user: User = Depends(get_current_user),
 ):

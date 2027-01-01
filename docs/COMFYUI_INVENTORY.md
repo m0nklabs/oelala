@@ -1,7 +1,7 @@
 # ComfyUI Server Inventory
 
 Complete inventory of available resources on the self-hosted GPU runner.
-**Last updated**: 2026-08-23
+**Last updated**: 2027-01-01
 
 > **Compute backends** — which generation model families run on which server is now
 > configurable via the **Compute Backend Inventory** (`src/backend/generation/compute_backends.py`
@@ -59,15 +59,15 @@ DisTorch2 automatically distributes model layers across both GPUs. Use these nod
 | T2I | Flux FP8 | 1024x1024 | ~12GB |
 | T2I | Krea 2 Turbo (INT8) | 1024x1024-2048x2048 | ~10-12GB |
 | I2I | SDXL | 1536x1536 | ~10GB |
-| Upscale | 4x (ESRGAN) / AI (SeedVR2) | 720p-2048p | ~10-16GB |
+| Upscale | 4x (RealESRGAN) | 720p-2048p | ~10-16GB |
 
 **Note**: Image gen fits on single GPU. Use `cuda:0` (16GB) for headroom.
 
 ### LTX-2 Video Generation (removed — LTX-2.3 is cloud-only)
 
-> **Removed in cleanup 2026-08-23** — de lokale LTX-2 19B-modellen zijn van de schijf
-> verwijderd (LTX-2.3 draait nu **cloud-only** via RunPod; zie
-> `changelog/minimax-h3-local-windows.md`). Verwijderde files:
+> **Removed in cleanup 2026-08-23** — the local LTX-2 19B models were deleted from
+> disk (LTX-2.3 now runs **cloud-only** via RunPod; see
+> `changelog/minimax-h3-local-windows.md`). Deleted files:
 > `ltx-2-19b-distilled-fp8.safetensors`, `ltx-2-19b-distilled_Q4_K_M.gguf`,
 > `ltx-2-19b-dev-Q4_K_M.gguf`, `ltx-2-19b-embeddings_connector_bf16.safetensors`,
 > `LTX2_video_vae_bf16.safetensors`, `ltx2_audio_vae.safetensors`.
@@ -112,18 +112,18 @@ With 28GB total VRAM, you can run:
 
 ---
 
-## 🖼️ Krea 2 (Flux2-familie, ComfyUI ≥ 0.27)
+## 🖼️ Krea 2 (Flux2 family, ComfyUI ≥ 0.27)
 
 | Model | File | Size | Notes |
 |-------|------|------|-------|
 | Diffusion | `diffusion_models/krea2_turbo_int8_convrot.safetensors` | 13.5GB INT8 | Turbo = 8-step distilled |
 | Text Encoder | `text_encoders/qwen3vl_4b_bf16.safetensors` | 8.9GB | CLIPLoader type `krea2` |
-| VAE | `vae/qwen_image_vae.safetensors` | 254MB | Gedeeld met Qwen Image |
+| VAE | `vae/qwen_image_vae.safetensors` | 254MB | Shared with Qwen Image |
 
 **Pipeline**: `UNETLoader(weight_dtype=default)` → `CLIPLoader(type=krea2)` → `KSampler(8 steps, CFG 1.0, euler/simple)` → `VAEDecode`
-**Getest**: 2026-08-21 ✅ (1024×1024, ~80s eerste load)
-**NSFW**: via CivitAI LoRA's (bijv. krea-2-nsfw-v2, 12 steps)
-**License**: Krea 2 Community License (gratis < $1M omzet / 50 seats)
+**Tested**: 2026-08-21 ✅ (1024×1024, ~80s first load)
+**NSFW**: via CivitAI LoRAs (e.g. krea-2-nsfw-v2, 12 steps)
+**License**: Krea 2 Community License (free under $1M revenue / 50 seats)
 
 ---
 
@@ -137,17 +137,17 @@ With 28GB total VRAM, you can run:
 
 **Pipeline**: `UnetLoaderGGUFDisTorch2MultiGPU(flux2 Q4, multi-GPU)` → `CLIPLoader(type=flux2, mistral3, cpu)` → `FluxGuidance` + `Flux2Scheduler` + `EmptyFlux2LatentImage` → `SamplerCustomAdvanced(euler/simple)` → `VAEDecode`
 
-**Multi-GPU allocatie (DisTorch2, getest op RTX 3060 12GB + RTX 5060 Ti 16GB)**:
+**Multi-GPU allocation (DisTorch2, tested on RTX 3060 12GB + RTX 5060 Ti 16GB)**:
 ```
 cuda:1,8gb;cuda:0,4gb;cpu,*
 ```
-Compute op `cuda:1`, ~7.2GB model naar CPU-offload. De compute-kaart NIET >75% vullen — anders OOM op activations.
+Compute on `cuda:1`, ~7.2GB model offloaded to CPU. Do NOT fill the compute card above 75% — otherwise OOM on activations.
 
-**Getest**: 2026-08-21 ✅ (1024×1024, ~297s; 768px ~215s). Eerste pogingen OOM'den op hogere allocatie.
-**NSFW**: BFL heeft expliciete NSFW-mitigaties; community fine-tunes (bijv. AniEdit Flux.2 Klein) bestaan maar zijn schaarser dan Flux.1.
+**Tested**: 2026-08-21 ✅ (1024×1024, ~297s; 768px ~215s). First attempts OOMed at higher allocation.
+**NSFW**: BFL has explicit NSFW mitigations; community fine-tunes (e.g. AniEdit Flux.2 Klein) exist but are sparser than Flux.1.
 **License**: FLUX [dev] Non-Commercial License.
 
-> **Opmerking**: `mistral_3_small_flux2_bf16` (35GB) en `flux2_dev_fp8mixed` (35GB) zijn ook op HF beschikbaar, maar we gebruiken alleen de fp8-Te + Q4-diffusie versies vanwege VRAM.
+> **Note**: `mistral_3_small_flux2_bf16` (35GB) and `flux2_dev_fp8mixed` (35GB) are also available on HF, but we use only the fp8 text-encoder + Q4 diffusion versions because of VRAM.
 
 ---
 
@@ -165,7 +165,7 @@ Compute op `cuda:1`, ~7.2GB model naar CPU-offload. De compute-kaart NIET >75% v
 | `Wan22-I2V_A14B-Lightning-L-Q6_K.gguf` | I2V Low | **Lightning (fast)** |
 
 > **Removed in cleanup**: `smoothMixWan22GGUF_high/lowQ6K.gguf`,
-> `wan22EnhancedNSFWCameraPrompt_nsfwV2Q6KH/L.gguf` (ongebruikt/duplicaat).
+> `wan22EnhancedNSFWCameraPrompt_nsfwV2Q6KH/L.gguf` (unused/duplicate).
 
 > **Note**: Additional specialized UNET variants available on the server.
 
@@ -180,27 +180,26 @@ Compute op `cuda:1`, ~7.2GB model naar CPU-offload. De compute-kaart NIET >75% v
 
 ---
 
-## 🖥️ Tweede ComfyUI-server (remote compute node — lokale MiniMax-H3)
+## 🖥️ Second ComfyUI server (remote compute node — local MiniMax-H3)
 
-Naast de ComfyUI op **ai-kvm2** (`localhost:8188`, systemd `comfyui`) kan er een **tweede
-ComfyUI-server** zijn (bijv. de Windows-PC van de user) waarop lokale MiniMax-H3 draait. Die
-wordt, net als elke andere `comfyui` backend, geconfigureerd via de compute backend inventory
-(Admin panel → Compute) of de `COMPUTE_NODE_*` env-fallback — er is geen aparte server-client
-meer.
+Besides the ComfyUI on **ai-kvm2** (`localhost:8188`, systemd `comfyui`), there can be a **second
+ComfyUI server** (e.g. the user's Windows PC) running local MiniMax-H3. Like every other `comfyui`
+backend, it is configured through the compute backend inventory (Admin panel → Compute) or the
+`COMPUTE_NODE_*` env fallback — there is no separate server client any more.
 
-| Eigenschap | Waarde |
+| Property | Value |
 |-----------|--------|
 | Host | `base_url` in `compute_backends.json` / `COMPUTE_NODE_{n}_HOST` (fallback) |
-| Poort (default) | `8188` |
-| Installatie | ComfyUI portable (`C:\PROGRAMME\ComfyUI_windows_portable`) |
-| Draaiend via | Taak `ComfyUIServer` bij inloggen (`scripts/start_comfy_server.bat`, log `comfy_server.log`) |
-| Backend-client | `get_comfyui_client_for_backend()` (inventory) in `comfyui_client.py` |
+| Port (default) | `8188` |
+| Installation | ComfyUI portable (`C:\PROGRAMME\ComfyUI_windows_portable`) |
+| Started via | Task `ComfyUIServer` at logon (`scripts/start_comfy_server.bat`, log `comfy_server.log`) |
+| Backend client | `get_comfyui_client_for_backend()` (inventory) in `comfyui_client.py` |
 
-Lokale MiniMax-H3 adapters (`minimax-h3-local-t2v` / `-i2v`) worden alleen geregistreerd
-wanneer er een enabled `comfyui` backend is die `minimax_h3` declareert. De I2V-variant
-uploadt z'n input-image zelf naar deze server (`handles_own_image_upload=True`).
+Local MiniMax-H3 adapters (`minimax-h3-local-t2v` / `-i2v`) are only registered
+when an enabled `comfyui` backend declares `minimax_h3`. The I2V variant uploads
+its input image to this server itself (`handles_own_image_upload=True`).
 
-### MiniMax-H3 local modellen (Windows PC)
+### MiniMax-H3 local models (Windows PC)
 
 | Component | File | Subdir |
 |-----------|------|--------|
@@ -209,8 +208,8 @@ uploadt z'n input-image zelf naar deze server (`handles_own_image_upload=True`).
 | Video VAE | `minimax_h3_video_vae_fp16.safetensors` | `vae/` |
 | Audio VAE | `minimax_h3_audio_vae_fp32.safetensors` | `vae/` |
 
-Intro/uitgelegd in `workflows/README_MiniMax_H3_workflow.md`; downloadscripts `scripts/download_minimax_h3.cmd` / `.ps1`.
-FL2VA genereert altijd een synchrone soundtrack (24 fps, 17k+5 frame grid, geen negative prompt / CFG).
+Introduction/explanation in `workflows/README_MiniMax_H3_workflow.md`; download scripts `scripts/download_minimax_h3.cmd` / `.ps1`.
+FL2VA always generates a synchronized soundtrack (24 fps, 17k+5 frame grid, no negative prompt / CFG).
 
 ---
 
@@ -301,7 +300,7 @@ Available categories:
 - `ComfyUI-PainterI2V` - Painter I2V
 - `ComfyUI-PainterLongVideo` - Long video generation
 - `ComfyUI-LatentSyncWrapper` - LatentSync wrapper
-- `ComfyUI-SeedVR2_VideoUpscaler` - Video upscaling
+- `ComfyUI-SeedVR2_VideoUpscaler` - Video upscaling (not installed; quality preset removed in #490)
 
 ### Audio
 - `ComfyUI-MMAudio` - MMAudio integration
@@ -390,7 +389,7 @@ Available categories:
 
 Path: `ComfyUI/models/upscale_models/`
 
-### SeedVR2 (AI Video Upscaler)
+### SeedVR2 (models on disk — not offered)
 | Model | Size | Purpose |
 |-------|------|------|
 | `seedvr2_ema_3b_fp8_e4m3fn.safetensors` | 3.2GB | DiT 3B model (fp8 quantized) |
@@ -398,7 +397,13 @@ Path: `ComfyUI/models/upscale_models/`
 
 Path: `ComfyUI/models/SEEDVR2/`
 
-**Tested Settings (2026-03-05):**
+> **Not offered since #490 (2027-01-01):** the `quality` (SeedVR2 3B) video-upscale preset was
+> removed. ComfyUI 0.47 core ships the SeedVR2 nodes, but its core loaders (`UNETLoader` reads
+> `models/diffusion_models` / `models/unet`, `VAELoader` reads `models/vae`) do not scan
+> `models/SEEDVR2/`, and the old `ComfyUI-SeedVR2_VideoUpscaler` loader pack is not installed.
+> The files below remain on disk.
+
+**Tested Settings (2026-03-05, historical custom-node pipeline):**
 - DiT on cuda:1 (5060 Ti), VAE on cuda:0 (3060)
 - BlockSwap: 28 blocks + swap_io to cuda:0
 - Tiled VAE: 512x512 tiles, 64px overlap
