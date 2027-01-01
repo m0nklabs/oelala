@@ -837,3 +837,50 @@ def test_webhook_payload_signing_round_trip():
         payload, signature, "different-secret"
     )
     assert "test-webhook-secret" not in payload
+
+
+@pytest.mark.asyncio
+async def test_resolve_local_job_result_picks_up_savevideo_mp4(
+    monkeypatch, webhook_calls, tmp_path
+):
+    """Core SaveVideo writes its mp4 under images[]; resolve it as a video."""
+    prompt_id = "v2-savevideo-upscale-1"
+    filename = "upscaled_ab12cd34_00001_.mp4"
+    history = {
+        prompt_id: {
+            "outputs": {
+                "6": {
+                    "images": [
+                        {"filename": filename, "subfolder": "", "type": "output"}
+                    ]
+                }
+            },
+            "status": {"status_str": "success", "messages": []},
+        }
+    }
+    monkeypatch.setattr(backend, "_local_completed_cache", {})
+    monkeypatch.setattr(backend, "COMFYUI_OUTPUT_DIR", Path(tmp_path))
+    comfyui = SimpleNamespace(
+        base_url="http://comfy.invalid",
+        on_job_complete_async=AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(backend, "get_comfyui_client", lambda: comfyui)
+    monkeypatch.setattr(backend, "record_generation_complete", lambda *a, **k: None)
+
+    def fake_get(url, *args, **kwargs):
+        if url.endswith("/view"):
+            return SimpleNamespace(status_code=200, content=b"mp4-bytes")
+        return SimpleNamespace(status_code=200, json=lambda: history)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    job_info = _v2_job_info(prompt_id)
+    job_info["adapter_name"] = "local-upscale-video"
+    job_info["job_type"] = "upscale_video"
+
+    result = await backend._resolve_local_job_result(prompt_id, job_info)
+
+    assert result["status"] == "completed"
+    assert result["output_video"] == f"/comfyui/output/{filename}"
+    assert result["url"] == f"/comfyui/output/{filename}"
+    assert (Path(tmp_path) / filename).read_bytes() == b"mp4-bytes"
+    webhook_calls.completed.assert_awaited_once()

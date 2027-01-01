@@ -19,6 +19,14 @@ logger = logging.getLogger(__name__)
 
 DEBUG_ENABLED = False
 
+# Core SaveVideo writes its encoded video under the history "images" key.
+VIDEO_OUTPUT_EXTENSIONS = (".mp4", ".webm", ".mov", ".mkv")
+
+
+def _is_video_output(filename: Any) -> bool:
+    """Return True when a history output entry is a video file."""
+    return str(filename or "").lower().endswith(VIDEO_OUTPUT_EXTENSIONS)
+
 
 def debug_log(message: str):
     """Emit debug logs when DEBUG_ENABLED is true."""
@@ -279,11 +287,17 @@ class ComfyUIProgressMonitor:
                         if output_path:
                             uploaded_count += 1
 
-                # Handle image outputs
+                # Handle image outputs. Core SaveVideo records its mp4 under
+                # the "images" key, so classify video extensions as videos.
                 if "images" in node_output:
                     for img in node_output["images"]:
+                        output_type = (
+                            "video"
+                            if _is_video_output(img.get("filename"))
+                            else "image"
+                        )
                         output_path = self._download_and_upload(
-                            prompt_id, img, "image", comfyui
+                            prompt_id, img, output_type, comfyui
                         )
                         if output_path:
                             uploaded_count += 1
