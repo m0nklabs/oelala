@@ -1,0 +1,445 @@
+"""Contract-parity tests for the published OpenAPI 3.1 spec and GET /llms.txt.
+
+CI-safe: no network, database, ComfyUI or GPU. The FastAPI app is imported the
+same way the existing API tests import it. Runtime route truth comes from
+FastAPI's generated OpenAPI document (``app.openapi()["paths"]``), which is
+public API and flattens included routers across FastAPI versions.
+
+Why ``app.openapi()`` and not ``app.routes``: newer FastAPI keeps included
+routers lazily nested as ``_IncludedRouter`` entries in ``app.routes``, so a
+direct scan misses routes from included routers (including /v2/* and /webhooks/*).
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+backend_dir = Path(__file__).parent.parent / "src" / "backend"
+if str(backend_dir) not in sys.path:
+    sys.path.insert(0, str(backend_dir))
+
+SPEC_PATH = Path(__file__).parent.parent / "sdk" / "openapi.json"
+HTTP_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+
+# Agent-facing surface that must stay documented in sdk/openapi.json.
+REQUIRED_OPERATIONS = [
+    ("post", "/v2/generate"),
+    ("get", "/v2/adapters"),
+    ("post", "/v2/estimate"),
+    ("get", "/webhooks"),
+    ("post", "/webhooks"),
+    ("get", "/webhooks/{webhook_id}"),
+    ("patch", "/webhooks/{webhook_id}"),
+    ("delete", "/webhooks/{webhook_id}"),
+    ("get", "/webhooks/{webhook_id}/deliveries"),
+    ("post", "/webhooks/{webhook_id}/test"),
+    ("get", "/webhooks/events/types"),
+    ("post", "/api/v1/generate"),
+    ("get", "/api/v1/jobs/{job_id}"),
+    ("get", "/api/v1/jobs/{job_id}/download"),
+    ("get", "/api/v1/credits"),
+    ("get", "/api/v1/health"),
+    ("get", "/health"),
+]
+
+V1_API_KEY_OPERATIONS = [
+    ("post", "/api/v1/generate"),
+    ("get", "/api/v1/jobs/{job_id}"),
+    ("get", "/api/v1/jobs/{job_id}/download"),
+    ("get", "/api/v1/credits"),
+]
+
+V1_STUB_OPERATIONS = [
+    ("post", "/api/v1/generate"),
+    ("get", "/api/v1/jobs/{job_id}"),
+    ("get", "/api/v1/jobs/{job_id}/download"),
+]
+
+WEBHOOK_OPERATIONS = [
+    ("get", "/webhooks"),
+    ("post", "/webhooks"),
+    ("get", "/webhooks/{webhook_id}"),
+    ("patch", "/webhooks/{webhook_id}"),
+    ("delete", "/webhooks/{webhook_id}"),
+    ("get", "/webhooks/{webhook_id}/deliveries"),
+    ("post", "/webhooks/{webhook_id}/test"),
+    ("get", "/webhooks/events/types"),
+]
+
+PUBLIC_OPERATIONS = [
+    ("get", "/v2/adapters"),
+    ("post", "/v2/estimate"),
+    ("get", "/api/v1/health"),
+    ("get", "/health"),
+    ("get", "/health/deep"),
+    ("get", "/llms.txt"),
+]
+
+
+@pytest.fixture(scope="module")
+def spec():
+    return json.loads(SPEC_PATH.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def runtime_paths():
+    """Effective FastAPI routes as OpenAPI paths (flattens included routers)."""
+    import app as backend
+
+    return backend.app.openapi()["paths"]
+
+
+@pytest.fixture(scope="module")
+def client():
+    import app as backend
+
+    return TestClient(backend.app)
+
+
+def _iter_operations(spec):
+    """Yield (method, path, operation) for every operation in the spec."""
+    for path, path_item in spec["paths"].items():
+        for method, operation in path_item.items():
+            if str(method).lower() in HTTP_METHODS and isinstance(operation, dict):
+                yield method.lower(), path, operation
+
+
+def _security_scheme_names(operation):
+    names = set()
+    for requirement in operation.get("security", []):
+        names.update(requirement.keys())
+    return names
+
+
+def _collect_refs(node, refs):
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/"):
+            refs.append(ref)
+        for value in node.values():
+            _collect_refs(value, refs)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_refs(item, refs)
+
+
+def _normalize_schema(node):
+    """Drop documentation-only keys and map Pydantic $defs refs to components."""
+    if isinstance(node, dict):
+        return {
+            key: _normalize_schema(value)
+            for key, value in node.items()
+            if key not in {"title", "description", "default"}
+        }
+    if isinstance(node, list):
+        return [_normalize_schema(value) for value in node]
+    if isinstance(node, str):
+        return node.replace("#/$defs/", "#/components/schemas/")
+    return node
+
+
+# ---------------------------------------------------------------------------
+# Spec structure and runtime parity
+# ---------------------------------------------------------------------------
+
+
+def test_spec_is_openapi_31(spec):
+    assert spec["openapi"].startswith("3.1")
+
+
+def test_every_documented_operation_resolves_to_a_runtime_route(spec, runtime_paths):
+    """Every spec path+method must exist on the real FastAPI app."""
+    for method, path, _operation in _iter_operations(spec):
+        assert path in runtime_paths, (
+            f"OpenAPI path {path!r} (documented for {method.upper()}) does not "
+            "resolve to a FastAPI route"
+        )
+        assert method in runtime_paths[path], (
+            f"OpenAPI operation {method.upper()} {path} does not resolve to a "
+            f"FastAPI route; runtime methods: {sorted(runtime_paths[path])}"
+        )
+
+
+@pytest.mark.parametrize("method,path", REQUIRED_OPERATIONS)
+def test_required_agent_surface_is_in_spec_and_runtime(
+    spec, runtime_paths, method, path
+):
+    path_item = spec["paths"].get(path)
+    assert path_item is not None, f"Required path missing from sdk/openapi.json: {path}"
+    assert method in path_item, (
+        f"Required operation missing from sdk/openapi.json: {method.upper()} {path}"
+    )
+    assert path in runtime_paths and method in runtime_paths[path], (
+        f"Required operation does not resolve to a FastAPI route: "
+        f"{method.upper()} {path}"
+    )
+
+
+def test_every_operation_has_unique_operation_id_and_responses(spec):
+    seen = {}
+    for method, path, operation in _iter_operations(spec):
+        operation_id = operation.get("operationId")
+        assert isinstance(operation_id, str) and operation_id.strip(), (
+            f"Operation missing operationId: {method.upper()} {path}"
+        )
+        assert operation_id not in seen, (
+            f"Duplicate operationId {operation_id!r} on {method.upper()} {path} "
+            f"and {seen[operation_id]}"
+        )
+        seen[operation_id] = f"{method.upper()} {path}"
+
+        responses = operation.get("responses")
+        assert isinstance(responses, dict) and responses, (
+            f"Operation has no responses: {method.upper()} {path}"
+        )
+        for status, response in responses.items():
+            assert str(status).isdigit() or status == "default", (
+                f"Invalid response status {status!r} on {method.upper()} {path}"
+            )
+            assert isinstance(response, dict) and response.get("description"), (
+                f"Response {status} lacks a description on {method.upper()} {path}"
+            )
+
+
+def test_all_local_refs_resolve(spec):
+    """Every JSON pointer in the spec must resolve inside the spec."""
+    refs = []
+    _collect_refs(spec, refs)
+    assert refs, "Spec should reference its component schemas"
+
+    for ref in refs:
+        target = spec
+        for part in ref[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            assert isinstance(target, dict) and part in target, (
+                f"Unresolved $ref: {ref}"
+            )
+            target = target[part]
+
+
+# ---------------------------------------------------------------------------
+# Security truth
+# ---------------------------------------------------------------------------
+
+
+def test_security_schemes_define_jwt_bearer_and_api_key_header(spec):
+    schemes = spec["components"].get("securitySchemes", {})
+    assert "HTTPBearer" in schemes, "components.securitySchemes missing HTTPBearer"
+    bearer = schemes["HTTPBearer"]
+    assert bearer["type"] == "http"
+    assert bearer["scheme"] == "bearer"
+    assert bearer.get("bearerFormat", "").upper() == "JWT"
+
+    assert "APIKeyHeader" in schemes, "components.securitySchemes missing APIKeyHeader"
+    api_key = schemes["APIKeyHeader"]
+    assert api_key["type"] == "apiKey"
+    assert api_key["in"] == "header"
+    assert api_key["name"] == "X-API-Key"
+
+
+def test_every_referenced_security_scheme_is_defined(spec):
+    defined = set(spec["components"].get("securitySchemes", {}))
+    for method, path, operation in _iter_operations(spec):
+        for name in _security_scheme_names(operation):
+            assert name in defined, (
+                f"{method.upper()} {path} references undefined security scheme {name!r}"
+            )
+
+
+def test_v2_never_claims_api_key_access(spec):
+    """V2 routes use JWT (or no auth), never X-API-Key."""
+    for method, path, operation in _iter_operations(spec):
+        if not path.startswith("/v2/"):
+            continue
+        names = _security_scheme_names(operation)
+        assert "APIKeyHeader" not in names, (
+            f"{method.upper()} {path} must not claim API-key authentication"
+        )
+
+    generate = spec["paths"]["/v2/generate"]["post"]
+    assert _security_scheme_names(generate) == {"HTTPBearer"}, (
+        "POST /v2/generate must require the HTTPBearer JWT scheme"
+    )
+
+
+def test_per_operation_security_matches_runtime_auth(spec):
+    for method, path in V1_API_KEY_OPERATIONS:
+        names = _security_scheme_names(spec["paths"][path][method])
+        assert "APIKeyHeader" in names, (
+            f"{method.upper()} {path} must require APIKeyHeader"
+        )
+        assert "HTTPBearer" not in names, (
+            f"{method.upper()} {path} must not claim JWT bearer authentication"
+        )
+
+    for method, path in WEBHOOK_OPERATIONS:
+        names = _security_scheme_names(spec["paths"][path][method])
+        assert "HTTPBearer" in names, (
+            f"{method.upper()} {path} must require the HTTPBearer JWT scheme"
+        )
+        assert "APIKeyHeader" not in names, (
+            f"{method.upper()} {path} must not claim API-key authentication"
+        )
+
+    for method, path in PUBLIC_OPERATIONS:
+        names = _security_scheme_names(spec["paths"][path][method])
+        assert not names, (
+            f"{method.upper()} {path} is public at runtime and must not declare "
+            f"a security requirement, got {sorted(names)}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# V2 schemas and truthful errors
+# ---------------------------------------------------------------------------
+
+
+def test_generation_schemas_match_runtime_pydantic_models(spec):
+    """The spec's V2 schemas must track src/backend/generation/types.py."""
+    from generation.types import (
+        AdapterConstraints,
+        ComputeTarget,
+        GenerationRequest,
+        GenerationResult,
+        LoraFormat,
+        LoraStackItem,
+        MediaType,
+        Operation,
+    )
+
+    components = spec["components"]["schemas"]
+
+    for model in (
+        GenerationRequest,
+        GenerationResult,
+        AdapterConstraints,
+        LoraStackItem,
+    ):
+        runtime_schema = model.model_json_schema()
+        documented = components[model.__name__]
+        assert set(documented.get("properties", {})) == set(
+            runtime_schema["properties"]
+        ), f"Spec schema {model.__name__} drifted from the Pydantic model properties"
+        assert set(documented.get("required", [])) == set(
+            runtime_schema.get("required", [])
+        ), (
+            f"Spec schema {model.__name__} drifted from the Pydantic model required fields"
+        )
+        assert _normalize_schema(documented.get("properties", {})) == _normalize_schema(
+            runtime_schema["properties"]
+        ), (
+            f"Spec schema {model.__name__} drifted from the Pydantic model property "
+            "schemas (types, nullability or constraints)"
+        )
+
+    for enum_cls in (Operation, MediaType, ComputeTarget, LoraFormat):
+        documented = components[enum_cls.__name__]
+        assert documented["enum"] == [member.value for member in enum_cls], (
+            f"Spec enum {enum_cls.__name__} drifted from the runtime enum"
+        )
+
+    adapter_info = components["AdapterInfo"]
+    assert set(adapter_info["properties"]) == {
+        "name",
+        "model_family",
+        "supported_ops",
+        "input_types",
+        "output_type",
+        "compute",
+        "lora_format",
+        "constraints",
+    }, "AdapterInfo must document every field returned by GenerationAdapter.to_dict()"
+
+
+def test_v2_generate_documents_truthful_error_responses(spec):
+    responses = spec["paths"]["/v2/generate"]["post"]["responses"]
+    for status in ("200", "400", "401", "402", "413", "422", "500", "503"):
+        assert status in responses, (
+            f"POST /v2/generate is missing documented response {status}"
+        )
+
+    assert "200" in spec["paths"]["/v2/adapters"]["get"]["responses"]
+    assert "503" in spec["paths"]["/v2/adapters"]["get"]["responses"]
+    estimate_responses = spec["paths"]["/v2/estimate"]["post"]["responses"]
+    for status in ("200", "400", "422", "503"):
+        assert status in estimate_responses, (
+            f"POST /v2/estimate is missing documented response {status}"
+        )
+
+
+def test_webhook_and_v1_error_responses_are_truthful(spec):
+    webhook_401 = spec["paths"]["/webhooks"]["get"]["responses"]
+    assert "401" in webhook_401
+    assert "503" in webhook_401
+    assert "404" in spec["paths"]["/webhooks/{webhook_id}"]["get"]["responses"]
+    assert "400" in spec["paths"]["/webhooks/{webhook_id}/test"]["post"]["responses"]
+
+    credits = spec["paths"]["/api/v1/credits"]["get"]["responses"]
+    assert "200" in credits
+    assert "401" in credits
+    assert "500" in credits
+    assert "503" in credits
+
+
+@pytest.mark.parametrize("method,path", V1_STUB_OPERATIONS)
+def test_v1_stubs_stay_truthful(spec, method, path):
+    operation = spec["paths"][path][method]
+    assert "501" in operation["responses"]
+    assert "200" not in operation["responses"]
+    assert "401" in operation["responses"]
+    assert operation.get("deprecated") is True
+    assert operation.get("x-not-implemented") is True
+
+
+# ---------------------------------------------------------------------------
+# GET /llms.txt
+# ---------------------------------------------------------------------------
+
+
+def test_llms_txt_returns_markdown_agent_index(client):
+    response = client.get("/llms.txt")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+
+    text = response.text
+    assert text.startswith("# Oelala")
+    # Real V2 surface and its JWT-only auth.
+    for needle in (
+        "POST /v2/generate",
+        "GET /v2/adapters",
+        "POST /v2/estimate",
+        "GET /webhooks",
+        "/webhooks/events/types",
+        "GET /health",
+        "GET /health/deep",
+        "JWT",
+    ):
+        assert needle in text, f"/llms.txt is missing {needle!r}"
+
+    # Truthful statements for the current runtime (line-wrap tolerant).
+    normalized = " ".join(text.split())
+    assert "API keys (`X-API-Key`) are not accepted" in normalized
+    assert "no `/v2/jobs` endpoint" in normalized
+    assert "HTTP 501" in normalized
+    assert "X-API-Key" in normalized
+
+    # Links to the machine-readable contract and docs.
+    assert "sdk/openapi.json" in text
+    assert "docs/API_v1.md" in text
+
+
+def test_llms_txt_is_public_and_documented(spec, runtime_paths):
+    assert "/llms.txt" in runtime_paths and "get" in runtime_paths["/llms.txt"]
+    operation = spec["paths"]["/llms.txt"]["get"]
+    assert not operation.get("security"), "/llms.txt must be public"
+
+
+def test_llms_txt_makes_no_private_address_claims():
+    text = (backend_dir / "llms_api.py").read_text(encoding="utf-8")
+    assert not re.search(
+        r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\.\d+\b", text
+    ), "/llms.txt module contains a private IPv4 address"
