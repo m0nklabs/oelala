@@ -68,6 +68,8 @@ const H3_VARIANTS = [
   { value: 'eros_int8', label: '🔥 Eros v1.0 Raw', tag: 'Non-turbo', note: 'H3 Eros Max v1.0 Raw Ref2VA int8 (~20 GB) — volle stappen (20)' },
   { value: 'dasiwa_turbo', label: '⛩️ DaSiWa Turbo', tag: 'Turbo int8', note: 'DaSiWa GXS3 v6 Turbo — 4-8 stappen' },
   { value: 'dasiwa', label: '⛩️ DaSiWa', tag: 'Volle stappen', note: 'DaSiWa GXS3 v6 non-turbo — volle stappen' },
+  { value: 'sulphur', label: '⚗️ Sulphur-3', tag: 'Non-turbo', note: 'Sulphur-3 uncensored FL2VA finetune (~40 GB, 80GB worker) — volle stappen (20)' },
+  { value: 'sulphur_w4a8', label: '⚗️ Sulphur-3 W4A8', tag: 'Quant 11 GB', note: 'Sulphur-3 w4a8 lower-VRAM quant (~11 GB, 48GB worker) — lagere precisie, volle stappen (20)' },
   { value: 'official', label: '🎬 Officieel', tag: 'Comfy-Org', note: 'Originele MiniMax-H3 weights, 20 stappen' },
 ]
 
@@ -2210,7 +2212,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
                   </>
                 ) : (
                   <p style={{ fontSize: '0.8rem', opacity: 0.75, margin: 0 }}>
-                    Lokaal draait altijd de officiële weights — kies de cloud-variant voor Eros/DaSiWa.
+                    Lokaal draait altijd de officiële weights — kies een cloud-variant voor community-finetunes.
                   </p>
                 )}
               </div>

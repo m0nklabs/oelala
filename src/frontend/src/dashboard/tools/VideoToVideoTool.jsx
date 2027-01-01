@@ -245,6 +245,7 @@ const QUALITY_MODES = [
   // checkpoint for "official" and swaps to the variant checkpoint for
   // community finetunes (Eros Ref/Raw are the REF2VA NSFW finetunes); all are
   // downloaded on demand by the cloud worker.
+  // Sulphur-3 is FL2VA-only (s3_ref2va is untrained) and deliberately absent.
 const H3_VARIANTS = [
   { value: 'eros_int8_turbo', label: '🔥 Eros v1.0 Ref', tag: 'Turbo ref2va', note: 'H3 Eros Max v1.0 Ref2VA Orthfix Turbo int8 (~20 GB) — NSFW finetune trained for reference inputs' },
   { value: 'eros_int8', label: '🔥 Eros v1.0 Raw', tag: 'Non-turbo', note: 'H3 Eros Max v1.0 Raw Ref2VA int8 (~20 GB) — NSFW non-turbo, full steps' },

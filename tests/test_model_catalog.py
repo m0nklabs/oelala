@@ -86,6 +86,8 @@ def test_h3_r2v_workflow_models_are_registered_and_cataloged(
     }
     official_r2v_checkpoint = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
     for variant, spec in MINIMAX_H3_VARIANTS.items():
+        if not spec.get("supports_r2v", True):
+            continue
         expected_checkpoint = (
             official_r2v_checkpoint if variant == "official" else spec["checkpoint"]
         )
@@ -121,6 +123,44 @@ def test_h3_r2v_workflow_models_are_registered_and_cataloged(
                     )
 
 
+def test_h3_fl2va_workflow_models_are_registered_and_cataloged(
+    by_filename, handler_module
+):
+    """Every cloud T2V/I2V variant must load a file the worker registry and catalog know."""
+    from comfyui_client import ComfyUIClient, MINIMAX_H3_VARIANTS
+
+    client = ComfyUIClient()
+    registry = {m["filename"]: m["target_dir"] for m in handler_module.MINIMAX_H3_MODELS}
+    for variant, spec in MINIMAX_H3_VARIANTS.items():
+        workflow = client.build_cloud_minimax_h3_t2v_workflow(
+            prompt="test",
+            aspect_ratio="16:9",
+            megapixels=0.4,
+            num_frames=124,
+            seed=42,
+            quality_mode="full",
+            model_variant=variant,
+        )
+        filename = workflow["1"]["inputs"]["unet_name"]
+        assert filename == spec["checkpoint"], f"variant '{variant}' checkpoint mismatch"
+        assert registry.get(filename) == "diffusion_models", (
+            f"T2V variant '{variant}' checkpoint not in worker registry: {filename}"
+        )
+        assert filename in by_filename, f"T2V model not in catalog: {filename}"
+
+        i2v = client.build_cloud_minimax_h3_i2v_workflow(
+            image_name="input.png",
+            prompt="test",
+            aspect_ratio="16:9",
+            megapixels=0.4,
+            num_frames=124,
+            seed=42,
+            quality_mode="full",
+            model_variant=variant,
+        )
+        assert i2v["1"]["inputs"]["unet_name"] == spec["checkpoint"]
+
+
 def test_h3_variant_checkpoints_are_cataloged(by_filename):
     from comfyui_client import MINIMAX_H3_VARIANTS
 
@@ -147,3 +187,25 @@ def test_eros_checkpoints_keep_upstream_names(by_filename):
             "civitai" in str(key).lower() or "civitai" in str(value).lower()
             for key, value in sources.items()
         ), f"{filename}: no Civitai source recorded"
+
+
+def test_sulphur_checkpoints_are_cataloged_with_upstream_source(by_filename):
+    for filename, hf_path, size_gb, quantization in (
+        ("s3.safetensors", "s3.safetensors", 40.23, "unknown"),
+        (
+            "s3_w4a8.safetensors",
+            "quantized/s3_w4a8.safetensors",
+            11.43,
+            "w4a8",
+        ),
+    ):
+        entry = by_filename.get(filename)
+        assert entry, f"{filename} missing from catalog"
+        assert entry["family"] == "minimax_h3"
+        assert entry["size_gb"] == size_gb
+        assert entry["quantization"] == quantization
+        assert entry["sources"]["hf_upstream"] == {
+            "repo": "SulphurAI/Sulphur-3",
+            "path": hf_path,
+        }
+        assert entry["available_on"]["runpod_h3_worker"] == "on_demand_download"
