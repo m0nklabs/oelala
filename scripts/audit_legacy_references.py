@@ -5700,7 +5700,13 @@ def scan_units(dirs, needle: str, *, home_root=None) -> list[dict]:
 
 
 def scan_cron(
-    dirs, crontab_lines, needle: str, crontab_note: str = "", *, home_root=None
+    dirs,
+    crontab_lines,
+    needle: str,
+    crontab_note: str = "",
+    *,
+    home_root=None,
+    exclude: Path | None = None,
 ) -> list[dict]:
     """Scan cron roots (directories *or* files such as /etc/crontab) and the user crontab.
 
@@ -5708,6 +5714,10 @@ def scan_cron(
     naming an external script outside the other roots is still a scheduled dependency. System
     crontabs carry a username between the schedule and the command, and both formats accept
     macro schedules such as ``@reboot``.
+
+    ``exclude`` is the audited tree itself. A cron root that contains it (an ancestor such as
+    ``--cron-dir ~`` with ``--path ~/repo``) must not walk into the tree being deleted: every file
+    inside it that spells its own path would otherwise be reported as a live cron reference.
 
     `crontab_note` is set when the user crontab could not be READ. That is not the same as an empty
     crontab: an unreadable one is an unscanned category, and a deletion gate that reports "safe to
@@ -5737,6 +5747,13 @@ def scan_cron(
             continue
         roots.extend(expanded)
     for path in roots:
+        exclude_paths = _exclude_path_variants(path, exclude)
+
+        def excluded(candidate: Path) -> bool:
+            return any(
+                candidate == item or item in candidate.parents for item in exclude_paths
+            )
+
         path_info, path_error = _stat_or_none(path)
         if path_error is not None:
             hits.append(
@@ -5765,7 +5782,24 @@ def scan_cron(
                 }
             )
             continue
+        if excluded(path):
+            # The cron root itself is inside the tree being deleted: it disappears with the tree,
+            # so its content and any link under it (file or directory symlink) are not external
+            # dependencies.
+            continue
         if path_info is not None and stat.S_ISREG(path_info.st_mode):
+            resolved = path
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError):
+                # An unresolvable root cannot be placed against the tree; the lexical spelling
+                # decides, and scan_file reports the link/stat failure as NOT audited.
+                pass
+            if excluded(resolved):
+                # The root is outside the tree but points into it: the external link itself is a
+                # live dependency even though its target's content is not scanned.
+                hits.extend(_link_hits(path, needle))
+                continue
             hits.extend(
                 scan_file(
                     path,
@@ -5780,6 +5814,7 @@ def scan_cron(
                 scan_tree(
                     path,
                     needle,
+                    exclude=exclude,
                     cron_semantics=True,
                     seen_cron=seen_exec,
                     home_root=home_root,
@@ -6726,6 +6761,7 @@ def collect(args) -> dict:
                 args.crontab_lines,
                 needles,
                 getattr(args, "crontab_note", ""),
+                exclude=root,
             ),
             "processes": processes,
             # None means "not scanned" — reporting it as an empty list would read as "checked,
