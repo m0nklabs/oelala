@@ -23,6 +23,12 @@ Oelala is an AI media generation platform (image, video, audio) with a FastAPI b
     accepted on `/v2/*`.
   - `GET /v2/adapters` — list registered adapters and their constraints; public
     (no authentication).
+  - `GET /v2/catalog` — public read-only catalog for planning: adapters with
+    supported ops, constraints, typed parameter bounds/defaults, model variants
+    and credit cost hints; LoRA metadata (trigger words, modes, strengths,
+    sources, NSFW flags where known); model inventory (availability,
+    quantization, size). Supports `?family=` and `?role=`
+    (`all`|`adapters`|`loras`|`inventory`) filters; no authentication.
   - `POST /v2/estimate` — estimate credit cost without executing; public.
 - REST API v1 (`/api/v1/*`, API keys via `X-API-Key`):
   - `GET /api/v1/health` — public.

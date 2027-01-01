@@ -4,6 +4,7 @@ V2 Generation API — unified endpoints for all generation tools.
 Endpoints:
   POST /v2/generate   — dispatch a GenerationRequest to the correct adapter
   GET  /v2/adapters   — list all registered adapters with constraints
+  GET  /v2/catalog    — public model/workflow catalog for agent planning
   POST /v2/estimate   — estimate credit cost for a request (without executing)
 """
 
@@ -12,11 +13,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from runpod_payload_limits import PayloadTooLargeError
 
+from .catalog import CatalogResponse, CatalogRole, build_catalog
 from .types import ComputeTarget, GenerationRequest, GenerationResult
 from .registry import AdapterRegistry
 from .router import GenerationRouter
@@ -202,6 +204,48 @@ async def v2_list_adapters():
         "adapters": [a.to_dict() for a in adapters],
         "count": len(adapters),
     }
+
+
+@router.get("/catalog", response_model=CatalogResponse)
+async def v2_catalog(
+    family: Optional[str] = Query(
+        None,
+        description=(
+            "Optional model-family filter (case-insensitive; common spelling "
+            "aliases such as ltx/ltx23 are matched). Applies to adapters, LoRAs "
+            "and inventory entries."
+        ),
+    ),
+    role: Optional[CatalogRole] = Query(
+        None,
+        description=(
+            "Optional section selector: all (default), adapters, loras or "
+            "inventory. Other sections are returned empty and counts reflect "
+            "the filtered response."
+        ),
+    ),
+):
+    """
+    Read-only public model/workflow catalog for agent planning.
+
+    Derived from the registered adapters (ops, constraints, parameter
+    bounds/defaults, model variants, credit cost hints), the curated LoRA
+    registry + scanner (trigger words, strengths, modes, sources, NSFW/license
+    flags where known) and the committed model inventory (availability,
+    quantization, size). No authentication is required, no credits are charged
+    and no live ComfyUI/RunPod call is made.
+    """
+    if _registry is None:
+        raise HTTPException(status_code=503, detail="V2 API not initialized")
+    try:
+        return build_catalog(
+            _registry,
+            router=_router,
+            family=family,
+            role=role,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/estimate")

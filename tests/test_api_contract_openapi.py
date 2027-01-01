@@ -29,6 +29,7 @@ HTTP_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "tra
 REQUIRED_OPERATIONS = [
     ("post", "/v2/generate"),
     ("get", "/v2/adapters"),
+    ("get", "/v2/catalog"),
     ("post", "/v2/estimate"),
     ("get", "/webhooks"),
     ("post", "/webhooks"),
@@ -62,6 +63,7 @@ V1_STUB_OPERATIONS = [
 V2_OPERATIONS = [
     ("post", "/v2/generate"),
     ("get", "/v2/adapters"),
+    ("get", "/v2/catalog"),
     ("post", "/v2/estimate"),
 ]
 
@@ -78,6 +80,7 @@ WEBHOOK_OPERATIONS = [
 
 PUBLIC_OPERATIONS = [
     ("get", "/v2/adapters"),
+    ("get", "/v2/catalog"),
     ("post", "/v2/estimate"),
     ("get", "/api/v1/health"),
     ("get", "/health"),
@@ -370,6 +373,11 @@ def test_v2_generate_documents_truthful_error_responses(spec):
 
     assert "200" in spec["paths"]["/v2/adapters"]["get"]["responses"]
     assert "503" in spec["paths"]["/v2/adapters"]["get"]["responses"]
+    catalog_responses = spec["paths"]["/v2/catalog"]["get"]["responses"]
+    for status in ("200", "422", "503"):
+        assert status in catalog_responses, (
+            f"GET /v2/catalog is missing documented response {status}"
+        )
     estimate_responses = spec["paths"]["/v2/estimate"]["post"]["responses"]
     for status in ("200", "400", "422", "503"):
         assert status in estimate_responses, (
@@ -486,6 +494,7 @@ def test_llms_txt_returns_markdown_agent_index(client):
     for needle in (
         "POST /v2/generate",
         "GET /v2/adapters",
+        "GET /v2/catalog",
         "POST /v2/estimate",
         "GET /webhooks",
         "/webhooks/events/types",

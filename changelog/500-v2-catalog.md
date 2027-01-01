@@ -1,0 +1,8 @@
+### Added
+- Public read-only `GET /v2/catalog` for agent planning, derived from the same sources of truth as the existing V2 surface: registered adapters (supported ops, input/output types, constraints, typed parameter bounds/defaults, `MINIMAX_H3_VARIANTS` model variants, credit cost hints and deprecation status), curated LoRA metadata from `docs/lora_registry.yaml` merged with the runtime scanner (paths, display names, base-model families, modes, trigger words/mode/examples, recommended strengths/ranges, sources/Civitai ids, NSFW flags where known, availability/quantization/size) and the committed `docs/model_catalog.yaml` model inventory (230 entries).
+- Optional `?family=` (case-insensitive, aliases such as `ltx`/`ltx23` and `wan2.2`/`wan22` matched across all sections) and `?role=` (`all`|`adapters`|`loras`|`inventory`) query filters; an invalid role returns 422.
+- `src/backend/generation/catalog.py` with the typed `CatalogResponse`/`Catalog*` models, mtime-cached inventory reads and the shared scanner TTL cache; the builder never probes live ComfyUI/RunPod and exposes no host paths, addresses or secrets.
+- Contract tests in `tests/test_v2_catalog.py` pinning the response shape, known adapters/variants/LoRAs/inventory entries, credit-hint parity with `POST /v2/estimate`, filters, no-auth behaviour, deterministic output and safe data exposure.
+
+### Changed
+- `/llms.txt`, `docs/API_CONTRACT.md` and the hand-maintained `sdk/openapi.json` now document `GET /v2/catalog` (public, no security requirement) and its response schemas; the OpenAPI contract tests cover the new operation.
