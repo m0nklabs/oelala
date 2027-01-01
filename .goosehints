@@ -528,6 +528,13 @@ When touching an area, read its detail-skill:
   handler itself; tests need `TestClient(..., raise_server_exceptions=False)` to inspect that
   response. Evidence: PR #481, issue #480.
 
+- **LoRA registry additions are YAML-only**: a new `docs/lora_registry.yaml` entry does not
+  require regenerating `docs/model_catalog.yaml` / `docs/MODEL_CATALOG.md` —
+  `tests/test_model_catalog.py` checks only worker/H3 checkpoint catalog coverage and never
+  reads the registry, no CI workflow runs `build_model_catalog.py --check`, and the previous
+  MiniMax-H3 LoRA addition (commit `3047838`) also touched only the YAML. Evidence: issue #485,
+  PR #489.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
