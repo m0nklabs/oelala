@@ -12,13 +12,16 @@ Handles:
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
+import socket
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -57,6 +60,181 @@ MAX_ATTEMPTS = len(RETRY_DELAYS) + 1  # Initial attempt + retries
 
 # HTTP timeout for webhook delivery
 DELIVERY_TIMEOUT = 10.0  # seconds
+
+# Webhook target safety rules (issue #472).
+WEBHOOK_ALLOWED_SCHEMES = frozenset({"http", "https"})
+# Well-known local/mDNS names rejected before DNS; subdomains of *.localhost
+# and *.local are rejected by suffix, including trailing-dot FQDNs.
+WEBHOOK_LOCAL_HOSTNAMES = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "local",
+    }
+)
+WEBHOOK_LOCAL_HOSTNAME_SUFFIXES = (".localhost", ".local")
+WEBHOOK_DNS_TIMEOUT = 5.0  # seconds
+
+
+def _has_unsafe_url_chars(value: str) -> bool:
+    """Return True when a URL contains whitespace or control characters."""
+    return any(
+        ch.isspace() or ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value
+    )
+
+
+def _is_public_ip(
+    ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address],
+) -> bool:
+    """Return True only for globally routable unicast IP addresses.
+
+    Rejects private, loopback, link-local, multicast, unspecified, reserved and
+    non-global (shared, documentation, benchmarking, ...) addresses for IPv4
+    and IPv6. IPv6 site-local (fec0::/10) and IPv4-mapped IPv6
+    (::ffff:a.b.c.d) are also rejected; the mapped address is classified by
+    its embedded IPv4 address. ``ipaddress.is_global`` alone is not enough:
+    multicast (e.g. 224.0.0.1, ff02::1) reports ``is_global == True`` and is
+    rejected explicitly.
+    """
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_public_ip(ip.ipv4_mapped)
+        if ip.is_site_local:
+            return False
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_unspecified
+        or ip.is_reserved
+        or not ip.is_global
+    )
+
+
+def validate_webhook_url(url: str) -> str:
+    """Validate a webhook target URL without performing DNS resolution.
+
+    Rejects non-http(s) schemes, missing hostnames, whitespace/control
+    characters, invalid ports (including explicit empty ports and port 0),
+    local hostnames (``localhost``, ``*.localhost``, ``*.local``,
+    ``localhost.localdomain``, ``ip6-localhost``, ``ip6-loopback``, ``local``)
+    and literal non-public IP addresses (see ``_is_public_ip``), including
+    bracketed IPv6 and IPv4-mapped IPv6 literals.
+
+    Hostnames that pass this syntax/IP check are resolved again at delivery
+    time by ``check_webhook_delivery_target`` because they can resolve to a
+    non-public address or be rebound between creation and delivery.
+    """
+    if not isinstance(url, str) or not url:
+        raise ValueError("Webhook URL must be a non-empty string")
+    if _has_unsafe_url_chars(url):
+        raise ValueError(
+            "Webhook URL must not contain whitespace or control characters"
+        )
+    try:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Webhook URL is malformed") from None
+    if scheme not in WEBHOOK_ALLOWED_SCHEMES:
+        raise ValueError("Webhook URL must use http:// or https://")
+    if not hostname:
+        raise ValueError("Webhook URL must include a hostname")
+    authority = parsed.netloc.rsplit("@", 1)[-1]
+    if (port is None and authority.endswith(":")) or (
+        port is not None and not (1 <= port <= 65535)
+    ):
+        raise ValueError("Webhook URL has an invalid port")
+    host = hostname.rstrip(".").lower()
+    if not host:
+        raise ValueError("Webhook URL must include a hostname")
+    if host in WEBHOOK_LOCAL_HOSTNAMES or host.endswith(
+        WEBHOOK_LOCAL_HOSTNAME_SUFFIXES
+    ):
+        raise ValueError(f"Webhook URL host {host!r} is local and not allowed")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and not _is_public_ip(ip):
+        raise ValueError(f"Webhook URL host {host!r} is not a public address")
+    return url
+
+
+def redact_webhook_url_for_log(url: Any) -> str:
+    """Return scheme://host[:port] for logs, dropping userinfo/path/query."""
+    try:
+        parsed = urlsplit(str(url or ""))
+        host = parsed.hostname
+        if not host:
+            return "<invalid-url>"
+        if ":" in host:
+            host = f"[{host}]"
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        return f"{parsed.scheme or '?'}://{host}" + (f":{port}" if port else "")
+    except Exception:
+        return "<invalid-url>"
+
+
+def _redact_exception_text(exc: Exception, url: str) -> str:
+    """Remove a full webhook URL (which may carry tokens) from error text."""
+    text = str(exc)
+    if url:
+        text = text.replace(url, redact_webhook_url_for_log(url))
+    return text
+
+
+async def check_webhook_delivery_target(url: str) -> Optional[str]:
+    """Return None when a webhook URL is safe to POST to, else a block reason.
+
+    Re-runs the syntax/literal-IP checks and resolves the hostname with
+    ``socket.getaddrinfo`` in a worker thread. If ANY resolved address is not
+    globally routable, DNS resolution fails, times out, or returns no usable
+    address, the target is blocked (fail closed). This helper never raises for
+    invalid targets or DNS failures; callers must treat a non-None reason as a
+    failed delivery.
+
+    Residual DNS-rebinding window: this check runs immediately before the HTTP
+    request, but httpx resolves the hostname again when connecting. Pinning the
+    connection to the checked address is intentionally out of scope (#472).
+    """
+    try:
+        validate_webhook_url(url)
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        return str(exc)
+
+    try:
+        infos = await asyncio.wait_for(
+            asyncio.to_thread(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM),
+            timeout=WEBHOOK_DNS_TIMEOUT,
+        )
+    except Exception as exc:
+        return f"DNS resolution failed for host {host!r}: {exc}"
+    if not infos:
+        return f"DNS resolution returned no addresses for host {host!r}"
+
+    try:
+        for info in infos:
+            address = info[4][0]
+            if "%" in address:
+                address = address.split("%", 1)[0]
+            ip = ipaddress.ip_address(address)
+            if not _is_public_ip(ip):
+                return f"host {host!r} resolves to non-public address {ip}"
+    except Exception:
+        return f"DNS resolution returned an invalid address for host {host!r}"
+    return None
 
 
 class WebhookPayload:
@@ -232,6 +410,13 @@ class WebhookService:
         """
         Deliver a webhook with HMAC signing.
 
+        The target URL is SSRF-checked (syntax, literal IP, local names) and its
+        hostname resolved before every attempt; non-public resolutions and DNS
+        failures return a failed delivery result without sending a request.
+        Redirects are not followed, so a validated target cannot bounce to an
+        internal address. Failures are logged and returned (never raised) so
+        triggers and retries stay non-fatal.
+
         Args:
             webhook: Webhook configuration
             payload: Payload to deliver
@@ -245,6 +430,42 @@ class WebhookService:
         url = webhook["url"]
         secret = webhook["secret"]
         custom_headers = webhook.get("headers") or {}
+        log_url = redact_webhook_url_for_log(url)
+
+        result = {
+            "webhook_id": webhook_id,
+            "event_type": payload.event_type,
+            "event_id": payload.event_id,
+            "attempt": attempt,
+            "status": "pending",
+            "response_status": None,
+            "response_body": None,
+            "response_time_ms": None,
+            "error_message": None,
+        }
+
+        start_time = time.time()
+
+        # Validate before signing/sending: covers pre-existing rows, retries
+        # and test_webhook because they all deliver through this method. A
+        # blocked target or DNS failure is a logged failed delivery, never an
+        # exception to the trigger caller.
+        block_reason = await check_webhook_delivery_target(url)
+        if block_reason is not None:
+            result["response_time_ms"] = int((time.time() - start_time) * 1000)
+            result["status"] = "failed"
+            result["error_message"] = f"Blocked webhook delivery: {block_reason}"
+            logger.warning(
+                f"🚫 Webhook delivery blocked: {webhook_id} -> {log_url}: {block_reason}"
+            )
+            await self._log_delivery(
+                webhook_id=webhook_id,
+                delivery_id=delivery_id,
+                payload=payload,
+                result=result,
+                attempt=attempt,
+            )
+            return result
 
         # Generate JSON payload
         payload_json = payload.to_json()
@@ -261,22 +482,10 @@ class WebhookService:
             **custom_headers,
         }
 
-        result = {
-            "webhook_id": webhook_id,
-            "event_type": payload.event_type,
-            "event_id": payload.event_id,
-            "attempt": attempt,
-            "status": "pending",
-            "response_status": None,
-            "response_body": None,
-            "response_time_ms": None,
-            "error_message": None,
-        }
-
-        start_time = time.time()
-
         try:
-            async with httpx.AsyncClient() as client:
+            # httpx defaults to follow_redirects=False; pin it explicitly so a
+            # redirect can never retarget the validated URL to an internal host.
+            async with httpx.AsyncClient(follow_redirects=False) as client:
                 resp = await client.post(
                     url,
                     content=payload_json,
@@ -295,14 +504,14 @@ class WebhookService:
                 if 200 <= resp.status_code < 300:
                     result["status"] = "success"
                     logger.info(
-                        f"✅ Webhook delivered: {webhook_id} -> {url} "
+                        f"✅ Webhook delivered: {webhook_id} -> {log_url} "
                         f"(status={resp.status_code}, time={result['response_time_ms']}ms)"
                     )
                 else:
                     result["status"] = "failed"
                     result["error_message"] = f"HTTP {resp.status_code}: {body}"
                     logger.warning(
-                        f"⚠️ Webhook delivery failed: {webhook_id} -> {url} "
+                        f"⚠️ Webhook delivery failed: {webhook_id} -> {log_url} "
                         f"(status={resp.status_code})"
                     )
 
@@ -310,19 +519,23 @@ class WebhookService:
             result["response_time_ms"] = int((time.time() - start_time) * 1000)
             result["status"] = "failed"
             result["error_message"] = f"Timeout after {DELIVERY_TIMEOUT}s"
-            logger.warning(f"⏱️ Webhook timeout: {webhook_id} -> {url}")
+            logger.warning(f"⏱️ Webhook timeout: {webhook_id} -> {log_url}")
 
         except httpx.RequestError as e:
             result["response_time_ms"] = int((time.time() - start_time) * 1000)
             result["status"] = "failed"
-            result["error_message"] = f"Connection error: {str(e)}"
-            logger.warning(f"🔌 Webhook connection error: {webhook_id} -> {url}: {e}")
+            error_text = _redact_exception_text(e, url)
+            result["error_message"] = f"Connection error: {error_text}"
+            logger.warning(
+                f"🔌 Webhook connection error: {webhook_id} -> {log_url}: {error_text}"
+            )
 
         except Exception as e:
             result["response_time_ms"] = int((time.time() - start_time) * 1000)
             result["status"] = "failed"
-            result["error_message"] = f"Unexpected error: {str(e)}"
-            logger.error(f"❌ Webhook error: {webhook_id} -> {url}: {e}")
+            error_text = _redact_exception_text(e, url)
+            result["error_message"] = f"Unexpected error: {error_text}"
+            logger.error(f"❌ Webhook error: {webhook_id} -> {log_url}: {error_text}")
 
         # Log delivery to database
         await self._log_delivery(
@@ -571,7 +784,8 @@ class WebhookService:
                 event_id=stored_payload["event_id"],
             )
 
-            # Attempt delivery
+            # Attempt delivery; deliver_webhook re-validates the target so a
+            # retry of a pre-existing row cannot bypass the SSRF/DNS check.
             await self.deliver_webhook(
                 webhook=webhook,
                 payload=payload,
