@@ -1,8 +1,7 @@
 """
-Video Upscale adapter — Lanczos, RealESRGAN, or SeedVR2 via ComfyUI.
+Video Upscale adapter — Lanczos or RealESRGAN via ComfyUI.
 
-Multiple preset modes: fast (lanczos fallback), balanced (RealESRGAN),
-quality (SeedVR2 — graph not wired to the core SeedVR2 nodes yet, see #490).
+Multiple preset modes: fast (lanczos fallback), balanced (RealESRGAN).
 """
 
 from __future__ import annotations
@@ -27,7 +26,6 @@ logger = logging.getLogger(__name__)
 
 # Credit costs by upscale model
 UPSCALE_CREDITS = {
-    "seedvr2": 10,
     "realesrgan": 5,
     "lanczos": 2,
     "bicubic": 2,
@@ -37,17 +35,8 @@ UPSCALE_CREDITS = {
 # ComfyUI/models/upscale_models on the local server.
 UPSCALE_MODELS = {
     "realesrgan": "RealESRGAN_x4plus.pth",
-    "seedvr2": "seedvr2.pth",
 }
 DEFAULT_UPSCALE_MODEL = "RealESRGAN_x4plus.pth"
-
-# SeedVR2 has its own core graph (comfy_extras/nodes_seedvr.py); the quality
-# preset is not wired to it yet, so fail fast instead of queueing a prompt that
-# ComfyUI would reject (tracked in issue #490).
-SEEDVR2_UNAVAILABLE_MESSAGE = (
-    "The quality/SeedVR2 video upscale preset is not available yet; "
-    "use the fast or balanced preset."
-)
 
 
 class VideoUpscaleAdapter(GenerationAdapter):
@@ -57,7 +46,6 @@ class VideoUpscaleAdapter(GenerationAdapter):
     Presets override model selection:
     - fast: Lanczos (2 credits)
     - balanced: RealESRGAN (5 credits)
-    - quality: SeedVR2 (10 credits) — not wired yet, fails before queueing
     """
 
     name = "local-upscale-video"
@@ -84,8 +72,6 @@ class VideoUpscaleAdapter(GenerationAdapter):
         preset = req.upscale_preset
         if preset == "fast":
             return "lanczos"
-        elif preset == "quality":
-            return "seedvr2"
         elif preset == "balanced":
             return "realesrgan"
         return req.upscale_model or "lanczos"
@@ -171,8 +157,6 @@ class VideoUpscaleAdapter(GenerationAdapter):
 
         client = self._get_comfyui()
         model = self._resolve_model(req)
-        if model == "seedvr2":
-            raise ValueError(SEEDVR2_UNAVAILABLE_MESSAGE)
 
         workflow = self.build_workflow(req)
         try:

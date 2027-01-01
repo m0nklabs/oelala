@@ -554,6 +554,16 @@ When touching an area, read its detail-skill:
   `format.codec.encoding.crf`). Upscale model filenames in `UPSCALE_MODELS` must match the
   installed `models/upscale_models` files. Evidence: issue #486.
 
+- **Local ComfyUI core SeedVR2 nodes**: ComfyUI 0.47 core ships `SeedVR2Preprocess`,
+  `SeedVR2Conditioning`, `SeedVR2TemporalChunk`, `SeedVR2TemporalMerge` and
+  `SeedVR2PostProcessing` (the official `blueprints/Upscale Video (SeedVR2 3B Int8).json` has
+  the full chain), but core loading goes through `UNETLoader` (`models/diffusion_models` /
+  `models/unet`) and `VAELoader` (`models/vae`). The host's SeedVR2 files live in
+  `models/SEEDVR2/` (not scanned by any core loader) and the old
+  `ComfyUI-SeedVR2_VideoUpscaler` custom pack is not installed, so the video-upscale
+  `quality`/SeedVR2 preset was removed (issue #490). Re-add it only after the models are visible
+  to the core loaders and the graph has been verified against live ComfyUI. Evidence: issue #490.
+
 - **LoRA registry additions are YAML-only**: a new `docs/lora_registry.yaml` entry does not
   require regenerating `docs/model_catalog.yaml` / `docs/MODEL_CATALOG.md` —
   `tests/test_model_catalog.py` checks only worker/H3 checkpoint catalog coverage and never

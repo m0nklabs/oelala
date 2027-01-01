@@ -172,7 +172,7 @@ class GenerationRequest(BaseModel):
     upscale_model: Optional[str] = None
     upscale_scale: float = 4.0
     face_enhance: bool = False
-    upscale_preset: Optional[str] = None  # "fast", "balanced", "quality"
+    upscale_preset: Optional[str] = None  # "fast", "balanced"
     # Interpolation
     interpolation_mode: Optional[str] = None  # "fps", "slowmo"
     target_fps: Optional[int] = None

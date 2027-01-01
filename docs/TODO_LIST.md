@@ -84,7 +84,7 @@ The main functionality is complete! All MEGA issues for core features are done:
 ### 🔴 High Priority
 | Issue | Title | Labels | Notes |
 |-------|-------|--------|-------|
-| #51 | Video upscaling (480p → 4K) | frontend, backend | ✅ Closed — All 3 presets working (lanczos/ESRGAN/SeedVR2) |
+| #51 | Video upscaling (480p → 4K) | frontend, backend | ✅ Closed — fast/balanced presets working; quality/SeedVR2 preset removed (#490) |
 
 > **Note**: All GitHub issues (#29-70, #51) have been closed. No open issues remain in m0nklabs/oelala.
 
