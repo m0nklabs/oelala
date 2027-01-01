@@ -2,23 +2,31 @@
 
 ## Overview
 
-This document summarizes the implementation of the public REST API v1 for Oelala, enabling programmatic access to AI generation services.
+This document summarizes the current state of the public REST API v1 for Oelala.
 
-## Objectives Completed
+> **Status note (issue #456):** API key authentication, API key management,
+> `GET /api/v1/health` and `GET /api/v1/credits` are implemented. The generation,
+> job-status and result-download endpoints are **not implemented**: authenticated
+> requests return HTTP 501 and **no credits are checked or deducted**. Earlier
+> revisions of this document described the generation/status/download skeleton as
+> implemented; that was incorrect.
 
-All requirements from issue #45 have been implemented:
+## Objectives
 
-✅ API versioning (`/api/v1/`)
-✅ Generation endpoint
-✅ Status polling endpoint
-✅ Download results endpoint
-✅ API key validation middleware
+The original plan (issue #45) covered the pieces below. Current status is marked
+per item:
 
-Plus additional features:
-- Credits balance endpoint
-- Comprehensive API key management
-- Full documentation
-- Test coverage
+✅ API versioning (`/api/v1/`) — implemented
+❌ Generation endpoint (`POST /api/v1/generate`) — not implemented (501 stub, no billing)
+❌ Status polling endpoint (`GET /api/v1/jobs/{id}`) — not implemented (501 stub)
+❌ Download results endpoint (`GET /api/v1/jobs/{id}/download`) — not implemented (501 stub)
+✅ API key validation dependency — implemented (`api_key_auth.py`)
+
+Plus these implemented additions:
+- Credits balance endpoint (`GET /api/v1/credits`)
+- API key management (`/api/keys`, JWT-authenticated)
+- API v1 reference documentation (`docs/API_v1.md`)
+- Tests covering auth, health, credits and the 501 stub contract
 
 ## Architecture
 
@@ -40,13 +48,16 @@ Client Request
     Endpoint handler
 ```
 
+Missing or invalid keys return 401 before the handler runs. The handler for the
+three unimplemented endpoints then raises HTTP 501 (generation does so before any
+credit logic).
+
 ### Database Schema
 
 **Table: api_keys**
 ```sql
 - id (UUID, PK)
 - user_id (UUID, FK to auth.users)
-- name (text)
 - key_hash (text, unique) -- SHA-256
 - key_prefix (text) -- First 15 chars for display
 - is_active (boolean)
@@ -64,66 +75,64 @@ Client Request
 - Updates usage stats
 - Returns user_id and key_id
 
-## Files Created
+## Files
 
 ### Backend Modules
-1. **src/backend/api_key_auth.py** (166 lines)
+1. **src/backend/api_key_auth.py**
    - API key generation with SHA-256 hashing
    - Key validation against database
    - FastAPI dependency for authentication
    - Helper functions for key management
 
-2. **src/backend/api_v1.py** (303 lines)
+2. **src/backend/api_v1.py**
    - REST API endpoints under `/api/v1/`
-   - Generation, status, download, credits endpoints
-   - Pydantic models for requests/responses
-   - Credits integration
+   - Implemented: health check, credits balance
+   - Not implemented: generation, job status, download (HTTP 501 before any credit
+     check/deduct; request models remain for schema validation)
+   - Pydantic models for the generation request and credits response
 
-3. **src/backend/api_keys_management.py** (373 lines)
+3. **src/backend/api_keys_management.py**
    - CRUD operations for API keys
    - JWT-authenticated endpoints under `/api/keys/`
    - Create, list, update, delete operations
 
 ### Database
-4. **src/backend/migrations/004_api_keys.sql** (114 lines)
+4. **src/backend/migrations/004_api_keys.sql**
    - Table creation with RLS policies
    - validate_api_key() function
    - Indexes for performance
    - Grants for authenticated/service roles
 
 ### Tests
-5. **tests/test_api_key_auth.py** (247 lines)
-   - 13 unit tests covering:
+5. **tests/test_api_key_auth.py**
+   - Unit tests covering:
      - Key generation uniqueness
      - Hashing consistency
      - Database validation
      - User extraction
      - Format validation
-   - All tests passing ✅
 
-6. **tests/test_api_v1.py** (324 lines)
-   - Tests for all API endpoints
-   - Mock-based testing
-   - Authentication validation
-   - Parameter validation
+6. **tests/test_api_v1.py**
+   - Health check and debug logging coverage
+   - Credits balance coverage (including configuration error handling)
+   - API-key authentication (401 for missing/invalid keys on all v1 endpoints)
+   - HTTP 501 stub assertions for generation, job status and download
+   - Assertions that `check_credits`/`deduct_credits` are never called for the stubs
+   - OpenAPI contract checks: documented paths/methods exist in FastAPI routes and
+     the three stubs document 501
 
-7. **tests/smoke_test_api_v1.py** (144 lines)
-   - Quick smoke tests for basic functionality
-   - No auth required
-   - Environment variable support
+7. **tests/smoke_test_api_v1.py**
+   - Optional manually-run smoke test against a live server
+   - Health and 401 checks only; no generation or job assertions
 
 ### Documentation
-8. **docs/API_v1.md** (296 lines)
-   - Complete API reference
-   - Authentication guide
-   - Endpoint documentation
-   - Example workflows
-   - Error handling guide
+8. **docs/API_v1.md**
+   - API reference, authentication guide, error codes and current status
+   - Generation/job/download marked as not implemented (501) with non-executable
+     planned examples
 
-9. **changelog/rest-api-v1-public-access.md** (45 lines)
-   - Feature changelog
-   - Security details
-   - Integration notes
+9. **changelog/456-api-v1-stub-501.md**
+   - Change note for the truthful 501 contract and billing fix
 
 ## API Endpoints
 
@@ -131,10 +140,10 @@ Client Request
 
 | Method | Endpoint | Description | Status |
 |--------|----------|-------------|--------|
-| GET | `/api/v1/health` | Health check | ✅ Complete |
-| POST | `/api/v1/generate` | Generate image/video | ⚠️ Skeleton |
-| GET | `/api/v1/jobs/{id}` | Get job status | ⚠️ Skeleton |
-| GET | `/api/v1/jobs/{id}/download` | Download result | ⚠️ Skeleton |
+| GET | `/api/v1/health` | Health check (no auth) | ✅ Complete |
+| POST | `/api/v1/generate` | Generate image/video | ❌ Not implemented — 501, no credits charged |
+| GET | `/api/v1/jobs/{id}` | Get job status | ❌ Not implemented — 501 |
+| GET | `/api/v1/jobs/{id}/download` | Download result | ❌ Not implemented — 501 |
 | GET | `/api/v1/credits` | Get credit balance | ✅ Complete |
 
 ### API Key Management (JWT auth)
@@ -149,7 +158,8 @@ Client Request
 
 **Legend:**
 - ✅ Complete: Fully functional
-- ⚠️ Skeleton: API structure in place, TODO items for full implementation
+- ❌ Not implemented: Placeholder returns HTTP 501 for authenticated requests; no
+  job is created and no credits are checked or deducted
 
 ## Implementation Status
 
@@ -169,11 +179,10 @@ Client Request
    - Delete keys
    - Full CRUD operations
 
-3. **Credits Integration**
-   - Credit balance checking
-   - Credit validation before generation
-   - Automatic deduction
-   - Reuses existing credits system
+3. **Credits Balance Endpoint**
+   - `GET /api/v1/credits` reads the balance through the existing credits system
+   - Configuration errors surface as 503
+   - The v1 generation stub does not check or deduct credits
 
 4. **Security**
    - SHA-256 hashed keys
@@ -183,19 +192,19 @@ Client Request
    - Secure database functions
 
 5. **Testing**
-   - 13 unit tests (all passing)
-   - Smoke tests
+   - Unit tests for API key auth and API v1 endpoints
    - Mock-based testing
+   - OpenAPI contract checks
 
 6. **Documentation**
-   - Complete API guide
-   - Usage examples
-   - Workflows
-   - Changelog
+   - API reference with explicit implemented vs not-implemented status
+   - Error responses and working credits example
+   - Changelog fragment
 
-### ⚠️ Incomplete Features (Future Work)
+### ❌ Not Implemented (Future Work)
 
-The following features have TODO markers in the code:
+The generation, job-status and download endpoints return HTTP 501. Implementing
+them needs:
 
 1. **Job Storage & Tracking**
    - Database table for jobs
@@ -212,15 +221,20 @@ The following features have TODO markers in the code:
    - Serve downloads
    - Cleanup old files
 
-4. **Rate Limiting**
+4. **Billing for v1 requests**
+   - Credit checks and deductions must happen only after a real job is queued
+     (the current stub returns 501 before any billing)
+
+5. **Rate Limiting**
    - Per-API-key limits
    - Global rate limits
    - Quota management
 
-5. **Webhooks**
-   - Job completion notifications
-   - Webhook registration
-   - Retry logic
+**Webhooks:** webhook management and delivery already exist outside v1
+(`src/backend/webhooks_api.py` under `/webhooks/*` and `webhook_service.py` with
+HMAC-signed deliveries and retry logic). They are **not** a future feature. However,
+because v1 generation never creates jobs, v1 job lifecycle events (`job.queued`,
+`job.completed`, ...) are not emitted for v1 requests until job tracking exists.
 
 ## Security Measures
 
@@ -237,50 +251,49 @@ The following features have TODO markers in the code:
    - Atomic validation function
 
 3. **Credit Protection**
-   - Credits deducted before job execution
-   - Prevents abuse from incomplete jobs
-   - Transaction logging
+   - The v1 generation stub returns 501 before any credit check or deduction, so
+     an authenticated stub call can never charge the user
+   - Implemented generation paths elsewhere in the app keep their existing
+     credit handling
 
 4. **Authentication**
    - API keys for programmatic access
-   - JWT tokens for web dashboard
+   - JWT tokens for web dashboard and `/api/keys` management
    - Both integrate with same User model
 
 ## Testing Coverage
 
-### Unit Tests (13 tests)
-- Key generation
-- Key hashing
-- Database validation
-- User extraction
-- Format validation
-- Optional authentication
+### Unit Tests
+- Key generation, hashing, database validation, user extraction, format validation
+- API v1 health, credits, 401 auth behaviour, 501 stubs and no-billing assertions
+- OpenAPI spec parse/ref resolution and path↔route parity
 
-### Integration Tests
-- API endpoint authentication
-- Credit validation
-- Error handling
-- Parameter validation
-
-### Smoke Tests
+### Smoke Tests (manual)
 - Health check
 - Authentication requirements
 - Invalid key rejection
-- JWT requirements for management
+- API key management JWT requirements
 
 ## Usage Examples
 
 ### Create API Key (Web Dashboard)
 ```bash
-curl -X POST https://oelala.xyz/api/keys \
+curl -X POST https://api.oelala.xyz/api/keys \
   -H "Authorization: Bearer YOUR_JWT_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"name": "My Production App", "expires_days": 90}'
 ```
 
-### Generate Image
+### Get Credits (implemented)
 ```bash
-curl -X POST https://oelala.xyz/api/v1/generate \
+curl https://api.oelala.xyz/api/v1/credits \
+  -H "X-API-Key: oelala_your_key_here"
+```
+
+### Generate Image (planned — not executable yet)
+```bash
+# Returns HTTP 501 today; no job is queued and no credits are charged.
+curl -X POST https://api.oelala.xyz/api/v1/generate \
   -H "X-API-Key: oelala_your_key_here" \
   -H "Content-Type: application/json" \
   -d '{
@@ -291,35 +304,27 @@ curl -X POST https://oelala.xyz/api/v1/generate \
   }'
 ```
 
-### Check Status
+### Check Status (planned — not executable yet)
 ```bash
-curl https://oelala.xyz/api/v1/jobs/abc-123 \
-  -H "X-API-Key: oelala_your_key_here"
-```
-
-### Get Credits
-```bash
-curl https://oelala.xyz/api/v1/credits \
+# Returns HTTP 501 today: v1 jobs are not created or tracked.
+curl https://api.oelala.xyz/api/v1/jobs/abc-123 \
   -H "X-API-Key: oelala_your_key_here"
 ```
 
 ## Code Quality
 
-- ✅ All Python files pass syntax checks
+- ✅ Python files pass `ruff check` on the changed modules
 - ✅ Proper type hints (Pydantic models)
-- ✅ Comprehensive docstrings
-- ✅ Error handling
+- ✅ Docstrings describe the 501 contract
 - ✅ Logging with debug mode
-- ✅ Code review completed
+- ✅ Test coverage for the stub contract
 
 ## Integration with Existing System
 
-The API v1 integrates seamlessly with existing Oelala components:
-
 1. **Credits System** (`credits.py`, `credits_api.py`)
-   - Reuses CreditManager
-   - Same validation/deduction logic
-   - Shared transaction logging
+   - `GET /api/v1/credits` reuses CreditManager for balance reads
+   - Shared transaction logging remains available to implemented generation paths
+   - The v1 stubs do not call `check_credits` or `deduct_credits`
 
 2. **Authentication** (`auth.py`)
    - API keys produce same User model
@@ -327,12 +332,11 @@ The API v1 integrates seamlessly with existing Oelala components:
    - Works alongside JWT auth
 
 3. **ComfyUI Client** (`comfyui_client.py`)
-   - Ready for integration (imported)
-   - Workflow templates available
-   - Queue/status endpoints accessible
+   - Not imported or called by the v1 stub; a future implementation should queue
+     through the existing generation pipeline instead of a bespoke path
 
 4. **Main App** (`app.py`)
-   - Routers properly registered
+   - Routers registered at `/api/v1/*`, `/api/keys/*`, `/webhooks/*`
    - CORS configured
    - Middleware in place
 
@@ -360,10 +364,11 @@ Recommended for follow-up PRs:
    - Per-key quotas
    - Burst allowances
 
-5. **SDK Development**
-   - Python SDK
-   - TypeScript SDK
-   - Go SDK
+5. **SDK Retargeting**
+   - Existing SDKs live in `sdk/python` and `sdk/javascript` and currently target
+     the unimplemented v1 generation/job/download endpoints; retarget or complete
+     them once the endpoints exist
+   - No Go SDK exists
 
 6. **Monitoring**
    - API usage metrics
@@ -372,31 +377,28 @@ Recommended for follow-up PRs:
 
 ## Conclusion
 
-The REST API v1 provides a solid foundation for programmatic access to Oelala:
-
-- ✅ Complete authentication system
-- ✅ Secure API key management
-- ✅ Credits integration
-- ✅ Well-documented
-- ✅ Tested
-
-The skeleton for generation/status/download is in place with clear TODO markers for completing the implementation.
+API key authentication, API key management, the health check and the credits
+balance endpoint work today. The v1 generation, job-status and download endpoints
+are explicit HTTP 501 placeholders: they create no job, track no status and
+**never charge credits**. Those endpoints need a real implementation before clients
+or SDKs can use the v1 generation flow.
 
 ## Related Issues
 
 - Implements: #45 (API & Integrations MEGA)
+- Corrected by: #456 (API v1 stubs return 501 without charging credits)
 - Depends on: Credits system (#existing)
-- Blocks: SDK development (future)
-- Blocks: Webhook system (future)
+- Blocks: SDK retargeting (future)
+- Blocks: v1 job-lifecycle webhooks (future)
 
 ## PR Checklist
 
-- [x] Code implemented
+- [x] API key auth, key management, health and credits endpoints implemented
+- [x] Generation/job-status/download explicitly marked as 501 stubs (#456)
 - [x] Tests written and passing
-- [x] Documentation created
-- [x] Changelog added
-- [x] Code review completed
-- [x] Security review completed
+- [x] Documentation updated
+- [x] Changelog fragment added
+- [ ] Job storage, ComfyUI queueing and result download implemented (future)
 - [ ] Database migration applied (manual step)
 - [ ] Integration tests on staging (manual step)
 - [ ] User acceptance testing (future)
@@ -408,13 +410,16 @@ To deploy this feature:
 1. Apply database migration: `004_api_keys.sql`
 2. Set environment variable: `SUPABASE_SERVICE_KEY`
 3. Restart backend service
-4. Test health endpoint: `GET /api/v1/health`
+4. Test health endpoint: `GET /api/v1/health` → 200
 5. Create test API key via web dashboard
-6. Test generation endpoint with test key
+6. Confirm `POST /api/v1/generate`, `GET /api/v1/jobs/{id}` and
+   `GET /api/v1/jobs/{id}/download` return 501 with a valid key and never charge
+   credits
 
 ## Support & Documentation
 
-- **API Docs**: `/docs/API_v1.md`
-- **Database Schema**: `/src/backend/migrations/004_api_keys.sql`
+- **API Docs**: `docs/API_v1.md`
+- **OpenAPI spec**: `sdk/openapi.json` (the three v1 stubs documented with 501)
+- **Database Schema**: `src/backend/migrations/004_api_keys.sql`
 - **Examples**: See API docs for curl examples
 - **Issue Tracker**: GitHub Issues

@@ -1,11 +1,15 @@
 """
 Oelala REST API v1
 Public programmatic API for external integrations.
+
+Only ``GET /api/v1/health`` and ``GET /api/v1/credits`` are implemented. The
+generation, job-status and download endpoints are placeholders that always
+return HTTP 501: they do not queue work, and they never check or deduct
+credits.
 """
 
 import os
 import logging
-import uuid
 from typing import Optional, Literal
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, Depends, Request
@@ -13,9 +17,7 @@ from pydantic import BaseModel, Field
 
 from api_key_auth import get_api_key_user
 from auth import User
-from credits import calculate_credits, get_credit_manager, CreditConfigurationError
-from credits_api import check_credits, deduct_credits
-from comfyui_client import get_comfyui_client
+from credits import get_credit_manager, CreditConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,21 @@ def debug_log(msg: str):
     if DEBUG:
         logger.info(f"🌐 API-v1: {msg}")
 
+
+NOT_IMPLEMENTED_DETAILS = {
+    "generate": (
+        "API v1 generation is not implemented yet. The request was not queued "
+        "and no credits were charged."
+    ),
+    "job_status": (
+        "API v1 job status is not implemented yet. API v1 generation does not "
+        "create jobs, so there is no status to report."
+    ),
+    "download": (
+        "API v1 result download is not implemented yet. API v1 generation does "
+        "not create jobs, so there is no result to download."
+    ),
+}
 
 # =============================================================================
 # Pydantic Models
@@ -61,38 +78,6 @@ class GenerateRequest(BaseModel):
     image_url: Optional[str] = Field(None, description="URL of source image (for I2V)")
 
 
-class GenerateResponse(BaseModel):
-    """Response from generation endpoint."""
-
-    job_id: str = Field(..., description="Unique job identifier")
-    status: str = Field(
-        ..., description="Job status (queued, running, completed, failed)"
-    )
-    credits_used: int = Field(..., description="Credits deducted for this generation")
-    estimated_time_seconds: Optional[int] = Field(
-        None, description="Estimated completion time in seconds"
-    )
-
-
-class JobStatus(BaseModel):
-    """Job status response."""
-
-    job_id: str = Field(..., description="Job identifier")
-    status: Literal["queued", "running", "completed", "failed"] = Field(
-        ..., description="Current job status"
-    )
-    progress: Optional[int] = Field(
-        None, ge=0, le=100, description="Progress percentage"
-    )
-    created_at: str = Field(..., description="Job creation timestamp (ISO 8601)")
-    completed_at: Optional[str] = Field(None, description="Job completion timestamp")
-    error: Optional[str] = Field(None, description="Error message if failed")
-    result_url: Optional[str] = Field(
-        None, description="URL to download result (when completed)"
-    )
-    metadata: Optional[dict] = Field(None, description="Additional job metadata")
-
-
 class CreditsResponse(BaseModel):
     """Credits balance response."""
 
@@ -106,192 +91,82 @@ class CreditsResponse(BaseModel):
 # =============================================================================
 
 
-@router.post("/generate", response_model=GenerateResponse)
+@router.post(
+    "/generate",
+    status_code=501,
+    responses={501: {"description": "Endpoint not implemented"}},
+)
 async def generate(
     request: GenerateRequest,
     user: User = Depends(get_api_key_user),
 ):
     """
-    Generate image or video using AI.
+    Generate image or video using AI (not implemented).
 
-    **Authentication:** Requires API key via `X-API-Key` header.
+    **Status:** Not implemented. Returns HTTP 501 after authentication and
+    request validation. No job is created and no credits are checked or
+    deducted.
 
-    **Credit Costs:**
-    - Text-to-Image (SDXL): ~10 credits
-    - Text-to-Video (MiniMax-H3 / LTX-2.3): ~50-200 credits depending on duration
-    - Image-to-Video (MiniMax-H3 / LTX-2.3): ~50-200 credits depending on duration
+    **Authentication:** Requires API key via `X-API-Key` header. Missing or
+    invalid keys still return 401.
 
-    **Rate Limits:** TBD (per API key)
-
-    **Example:**
-    ```bash
-    curl -X POST https://oelala.xyz/api/v1/generate \\
-      -H "X-API-Key: oelala_your_key_here" \\
-      -H "Content-Type: application/json" \\
-      -d '{
-        "type": "text-to-image",
-        "prompt": "a beautiful sunset over mountains",
-        "width": 1024,
-        "height": 1024
-      }'
-    ```
+    **Request body:** Validated against `GenerateRequest` before the 501 is
+    returned, so malformed bodies still produce 422.
     """
     debug_log(
-        f"Generate request: type={request.type}, prompt={request.prompt[:50]}..., user={user.id}"
+        f"Generate request rejected (not implemented): "
+        f"type={request.type}, user={user.id}"
     )
-
-    client = get_comfyui_client()
-    if not client or not client.is_available():
-        raise HTTPException(
-            status_code=503, detail="Generation service temporarily unavailable"
-        )
-
-    # Calculate credits
-    # Validate image_url for image-to-video
-    if request.type == "image-to-video" and not request.image_url:
-        raise HTTPException(
-            status_code=400,
-            detail="image_url is required for image-to-video generation",
-        )
-
-    if request.type == "text-to-image":
-        credits_required = calculate_credits(
-            "sdxl",
-            width=request.width or 1024,
-            height=request.height or 1024,
-            steps=request.steps or 20,
-        )
-        generation_type = "T2I"
-    elif request.type in ["text-to-video", "image-to-video"]:
-        duration = request.duration_seconds or 3
-        # Live video families are MiniMax-H3 and LTX-2.3; both bill on the shared
-        # video tiers. Wan 2.2 was retired 2026-10-01.
-        credits_required = calculate_credits(
-            "video_i2v",
-            width=request.width or 512,
-            height=request.height or 512,
-            duration_seconds=duration,
-            steps=request.steps or 20,
-        )
-        generation_type = "T2V" if request.type == "text-to-video" else "I2V"
-    else:
-        raise HTTPException(status_code=400, detail=f"Unsupported type: {request.type}")
-
-    # Check and deduct credits
-    await check_credits(user, credits_required)
-
-    # Generate job ID
-    job_id = str(uuid.uuid4())
-
-    # Deduct credits
-    await deduct_credits(
-        user, credits_required, job_id, f"{generation_type} Generation"
-    )
-
-    logger.info(
-        f"🎨 API v1 generation queued: job={job_id}, type={request.type}, "
-        f"credits={credits_required}, user={user.id}"
-    )
-
-    # TODO: Implement actual job queuing and tracking
-    # This is a skeleton implementation. Future work includes:
-    # 1. Store job metadata in database (job_id, user_id, type, params, status)
-    # 2. Queue workflow to ComfyUI based on request.type:
-    #    - text-to-image: use existing T2I workflow
-    #    - text-to-video: use existing T2V workflow
-    #    - image-to-video: use existing I2V workflow
-    # 3. Map job_id to ComfyUI prompt_id for status tracking
-    # 4. Return actual estimated time based on queue position
-    # For now, we return a success response after credit deduction
-
-    return GenerateResponse(
-        job_id=job_id,
-        status="queued",
-        credits_used=credits_required,
-        estimated_time_seconds=30 if request.type == "text-to-image" else 120,
-    )
+    raise HTTPException(status_code=501, detail=NOT_IMPLEMENTED_DETAILS["generate"])
 
 
-@router.get("/jobs/{job_id}", response_model=JobStatus)
+@router.get(
+    "/jobs/{job_id}",
+    status_code=501,
+    responses={501: {"description": "Endpoint not implemented"}},
+)
 async def get_job_status(
     job_id: str,
     user: User = Depends(get_api_key_user),
 ):
     """
-    Get status of a generation job.
+    Get status of a generation job (not implemented).
 
-    **Authentication:** Requires API key via `X-API-Key` header.
+    **Status:** Not implemented. Returns HTTP 501 after authentication. API v1
+    generation does not create jobs, so there is no job to look up.
 
-    **Job Statuses:**
-    - `queued`: Job is waiting to start
-    - `running`: Job is currently processing
-    - `completed`: Job finished successfully, result ready for download
-    - `failed`: Job failed with error
-
-    **Polling:** Poll this endpoint every 5-10 seconds until status is `completed` or `failed`.
-
-    **Example:**
-    ```bash
-    curl https://oelala.xyz/api/v1/jobs/abc-123 \\
-      -H "X-API-Key: oelala_your_key_here"
-    ```
+    **Authentication:** Requires API key via `X-API-Key` header. Missing or
+    invalid keys still return 401.
     """
-    debug_log(f"Job status request: job_id={job_id}, user={user.id}")
-
-    # TODO: Implement actual job status lookup from database
-    # This is a skeleton implementation. Future work includes:
-    # 1. Look up job in database by job_id
-    # 2. Verify job belongs to requesting user
-    # 3. Check ComfyUI queue/history using prompt_id
-    # 4. Return actual status, progress, and result URLs
-    # 5. Update job status in database based on ComfyUI state
-    # For now, return 404 to avoid exposing job existence until proper
-    # ownership checks are implemented.
-
-    # Placeholder - return 404 for now to prevent information leakage
-    raise HTTPException(
-        status_code=404,
-        detail="Job not found. This endpoint is not fully implemented yet.",
+    debug_log(
+        f"Job status request rejected (not implemented): "
+        f"job_id={job_id}, user={user.id}"
     )
+    raise HTTPException(status_code=501, detail=NOT_IMPLEMENTED_DETAILS["job_status"])
 
 
-@router.get("/jobs/{job_id}/download")
+@router.get(
+    "/jobs/{job_id}/download",
+    status_code=501,
+    responses={501: {"description": "Endpoint not implemented"}},
+)
 async def download_job_result(
     job_id: str,
     user: User = Depends(get_api_key_user),
 ):
     """
-    Download the result of a completed job.
+    Download the result of a completed job (not implemented).
 
-    **Authentication:** Requires API key via `X-API-Key` header.
+    **Status:** Not implemented. Returns HTTP 501 after authentication. API v1
+    generation does not create jobs, so there is no result to download.
 
-    **Prerequisites:** Job must be in `completed` status (check with `/jobs/{job_id}` first).
-
-    **Response:** Binary file (image/png, image/jpeg, or video/mp4)
-
-    **Example:**
-    ```bash
-    curl https://oelala.xyz/api/v1/jobs/abc-123/download \\
-      -H "X-API-Key: oelala_your_key_here" \\
-      -o result.mp4
-    ```
+    **Authentication:** Requires API key via `X-API-Key` header. Missing or
+    invalid keys still return 401.
     """
-    debug_log(f"Download request: job_id={job_id}, user={user.id}")
-
-    # TODO: Implement actual file download from completed jobs
-    # This is a skeleton implementation. Future work includes:
-    # 1. Look up job in database by job_id
-    # 2. Verify job belongs to requesting user
-    # 3. Check job status is 'completed'
-    # 4. Locate output file in ComfyUI/output or generated/ directory
-    # 5. Return FileResponse with proper content type
-    # For now, we return 404 to indicate the feature needs implementation
-
-    # Placeholder - return 404 for now
-    raise HTTPException(
-        status_code=404,
-        detail="Job result not found. Check job status first with GET /jobs/{job_id}",
+    debug_log(
+        f"Download request rejected (not implemented): job_id={job_id}, user={user.id}"
     )
+    raise HTTPException(status_code=501, detail=NOT_IMPLEMENTED_DETAILS["download"])
 
 
 @router.get("/credits", response_model=CreditsResponse)
@@ -305,7 +180,7 @@ async def get_credits(
 
     **Example:**
     ```bash
-    curl https://oelala.xyz/api/v1/credits \\
+    curl https://api.oelala.xyz/api/v1/credits \\
       -H "X-API-Key: oelala_your_key_here"
     ```
     """
