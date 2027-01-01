@@ -43,9 +43,9 @@ def catalog_env(monkeypatch):
     """Isolated catalog app: deterministic compute inventory and empty scanner."""
     import generation.catalog as catalog
     import generation.compute_backends as compute_backends
+    import generation.v2_api as v2_api
     from generation.factory import create_registry
     from generation.router import GenerationRouter
-    from generation.v2_api import init_v2_api, router
 
     monkeypatch.delenv("OELALA_MODEL_CATALOG_PATH", raising=False)
     for name in list(os.environ):
@@ -60,7 +60,7 @@ def catalog_env(monkeypatch):
     compute_backends._backends = []
 
     registry = create_registry(
-        comfyui_client_fn=lambda: object(),
+        comfyui_client_fn=object,
         submit_to_runpod_fn=_fake_submit,
         face_service_mod=object(),
     )
@@ -68,13 +68,13 @@ def catalog_env(monkeypatch):
     monkeypatch.setattr(catalog, "_scanned_loras", lambda: [])
 
     gen_router = GenerationRouter(registry)
-    init_v2_api(
+    v2_api.init_v2_api(
         registry=registry,
         gen_router=gen_router,
         get_current_user=_forbidden_current_user,
     )
     app = FastAPI()
-    app.include_router(router)
+    app.include_router(v2_api.router)
     client = TestClient(app)
     yield client, registry, catalog
     compute_backends._loaded = False
