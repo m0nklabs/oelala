@@ -30,6 +30,10 @@ jobs:
       # infrastructuur blijft in de reusable workflow; weer aanzetten = deze
       # regel op true.
       enable_tier2: false
+      # Tier-1 on deepseek-1214 (operator decision 2027-01-01): this repo is one of
+      # the largest Copilot credit consumers; 1214 is the open-weights route.
+      model_tier1: openai/deepseek/deepseek-v4.1-flash-1214
+      model_tier1_label: deepseek-v4.1-flash-1214
       auto_describe: true
       auto_improve: true
       single_call_review: true  # EXPERIMENTEEL: 1 modelcall review+suggesties (fork); terugdraaien: false
