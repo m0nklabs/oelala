@@ -291,10 +291,10 @@ def _looks_like_cron_schedule(fields: list[str]) -> bool:
 #: This script names the path on its own command line, so a scan would always report itself
 #: (and the shell that started it) as a live reference. Ignoring it is not a blind spot: it ends
 #: when the audit ends.
-#: The exact script path, not the bare basename: `tail -f …/audit_legacy_references.py.log` is a
-#: real dependency on the tree and must not be exempted just because it mentions the name.
+#: The script's absolute path and bare filename. Tests use them to name the audit in synthetic
+#: process command lines; the ancestor exemption itself no longer keys off them — it inspects
+#: what the process executes (see `_ancestor_executes_path`).
 SELF_EXCLUDE = str(Path(__file__).resolve())
-#: The bare filename, used only to recognise our own *ancestors* (see CMDLINE_EXEMPT_PIDS).
 SELF_NAME = Path(SELF_EXCLUDE).name
 #: Only this process is exempt from inspection. Its parent is NOT: a supervisor that launches the
 #: audit from inside the tree being deleted is a live dependency, and excluding the parent before
@@ -309,6 +309,11 @@ def _ancestor_pids(depth: int = 6) -> set[int]:
     Those are exempt from *command-line* matching only, because they name the needle by invoking the
     audit (`… audit_legacy_references.py --path /srv/old`). Their cwd is still inspected: a shell
     sitting inside the tree being deleted is a live dependency.
+
+    The exemption does not require the ancestor's command line to name this script: a gate wrapper
+    (`sh /opt/gate.sh --path /srv/old`) forwards the path without mentioning the audit. It applies
+    only when the ancestor does not *execute* something inside the tree; see
+    `_ancestor_executes_path`.
 
     An earlier version excluded any process whose command line mentioned the script name at all,
     which also skipped `tail -f …/audit_legacy_references.py.log /srv/old/data` — a real reference.
@@ -5837,6 +5842,167 @@ def scan_cron(
     return hits
 
 
+#: Command wrappers that run another program: the executed program is later in their argv, so
+#: only that program (not the path arguments forwarded to it) is a dependency of the wrapper.
+_CMD_WRAPPERS = {
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
+    "setsid": set(),
+    "nohup": set(),
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U"},
+    "doas": {"-u", "-C"},
+}
+#: Wrappers whose command is preceded by positional operands (timeout's DURATION).
+_CMD_WRAPPER_OPERANDS = {"timeout": 1}
+_SHELL_NAMES = frozenset(
+    {"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "fish"}
+)
+#: Inline-code flags per interpreter family: the next token is code, not a path argument.
+_INLINE_CODE_FLAGS = {
+    "shell": {"-c"},
+    "python": {"-c"},
+    "perl": {"-e", "-E"},
+    "ruby": {"-e"},
+    "node": {"-e", "--eval", "-p", "--print"},
+    "php": {"-r"},
+    "lua": {"-e"},
+}
+#: Interpreter flags that take a separate value worth matching (include paths, options).
+_INTERPRETER_VALUE_FLAGS = {
+    "shell": {"-o", "--rcfile", "--init-file"},
+    "python": {"-W", "-X"},
+    "perl": {"-I", "-M", "-m"},
+    "ruby": {"-I", "-r", "-C", "-E", "-K", "-T"},
+    "node": {"-r", "--require", "--loader", "--import", "-C"},
+    "php": {"-c", "-d", "-z"},
+    "lua": {"-l"},
+}
+#: Interpreter flags whose value IS the script path (PHP's `-f script`).
+_SCRIPT_FLAGS = {"php": {"-f"}}
+
+
+def _interpreter_family(name: str) -> str | None:
+    if name in _SHELL_NAMES:
+        return "shell"
+    if name in {"python", "pythonw", "pypy", "pypy3"} or name.startswith(
+        ("python2", "python3")
+    ):
+        return "python"
+    for prefix, family in (
+        ("perl", "perl"),
+        ("ruby", "ruby"),
+        ("node", "node"),
+        ("php", "php"),
+        ("lua", "lua"),
+    ):
+        if name.startswith(prefix):
+            return family
+    return None
+
+
+def _cmdline_path(token: str, cwd: str) -> str:
+    """Resolve a command-line path token against the ancestor's cwd when it is relative."""
+    if token.startswith("/") or not cwd:
+        return token
+    return os.path.normpath(os.path.join(cwd, token))
+
+
+def _skip_command_wrapper(argv: list[str], index: int) -> int:
+    """Index of the program a wrapper such as `timeout`/`env` runs, or len(argv)."""
+    wrapper = Path(argv[index]).name
+    value_flags = _CMD_WRAPPERS[wrapper]
+    i = index + 1
+    while i < len(argv):
+        token = argv[i]
+        if token == "--":
+            i += 1
+            break
+        if token in value_flags:
+            i += 2
+            continue
+        if token.startswith("-") and token != "-":
+            i += 1
+            continue
+        if (
+            wrapper in {"env", "sudo", "doas"}
+            and "=" in token
+            and not token.startswith("=")
+        ):
+            i += 1
+            continue
+        break
+    i += _CMD_WRAPPER_OPERANDS.get(wrapper, 0)
+    return min(i, len(argv))
+
+
+def _interpreter_executed_tokens(
+    argv: list[str], index: int, family: str, cwd: str
+) -> list[str]:
+    """The script (or inline code) an interpreter runs — never a plain path argument."""
+    tokens: list[str] = []
+    inline_flags = _INLINE_CODE_FLAGS[family]
+    value_flags = _INTERPRETER_VALUE_FLAGS[family]
+    script_flags = _SCRIPT_FLAGS.get(family, set())
+    i = index + 1
+    while i < len(argv):
+        token = argv[i]
+        if token == "--":
+            i += 1
+            break
+        if token == "-" or not token.startswith("-"):
+            break
+        flag, separator, attached = token.partition("=")
+        if flag in inline_flags and not separator:
+            if i + 1 < len(argv):
+                tokens.append(argv[i + 1])
+            return tokens
+        if flag in script_flags:
+            if separator:
+                tokens.append(_cmdline_path(attached, cwd))
+            elif i + 1 < len(argv):
+                tokens.append(_cmdline_path(argv[i + 1], cwd))
+            return tokens
+        if family == "python" and flag == "-m":
+            return tokens  # a module name is not a filesystem path
+        if flag in value_flags:
+            if separator:
+                tokens.append(_cmdline_path(attached, cwd))
+                i += 1
+            else:
+                if i + 1 < len(argv):
+                    tokens.append(_cmdline_path(argv[i + 1], cwd))
+                i += 2
+            continue
+        i += 1
+    if i < len(argv):
+        tokens.append(_cmdline_path(argv[i], cwd))
+    return tokens
+
+
+def _ancestor_executes_path(argv: list[str], cwd: str, needle) -> bool:
+    """True when the ancestor runs code inside the audited tree rather than forwarding the path.
+
+    `sh /opt/gate.sh --path /srv/old` only passes the path to the audit, so its command line is
+    exempt. `python /srv/old/supervisor.py`, `/srv/old/bin/app --path /srv/old` or
+    `sh -c 'exec /srv/old/bin/app'` execute something in the tree and stay reported.
+    """
+    tokens: list[str] = []
+    i = 0
+    while i < len(argv):
+        program = Path(argv[i]).name
+        if program in _CMD_WRAPPERS:
+            i = _skip_command_wrapper(argv, i)
+            continue
+        tokens.append(_cmdline_path(argv[i], cwd))
+        family = _interpreter_family(program)
+        if family is not None:
+            tokens.extend(_interpreter_executed_tokens(argv, i, family, cwd))
+        break
+    return any(_matches(token, needle) for token in tokens)
+
+
 def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     """Find running processes whose cwd or command line mentions the path.
 
@@ -5903,21 +6069,20 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
             # The bounded read cannot see the whole command line; report it rather than certify it.
             unreadable += 1
             continue
-        cmdline = raw.replace(b"\x00", b" ").decode(errors="ignore")
+        argv = [
+            part.decode(errors="ignore") for part in raw.split(b"\x00") if part
+        ]
+        cmdline = " ".join(argv)
         # PID exclusion above says "this is us"; a substring test on the script name does not.
         # `tail -f …/audit_legacy_references.py.log /srv/old/data` is a real dependency and was
         # skipped merely for mentioning the script.
-        # Only skip an ancestor's command line when it actually contains our own invocation. A
-        # supervisor that happens to sit in the ancestry and runs `/srv/old/supervisor.py` from a
-        # different directory has an independent dependency, and skipping its command line
-        # discarded exactly that.
-        # For an ANCESTOR the script's name is enough: it is our own invoker by construction, so
-        # `python3 scripts/audit_legacy_references.py --path …` (relative, the documented invocation)
-        # must be exempt just like the absolute form. Matching the bare name was wrong for arbitrary
-        # processes — `tail -f …/audit_legacy_references.py.log` is a real dependency — which is why
-        # that removal stands; here the PID set already proves the process is in our own chain.
-        if int(entry.name) in CMDLINE_EXEMPT_PIDS and (
-            SELF_EXCLUDE in cmdline or SELF_NAME in cmdline
+        # An ancestor's command line is exempt only while it merely forwards the path: requiring
+        # the audit script name missed wrappers (`sh /opt/gate.sh --path /srv/old`) that invoke the
+        # audit with `"$@"`. What the ancestor *executes* — its program, the script an interpreter
+        # runs, or inline code — is still checked: a supervisor running `/srv/old/supervisor.py`
+        # from another directory is an independent dependency (#355).
+        if int(entry.name) in CMDLINE_EXEMPT_PIDS and not _ancestor_executes_path(
+            argv, cwd, needle
         ):
             continue
         if _matches(cmdline, needle):

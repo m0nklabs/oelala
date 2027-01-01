@@ -1,0 +1,157 @@
+"""A wrapper that only passes the audited path to the audit is not a live reference (#355).
+
+`_ancestor_pids()` puts the invoking process in `CMDLINE_EXEMPT_PIDS`, but the exemption still
+required the ancestor's command line to contain the audit script name. A gate script invoked as
+`sh /opt/gate.sh --path /srv/old` therefore kept `/srv/old` on its own command line and was
+reported as a live reference even though its content only runs the audit with that argument.
+
+The ancestor exemption now looks at what the process executes — its program, the script an
+interpreter runs, or inline code — instead of requiring the audit name. A process really executing
+code inside the audited tree (or an unrelated process that merely looks like the wrapper) stays
+reported, and the ancestor cwd check is untouched.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import audit_legacy_references as audit  # noqa: E402
+
+NEEDLE = "/srv/old-checkout"
+
+
+def _proc_entry(tmp_path: Path, pid: int, cmdline: list[str] | None, cwd=None) -> Path:
+    proc = tmp_path / "proc"
+    entry = proc / str(pid)
+    entry.mkdir(parents=True)
+    if cmdline is not None:
+        (entry / "cmdline").write_bytes(b"\x00".join(part.encode() for part in cmdline) + b"\x00")
+    if cwd is not None:
+        os.symlink(str(cwd), entry / "cwd")
+    return proc
+
+
+def _ancestor_proc(tmp_path: Path, cmdline: list[str], cwd=None) -> Path:
+    return _proc_entry(tmp_path, os.getppid(), cmdline, cwd=cwd)
+
+
+def test_a_wrapper_that_only_passes_the_path_to_the_audit_is_not_reported(tmp_path):
+    """`sh /opt/gate.sh --path /srv/old` is our own invoker, not a live reference."""
+    proc = _ancestor_proc(tmp_path, ["sh", "/opt/gate.sh", "--path", NEEDLE])
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_wrapper_argument_with_an_equals_sign_is_not_reported(tmp_path):
+    proc = _ancestor_proc(tmp_path, ["sh", "/opt/gate.sh", f"--path={NEEDLE}"])
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_wrapper_around_the_audit_under_timeout_is_not_reported(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, ["timeout", "600", "sh", "/opt/gate.sh", "--path", NEEDLE]
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_wrapper_launched_through_env_is_not_reported(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, ["env", "GATE_MODE=1", "sh", "/opt/gate.sh", "--path", NEEDLE]
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_an_inline_wrapper_invoking_the_audit_is_not_reported(tmp_path):
+    """`sh -c 'python3 scripts/audit_legacy_references.py "$@"' sh --path …`."""
+    proc = _ancestor_proc(
+        tmp_path,
+        [
+            "sh",
+            "-c",
+            'python3 scripts/audit_legacy_references.py "$@"',
+            "sh",
+            "--path",
+            NEEDLE,
+        ],
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_an_ancestor_executing_a_script_inside_the_tree_is_still_reported(tmp_path):
+    """A supervisor running `/srv/old/supervisor.py` is an independent dependency."""
+    proc = _ancestor_proc(tmp_path, ["python3", f"{NEEDLE}/supervisor.py"])
+
+    hits = audit.scan_processes(proc, NEEDLE)
+
+    assert len(hits) == 1, hits
+    assert hits[0]["file"].endswith("/cmdline")
+
+
+def test_an_ancestor_executable_inside_the_tree_is_still_reported(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, [f"{NEEDLE}/bin/app", "--path", NEEDLE]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_a_relative_script_execution_inside_the_tree_is_still_reported(tmp_path):
+    """`cd /srv && sh old-checkout/gate.sh` executes code inside the tree."""
+    proc = _ancestor_proc(
+        tmp_path, ["sh", "old-checkout/gate.sh", "--path", NEEDLE], cwd="/srv"
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_inline_code_executing_the_tree_is_still_reported(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, ["bash", "-c", f"exec {NEEDLE}/bin/app"]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_a_script_execution_inside_the_tree_behind_timeout_is_still_reported(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, ["timeout", "600", "python3", f"{NEEDLE}/supervisor.py"]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_a_wrapper_whose_cwd_is_inside_the_tree_is_still_reported(tmp_path):
+    """The command-line exemption must never hide the separate cwd dependency."""
+    old_tree = tmp_path / "old-checkout"
+    old_tree.mkdir()
+    proc = _ancestor_proc(
+        tmp_path, ["sh", "/opt/gate.sh", "--path", str(old_tree)], cwd=old_tree
+    )
+
+    hits = audit.scan_processes(proc, str(old_tree))
+
+    assert any(hit["file"].endswith("/cwd") for hit in hits), hits
+
+
+def test_an_unrelated_wrapper_process_is_still_reported(tmp_path):
+    """Only the invocation chain is exempt; the same walk started elsewhere is a reference."""
+    proc = _proc_entry(tmp_path, 4242, ["sh", "/opt/gate.sh", "--path", NEEDLE])
+
+    hits = audit.scan_processes(proc, NEEDLE)
+
+    assert len(hits) == 1, hits
+
+
+def test_a_sibling_prefix_in_a_wrapper_argument_is_not_a_reference(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, ["sh", "/opt/gate.sh", "--path", f"{NEEDLE}-loop"]
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
