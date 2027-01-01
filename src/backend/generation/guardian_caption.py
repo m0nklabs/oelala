@@ -151,6 +151,36 @@ def _strip_think_tags(text: str) -> str:
     return stripped
 
 
+def _content_text(value: Any) -> str:
+    """Extract plain text from a chat-message content string or content-parts list."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts: list[str] = []
+        for part in value:
+            if isinstance(part, str):
+                if part:
+                    parts.append(part)
+            elif isinstance(part, dict):
+                text = part.get("text")
+                if isinstance(text, str) and text:
+                    parts.append(text)
+        return "".join(parts)
+    if isinstance(value, dict):
+        text = value.get("text")
+        if isinstance(text, str):
+            return text
+    return ""
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    """Read a chat-completion message's text content, falling back to reasoning."""
+    text = _content_text(message.get("content"))
+    if not text:
+        text = _content_text(message.get("reasoning_content"))
+    return text
+
+
 def _resolve_guardian_base_url(base_url: str | None) -> str:
     return (
         (base_url or "").strip()
@@ -484,9 +514,7 @@ class GuardianCaptionClient:
             message = choice.get("message") or {}
             if not isinstance(message, dict):
                 message = {}
-            raw = message.get("content") or message.get("reasoning_content") or ""
-            if not isinstance(raw, str):
-                raw = str(raw)
+            raw = _message_text(message)
             caption = _strip_think_tags(raw).strip()
             if not caption:
                 raise RuntimeError("Guardian returned an empty caption")

@@ -265,6 +265,59 @@ def test_caption_client_retries_guardian_loading_gateway(monkeypatch, tmp_path):
     assert len(transport.calls) == 2
 
 
+def test_caption_client_extracts_text_from_multimodal_content_parts(
+    monkeypatch, tmp_path
+):
+    _configure_guardian_env(monkeypatch, tmp_path)
+    _patch_vram(monkeypatch)
+    transport = _GuardianHTTPTransport().install(monkeypatch)
+    transport.queued.append(
+        _FakeResponse(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": [
+                                {"type": "text", "text": "A cat "},
+                                {"type": "text", "text": "on a mat."},
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+    )
+
+    client = GuardianCaptionClient()
+    assert (
+        asyncio.run(client.caption_image(image_data=_PNG_B64, mode="brief"))
+        == "A cat on a mat."
+    )
+
+    transport.queued.append(
+        _FakeResponse(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "reasoning_content": [
+                                {"type": "text", "text": "<think>noise</think>A dog."}
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+    )
+    assert (
+        asyncio.run(client.caption_image(image_data=_PNG_B64, mode="brief"))
+        == "A dog."
+    )
+
+
 def test_extract_video_frames_jpeg_honours_interval_and_max_frames(tmp_path, monkeypatch):
     imageio_ffmpeg = pytest.importorskip("imageio_ffmpeg")
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
