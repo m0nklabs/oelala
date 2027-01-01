@@ -366,7 +366,12 @@ When touching an area, read its detail-skill:
   - **Audit needle cache**: `scripts/audit_legacy_references.py` memoizes the tuple-needle
     expansion used by `_matches()` on the effective `homes` from `_home_roots()`; key on
     `homes` (it also depends on `$HOME` and `_AUDITED_HOME`), never on `home_root`, so
-    environment changes cannot reuse stale spellings. Evidence: issue #334, PR #433, 2026-12-31.
+    environment changes cannot reuse stale spellings. `_needle_patterns()` also `lru_cache`s the
+    compiled boundary patterns per expanded spelling tuple from `_expand_needle()`, and
+    `_matches()` skips the regex engine when a spelling is absent (`one not in text`): a
+    60,000-line/5.1 MB scan went from 717,360 `re.search`/359,280 `re.escape` to 0/6 with
+    12 `re.compile`, min 3.196 s → 0.614 s (plain needle; 2.914 s → 0.557 s for a symlink alias).
+    Evidence: issues #334, #351, PRs #433, #471, 2026-12-31/2027-01-01.
   - **Shared-inode reclaim attribution**: `report_model_usage.classify` exposes `nlink` and
     `shared_with` on hard-linked entries and gives `reclaimable == allocated` only to a
     lone-link unreferenced inode; shared links stay `reclaimable: 0` (deleting one frees
@@ -454,7 +459,62 @@ When touching an area, read its detail-skill:
   depend on `ws_manager`. At-most-once claims must be keyed by job and retained while the job's
   result remains resolvable — released when the local result cache entry is discarded or a
   cancelled job has no cached result, never count-evicted (10k other claims could evict a key and
-  allow a duplicate terminal event). Evidence: issue #462, PR #463 (`12d2c3d`).
+  allow a duplicate terminal event). Cloud/RunPod jobs are tagged `source: "v2"` at submission
+  (`_submit_to_runpod`) and `_emit_v2_terminal_webhook` (generalized from the local path) fires
+  `job.completed`/`job.failed` once at every cloud terminal path (`_handle_cloud_job_status` +
+  cloud poller expiry) through the same job-keyed `claim_job_event` guard; cloud `job.queued`
+  fires once after a successful dispatch, failed submissions emit nothing and trigger failures
+  stay non-fatal. Claims are process-local, so a cloud job restored from `cloud_jobs.json` and
+  re-resolved after a restart can emit a terminal event again (documented durability gap).
+  Evidence: issues #462, #466, PRs #463 (`12d2c3d`), #467.
+
+- **Audit wrapper exemption is conservative by design**: an ancestor without `SELF_NAME`/
+  `SELF_EXCLUDE` is exempt only when every audited-path occurrence is the value of the audit's
+  own argparse path options (`--path`/`--units-dir`/`--cron-dir`/`--proc-root`/`--repos-root`/
+  `--home`, separate or `--opt=value`) and every other token is a plain program/script token or
+  audit flag. Any wrapper option, shell cluster/inline code, config flag, attached/plus option,
+  unrecognized launcher, positional path or boundary-aware tree-naming token reports fail-safe.
+  This replaced a many-round option-parser arms race; extend by defaulting to report, not by
+  adding special cases. Evidence: issue #355, PR #458 (2027-01-01).
+
+- **Execution-script alias audit**: `_execution_content_hits()` passes `script_semantics=True`
+  to `scan_file()`; script lines are parsed with `_shell_embedded_paths()` and only concrete
+  `/`, `~/`, `$HOME/...` path words are link-checked with `_link_hits()` (home shorthands
+  resolved via `_home_roots`, unresolved reported NOT audited). Do not link-check helper `%...`
+  specifier tokens in script bodies (`date +%Y/%m/%d`, `printf %s`), and do not use blanket
+  incomplete coverage for scripts (clean scripts become exit-6 noise). Both Exec* and cron
+  external scripts are covered through the shared `_execution_content_hits()`. Evidence:
+  issue #338, PR #469.
+
+- **`.egg-link` pointers**: a legacy `.egg-link` editable-install pointer is only caught when
+  both `_is_pointer_filename()` and `_repo_pointer_paths()` know the suffix
+  (`:(glob)**/*.egg-link`); only the first line is the project path value (relative values
+  resolved against the file's own directory), later lines are package directories and stay
+  literal-scan only. Evidence: issue #353, PR #470.
+
+- **Repo pointer deep symlinks**: `_repo_pointer_paths()` inventories deep symlinks inside
+  repository pointer directories with `:(glob)**/{name}/**` plus the pointer filenames,
+  matching the tree-pass handling; reported pointer paths use line-0 semantics where a line
+  does not exist. Evidence: issue #358, PR #468.
+
+- **Webhook target SSRF checks**: use explicit address categories, not just `is_global`:
+  Python `ipaddress.is_global` is `True` for multicast (`224.0.0.1`, `ff02::1`) and older-Python
+  IPv6 site-local (`fec0::1`); reject `is_private`, `is_loopback`, `is_link_local`,
+  `is_multicast`, `is_unspecified`, `is_reserved`, `not is_global`, IPv6 `is_site_local`, and
+  classify `ipv4_mapped` recursively; also reject local hostnames. DNS resolution happens at
+  delivery time (async `to_thread(socket.getaddrinfo)` with timeout); any non-public/invalid/
+  no address or DNS error blocks delivery fail-closed; `webhook_deliveries.status` allows only
+  `pending`/`success`/`failed`/`retrying`, so blocked deliveries record `failed`. httpx
+  defaults `follow_redirects=False`; pin it explicitly. The residual DNS-rebinding window
+  between check and connect is documented. Evidence: issue #472, PR #473.
+
+- **API contract-parity tests**: FastAPI 0.168+ stores routers added via `include_router`
+  lazily (`_IncludedRouter`) in `app.routes`, so scanning `app.routes` misses `/v2/*` and
+  `/webhooks/*`; derive runtime paths from `app.openapi()['paths']`. Compare normalized
+  Pydantic property schemas (drop `title`/`description`/`default`, map `#/$defs/` to
+  `#/components/schemas/`) so type/nullability drift fails, not just property names/required.
+  Note the truthful auth split: only `POST /v2/generate` requires JWT Bearer; `GET /v2/adapters`
+  and `POST /v2/estimate` are public. Evidence: issue #474, PR #475.
 
 ## Maintenance
 
