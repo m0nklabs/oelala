@@ -87,8 +87,10 @@ Register it with an MCP client (example; replace the placeholder with your check
   `-32601`; malformed JSON returns `-32700`.
 - API failures (404, 422, 503, timeouts, unreachable host, invalid JSON, oversized
   responses) are mapped to concise tool results with `isError: true`.
-- Responses are verified by `Content-Length`/parsed content before a tool sees them; the
-  client only ever calls `/v2/adapters`, `/v2/estimate`, `/llms.txt` and `/openapi.json`.
+- Success responses are streamed and the stream is closed as soon as decoded bytes exceed
+  the 5 MB response cap (a declared `Content-Length` over the cap is rejected before reading);
+  error bodies are read up to 64 KB for a concise message. The client only ever calls
+  `/v2/adapters`, `/v2/estimate`, `/llms.txt` and `/openapi.json`.
 
 ## Tests
 

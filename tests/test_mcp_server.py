@@ -298,6 +298,23 @@ class FakeOelalaApi:
         )
 
 
+class GuardedStream(httpx.SyncByteStream):
+    """Stream that records how many chunks were pulled and whether it was closed."""
+
+    def __init__(self, chunks: list[bytes]):
+        self.chunks = chunks
+        self.yielded = 0
+        self.closed = False
+
+    def __iter__(self):
+        for chunk in self.chunks:
+            self.yielded += 1
+            yield chunk
+
+    def close(self) -> None:
+        self.closed = True
+
+
 @pytest.fixture
 def make_server(mcp, docs_root):
     servers = []
@@ -845,6 +862,58 @@ def test_oversized_response_is_refused(make_server, mcp):
         harness.server.client._request("GET", "/v2/adapters", max_bytes=10)
 
 
+def test_request_streams_and_stops_once_budget_is_exceeded(make_server, mcp):
+    oversized_stream = GuardedStream([b"01234567"] * 50)
+
+    def oversized_handler(request):
+        if request.url.path == "/v2/adapters":
+            return httpx.Response(200, stream=oversized_stream, request=request)
+        return None
+
+    harness = make_server(handler=oversized_handler)
+    with pytest.raises(mcp.DiscoveryError, match="exceeded the 10-byte"):
+        harness.server.client._request("GET", "/v2/adapters", max_bytes=10)
+    assert oversized_stream.closed is True
+    assert oversized_stream.yielded == 2
+    assert oversized_stream.yielded < len(oversized_stream.chunks)
+
+    early_stream = GuardedStream([b"x" * 64] * 10)
+
+    def early_handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-length": "1000"},
+            stream=early_stream,
+            request=request,
+        )
+
+    early = make_server(handler=early_handler)
+    with pytest.raises(mcp.DiscoveryError, match="exceeded the 10-byte"):
+        early.server.client._request("GET", "/v2/adapters", max_bytes=10)
+    assert early_stream.closed is True
+    assert early_stream.yielded == 0
+
+    chunks = [
+        b'{"adapters": [',
+        b'{"name": "stream-adapter", "model_family": "x", "supported_ops": ["generate"], '
+        b'"input_types": ["text"], "output_type": "image", "compute": "local", '
+        b'"lora_format": "none"}',
+        b'], "count": 1}',
+    ]
+    ok_stream = GuardedStream(chunks)
+
+    def ok_handler(request):
+        if request.url.path == "/v2/adapters":
+            return httpx.Response(200, stream=ok_stream, request=request)
+        return None
+
+    ok_harness = make_server(handler=ok_handler)
+    payload = json.loads(tool_result_text(call_tool(ok_harness, "list_adapters", {})))
+    assert payload["adapters"][0]["name"] == "stream-adapter"
+    assert ok_stream.closed is True
+    assert ok_stream.yielded == len(chunks)
+
+
 def test_config_from_env_defaults_and_overrides(mcp, tmp_path):
     default = mcp.Config.from_env({})
     assert default.base_url == "https://api.oelala.xyz"
@@ -910,7 +979,7 @@ def test_configured_base_url_prefix_is_used(make_server):
     )
 
 
-def test_public_requests_send_no_credentials_and_hit_only_fixed_paths(make_server):
+def test_public_requests_send_no_credentials_and_hit_only_fixed_paths(make_server, mcp):
     harness = make_server()
     call_tool(harness, "list_adapters", {})
     call_tool(harness, "get_adapter", {"name": "demo-image-t2i"})
@@ -927,7 +996,7 @@ def test_public_requests_send_no_credentials_and_hit_only_fixed_paths(make_serve
         assert "x-api-key" not in header_names
     source = SERVER_PATH.read_text(encoding="utf-8")
     assert "OELALA_API_KEY" not in source
-    assert "https://api.oelala.xyz" in source
+    assert mcp.DEFAULT_BASE_URL == "https://api.oelala.xyz"
     assert "OELALA_API_BASE_URL" in source
     assert not re.search(
         r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\.\d+\b", source
@@ -1178,6 +1247,80 @@ def test_retrieve_doc_unknown_id_lists_forms(make_server):
     assert "'llms.txt'" in text
     assert "'doc:<repo-path>'" in text
     assert "'openapi:<path>#<method>'" in text
+
+
+def test_search_retrieve_roundtrip_preserves_long_repo_doc_ids(make_server, tmp_path):
+    root = tmp_path / "long_checkout"
+    nested = (
+        root
+        / "docs"
+        / ("section-" + "a" * 50)
+        / ("subsection-" + "b" * 50)
+        / ("guide-" + "c" * 30 + ".md")
+    )
+    nested.parent.mkdir(parents=True)
+    nested.write_text(
+        "# Long path guide\n\nlong_path_marker_501 describes adapters in a deeply nested document.\n",
+        encoding="utf-8",
+    )
+    expected_id = f"doc:{nested.relative_to(root).as_posix()}"
+    assert len(expected_id) > 100
+    harness = make_server(docs_root_value=root)
+    payload = json.loads(
+        tool_result_text(
+            call_tool(
+                harness,
+                "search_docs",
+                {"query": "long_path_marker_501", "kind": "repo", "limit": 1},
+            )
+        )
+    )
+    assert payload["results"][0]["id"] == expected_id
+    retrieved = json.loads(
+        tool_result_text(call_tool(harness, "retrieve_doc", {"id": expected_id}))
+    )
+    assert retrieved["id"] == expected_id
+    assert "long_path_marker_501" in retrieved["content"]
+
+
+def test_search_retrieve_roundtrip_preserves_long_openapi_ids(make_server):
+    long_path = "/v2/" + ("long-segment-" * 8) + "estimate"
+    spec = {
+        "openapi": "3.1.0",
+        "paths": {
+            long_path: {
+                "post": {
+                    "summary": "Long path estimate",
+                    "description": "Credit estimate for a long nested path.",
+                    "responses": {"200": {"description": "ok"}},
+                }
+            }
+        },
+    }
+
+    def handler(request):
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json=spec, request=request)
+        return None
+
+    harness = make_server(handler=handler)
+    expected_id = f"openapi:{long_path}#post"
+    assert len(expected_id) > 100
+    payload = json.loads(
+        tool_result_text(
+            call_tool(
+                harness,
+                "search_docs",
+                {"query": "long path estimate", "kind": "openapi"},
+            )
+        )
+    )
+    assert [item["id"] for item in payload["results"]] == [expected_id]
+    retrieved = json.loads(
+        tool_result_text(call_tool(harness, "retrieve_doc", {"id": expected_id}))
+    )
+    assert retrieved["kind"] == "openapi"
+    assert f"POST {long_path}" in retrieved["content"]
 
 
 def test_repo_docs_restrict_paths_and_never_expose_secret(make_server):

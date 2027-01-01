@@ -77,6 +77,7 @@ HTTP_METHODS = ("get", "post", "put", "patch", "delete", "options", "head", "tra
 
 MAX_RESPONSE_BYTES = 5_000_000
 MAX_OPENAPI_BYTES = 5_000_000
+ERROR_BODY_LIMIT_BYTES = 64_000
 MAX_REPO_DOC_BYTES = 512_000
 MAX_LIST_OUTPUT_CHARS = 6000
 MAX_ADAPTER_OUTPUT_CHARS = 5000
@@ -88,7 +89,6 @@ MAX_RETRIEVE_LIMIT_CHARS = 8000
 MIN_RETRIEVE_CHARS = 200
 MAX_SNIPPET_CHARS = 220
 MAX_TITLE_CHARS = 140
-MAX_ID_CHARS = 100
 OPENAPI_CACHE_TTL_SECONDS = 300.0
 MAX_SEARCH_TOKENS = 12
 
@@ -223,12 +223,13 @@ def _bounded_text(value: Any, limit: int) -> str:
     return text[: max(0, limit - 1)] + "…"
 
 
-def _extract_error_detail(response: httpx.Response) -> str:
+def _extract_error_detail(body: bytes) -> str:
     """Format an API error body (FastAPI ``detail`` shapes included) concisely."""
+    text = body.decode("utf-8", errors="replace")
     try:
-        data = response.json()
+        data = json.loads(text)
     except ValueError:
-        return _bounded_text(response.text, 300)
+        return _bounded_text(text, 300)
     if isinstance(data, dict):
         detail = data.get("detail", data.get("message", data.get("error")))
         if isinstance(detail, str):
@@ -247,7 +248,26 @@ def _extract_error_detail(response: httpx.Response) -> str:
             return _bounded_text("; ".join(parts), 500) + extra
         if detail is not None:
             return _bounded_text(detail, 500)
-    return _bounded_text(response.text, 300)
+    return _bounded_text(text, 300)
+
+
+def _read_error_body(response: httpx.Response, limit: int = ERROR_BODY_LIMIT_BYTES) -> bytes:
+    """Read at most ``limit`` decoded bytes of an error response and stop."""
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        if not chunk:
+            continue
+        remaining = limit - total
+        if remaining <= 0:
+            break
+        if len(chunk) > remaining:
+            chunk = chunk[:remaining]
+        chunks.append(chunk)
+        total += len(chunk)
+        if total >= limit:
+            break
+    return b"".join(chunks)
 
 
 class DiscoveryClient:
@@ -275,10 +295,56 @@ class DiscoveryClient:
         *,
         json_body: dict[str, Any] | None = None,
         max_bytes: int = MAX_RESPONSE_BYTES,
-    ) -> httpx.Response:
+    ) -> bytes:
+        """Stream a fixed public endpoint and return the body within ``max_bytes``.
+
+        Success bodies are read incrementally and the stream is closed as soon as
+        the decoded byte count exceeds ``max_bytes``; error bodies are read up to
+        ``ERROR_BODY_LIMIT_BYTES`` for the message.  The context manager closes the
+        response on every exit path.
+        """
         url = f"{self.config.base_url}{path}"
         try:
-            response = self._http.request(method, url, json=json_body)
+            with self._http.stream(method, url, json=json_body) as response:
+                if response.status_code >= 400:
+                    status = response.status_code
+                    detail = _extract_error_detail(_read_error_body(response))
+                    suffix = f": {detail}" if detail else ""
+                    if status == 404:
+                        label = "Not found (HTTP 404)"
+                    elif status == 422:
+                        label = "Validation failed (HTTP 422)"
+                    elif status == 400:
+                        label = "Bad request (HTTP 400)"
+                    elif status == 503:
+                        label = "Service unavailable (HTTP 503)"
+                    else:
+                        label = f"Oelala API returned HTTP {status}"
+                    raise DiscoveryError(f"{label} for {method} {path}{suffix}")
+                declared_length = response.headers.get("content-length")
+                if declared_length is not None:
+                    try:
+                        declared_bytes = int(declared_length)
+                    except ValueError:
+                        declared_bytes = None
+                    if declared_bytes is not None and declared_bytes > max_bytes:
+                        raise DiscoveryError(
+                            f"Response from {method} {path} exceeded the {max_bytes}-byte "
+                            "context budget and was refused."
+                        )
+                chunks: list[bytes] = []
+                received = 0
+                for chunk in response.iter_bytes():
+                    if not chunk:
+                        continue
+                    received += len(chunk)
+                    if received > max_bytes:
+                        raise DiscoveryError(
+                            f"Response from {method} {path} exceeded the {max_bytes}-byte "
+                            "context budget and was refused."
+                        )
+                    chunks.append(chunk)
+                return b"".join(chunks)
         except httpx.TimeoutException:
             raise DiscoveryError(
                 f"Request {method} {path} timed out after "
@@ -290,40 +356,18 @@ class DiscoveryClient:
                 f"Could not reach the Oelala API at {self.config.base_url} "
                 f"({method} {path}): {type(exc).__name__}."
             ) from None
-        if len(response.content) > max_bytes:
-            raise DiscoveryError(
-                f"Response from {method} {path} exceeded the {max_bytes}-byte "
-                "context budget and was refused."
-            )
-        if response.status_code >= 400:
-            status = response.status_code
-            detail = _extract_error_detail(response)
-            suffix = f": {detail}" if detail else ""
-            if status == 404:
-                label = "Not found (HTTP 404)"
-            elif status == 422:
-                label = "Validation failed (HTTP 422)"
-            elif status == 400:
-                label = "Bad request (HTTP 400)"
-            elif status == 503:
-                label = "Service unavailable (HTTP 503)"
-            else:
-                label = f"Oelala API returned HTTP {status}"
-            raise DiscoveryError(f"{label} for {method} {path}{suffix}")
-        return response
 
     @staticmethod
-    def _parse_json(response: httpx.Response, path: str) -> Any:
+    def _parse_json(body: bytes, path: str) -> Any:
         try:
-            return response.json()
+            return json.loads(body)
         except ValueError:
             raise DiscoveryError(
                 f"Oelala API returned invalid JSON for {path}."
             ) from None
 
     def get_llms_txt(self) -> str:
-        response = self._request("GET", PATH_LLMS)
-        text = response.text
+        text = self._request("GET", PATH_LLMS).decode("utf-8", errors="replace")
         if not text.strip():
             raise DiscoveryError("Oelala API returned an empty /llms.txt document.")
         return text
@@ -1331,7 +1375,7 @@ class OelalaMcpServer:
         for _coverage, _score, entry, snippet in scored[:limit]:
             results.append(
                 {
-                    "id": entry["id"][:MAX_ID_CHARS],
+                    "id": entry["id"],
                     "kind": entry["kind"],
                     "title": entry["title"][:MAX_TITLE_CHARS],
                     "snippet": snippet[:MAX_SNIPPET_CHARS],
