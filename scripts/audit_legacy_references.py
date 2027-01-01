@@ -5889,6 +5889,13 @@ _INTERPRETER_VALUE_FLAGS = {
         "--title", "--input-type", "--env-file", "--env-file-if-exists",
         "--inspect-port", "--diagnostic-dir", "--watch-path",
         "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
+        "--openssl-config", "--experimental-loader", "--test-concurrency",
+        "--report-signal", "--report-filename", "--report-dir",
+        "--heap-prof-dir", "--cpu-prof-dir", "--max-old-space-size",
+        "--max-http-header-size", "--stack-size", "--icu-data-dir",
+        "--redirect-warnings", "--trace-event-file-pattern",
+        "--trace-event-categories", "--disable-warning",
+        "--experimental-default-type", "--experimental-config-file",
     },
     "php": {"-c", "-d", "-z", "--define", "--php-ini"},
     "lua": {"-l"},
@@ -5923,8 +5930,14 @@ def _cmdline_path(token: str, cwd: str) -> str:
     return os.path.normpath(os.path.join(cwd, token))
 
 
-def _skip_command_wrapper(argv: list[str], index: int) -> int:
-    """Index of the program a wrapper such as `timeout`/`env` runs, or len(argv)."""
+def _skip_command_wrapper(
+    argv: list[str], index: int, cwd: str, tokens: list[str]
+) -> int:
+    """Index of the program a wrapper such as `timeout`/`env` runs, or len(argv).
+
+    The wrapper's own option values (``sudo --chroot /srv/old``, ``env FOO=/srv/old``) are
+    live dependencies too, so they are recorded in ``tokens`` while the options are consumed.
+    """
     wrapper = Path(argv[index]).name
     value_flags = _CMD_WRAPPERS[wrapper]
     i = index + 1
@@ -5934,9 +5947,14 @@ def _skip_command_wrapper(argv: list[str], index: int) -> int:
             i += 1
             break
         if token in value_flags:
+            if i + 1 < len(argv):
+                tokens.append(_cmdline_path(argv[i + 1], cwd))
             i += 2
             continue
         if token.startswith("-") and token != "-":
+            _, separator, attached = token.partition("=")
+            if separator and attached:
+                tokens.append(_cmdline_path(attached, cwd))
             i += 1
             continue
         if (
@@ -5944,6 +5962,7 @@ def _skip_command_wrapper(argv: list[str], index: int) -> int:
             and "=" in token
             and not token.startswith("=")
         ):
+            tokens.append(token)
             i += 1
             continue
         break
@@ -5961,6 +5980,7 @@ def _interpreter_executed_tokens(
     script_flags = _SCRIPT_FLAGS.get(family, set())
     continue_after_inline = family in _CONTINUE_AFTER_INLINE_FAMILIES
     saw_inline = False
+    stdin_mode = False
     i = index + 1
     while i < len(argv):
         token = argv[i]
@@ -5969,6 +5989,12 @@ def _interpreter_executed_tokens(
             break
         if token == "-" or not token.startswith("-"):
             break
+        if family == "shell" and not token.startswith("--"):
+            shorts = token[1:]
+            if shorts and shorts.isalpha() and "s" in shorts:
+                stdin_mode = True  # `bash -s` runs stdin; the operands are positional args
+                i += 1
+                continue
         if token in inline_flags:
             if i + 1 < len(argv):
                 tokens.append(argv[i + 1])
@@ -6037,8 +6063,13 @@ def _interpreter_executed_tokens(
             ):
                 tokens.append(_cmdline_path(token[len(value_flag) :], cwd))
                 break
+        else:
+            # Any other `--opt=value` attached value may still name the audited tree
+            # (`node --openssl-config=/srv/old/openssl.cnf`); keep it as a candidate.
+            if separator and attached:
+                tokens.append(_cmdline_path(attached, cwd))
         i += 1
-    if i < len(argv) and not saw_inline:
+    if i < len(argv) and not saw_inline and not stdin_mode:
         tokens.append(_cmdline_path(argv[i], cwd))
     return tokens
 
@@ -6056,7 +6087,7 @@ def _ancestor_executes_path(argv: list[str], cwd: str, needle) -> bool:
         program = Path(argv[i]).name
         tokens.append(_cmdline_path(argv[i], cwd))
         if program in _CMD_WRAPPERS:
-            i = _skip_command_wrapper(argv, i)
+            i = _skip_command_wrapper(argv, i, cwd, tokens)
             continue
         family = _interpreter_family(program)
         if family is not None:

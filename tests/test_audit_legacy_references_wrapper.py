@@ -237,6 +237,21 @@ def test_node_options_after_inline_code_are_still_reported(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_node_attached_openssl_config_option_is_still_reported(tmp_path):
+    """`--openssl-config=/srv/old/openssl.cnf` consumes configuration inside the tree."""
+    proc = _ancestor_proc(
+        tmp_path,
+        [
+            "node",
+            f"--openssl-config={NEEDLE}/openssl.cnf",
+            "-e",
+            'require("child_process").spawnSync("/opt/gate.sh")',
+        ],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
 def test_a_node_inline_wrapper_with_a_forwarded_path_argument_is_not_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path,
@@ -250,6 +265,19 @@ def test_a_node_inline_wrapper_with_a_forwarded_path_argument_is_not_reported(tm
     )
 
     assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_stdin_shell_wrapper_argument_is_not_reported(tmp_path):
+    """`bash -s -- /srv/old` runs stdin; the path is `$1`, not a script filename."""
+    proc = _ancestor_proc(tmp_path, ["bash", "-s", "--", NEEDLE])
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_shell_script_after_double_dash_is_still_reported(tmp_path):
+    proc = _ancestor_proc(tmp_path, ["bash", "--", f"{NEEDLE}/gate.sh"])
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
 def test_a_script_execution_inside_the_tree_behind_timeout_is_still_reported(tmp_path):
