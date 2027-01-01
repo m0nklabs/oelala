@@ -1434,6 +1434,32 @@
     (SHA-256 verified identical to Civitai).
   last_checked: "2026-12-31"
 
+- filename: "minimax-h3/stomach_bulge_Sulphur-3_i2v_v1.0.safetensors"
+  display_name: "Stomach Bulge (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "blo01"
+  version: "Sulphur-3 i2v - 1.0"
+  source_url: "https://civitai.com/models/1445226"
+  civitai_model_id: 1445226
+  trigger_words: ["sliding", "poking", "stomach bulge animation", "with penis"]
+  trigger_mode: "required"
+  trigger_examples:
+    - "stomach bulge animation, sliding, a man pushes his penis deep inside her, poking against her stomach"
+    - "with penis, poking, the penis slides under her skin and creates a visible stomach bulge"
+  recommended_strength: 1.0
+  strength_range: [0.7, 1.2]
+  noise_type: "single"
+  paired_with: null
+  modes: ["i2v"]
+  usage_notes: >
+    MiniMax H3 Sulphur-3 i2v - 1.0 stomach-bulge animation LoRA, no audio.
+    Trained on Sulphur-3 and also works with 10Eros-Max; balanced dataset,
+    mostly male on female with ~1/5 futa/male; based on 3D/AI clips to work with
+    most styles. Civitai trigger words: sliding, poking, stomach bulge
+    animation, with penis. Use at strength 0.7-1.2. Installed 2027-01-01 from
+    Civitai (SHA-256 verified).
+  last_checked: "2027-01-01"
+
 # ─── Krea 2 LoRAs ────────────────────────────────────────────────────────────
 
 - filename: "krea2/snofs_krea_v1_4.safetensors"
