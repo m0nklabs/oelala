@@ -5925,8 +5925,9 @@ _INLINE_CODE_FLAGS = {
     "lua": {"-e"},
 }
 #: Families that keep parsing options after inline code: Perl/Ruby/Lua allow repeated code,
-#: Node accepts options such as `--require` after `-e`. Later operands stay argv, not a script.
-_CONTINUE_AFTER_INLINE_FAMILIES = frozenset({"perl", "ruby", "lua", "node"})
+#: PHP combines `-B`/`-R`/`-E` phases, and Node accepts options such as `--require` after `-e`.
+#: Later operands stay argv, not a script.
+_CONTINUE_AFTER_INLINE_FAMILIES = frozenset({"perl", "ruby", "lua", "node", "php"})
 #: Interpreter flags that take a separate value worth matching (include paths, options).
 _INTERPRETER_VALUE_FLAGS = {
     "shell": {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"},

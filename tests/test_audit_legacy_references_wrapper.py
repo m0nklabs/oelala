@@ -276,6 +276,22 @@ def test_attached_php_script_flag_is_still_reported(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_repeated_php_inline_code_phases_are_still_reported(tmp_path):
+    """PHP runs `-B`, `-R` and `-E` phase code together; a later phase is still executed."""
+    proc = _ancestor_proc(
+        tmp_path,
+        [
+            "php",
+            "-B",
+            'passthru("/opt/gate.sh");',
+            "-R",
+            f'require "{NEEDLE}/worker.php";',
+        ],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
 def test_an_unrecognized_launcher_argument_is_still_reported(tmp_path):
     """`java -jar /srv/old/supervisor.jar` is an independent dependency, not a forwarding wrapper."""
     proc = _ancestor_proc(
