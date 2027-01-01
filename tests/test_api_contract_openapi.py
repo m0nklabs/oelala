@@ -127,6 +127,21 @@ def _collect_refs(node, refs):
             _collect_refs(item, refs)
 
 
+def _normalize_schema(node):
+    """Drop documentation-only keys and map Pydantic $defs refs to components."""
+    if isinstance(node, dict):
+        return {
+            key: _normalize_schema(value)
+            for key, value in node.items()
+            if key not in {"title", "description", "default"}
+        }
+    if isinstance(node, list):
+        return [_normalize_schema(value) for value in node]
+    if isinstance(node, str):
+        return node.replace("#/$defs/", "#/components/schemas/")
+    return node
+
+
 # ---------------------------------------------------------------------------
 # Spec structure and runtime parity
 # ---------------------------------------------------------------------------
@@ -313,6 +328,12 @@ def test_generation_schemas_match_runtime_pydantic_models(spec):
             runtime_schema.get("required", [])
         ), (
             f"Spec schema {model.__name__} drifted from the Pydantic model required fields"
+        )
+        assert _normalize_schema(documented.get("properties", {})) == _normalize_schema(
+            runtime_schema["properties"]
+        ), (
+            f"Spec schema {model.__name__} drifted from the Pydantic model property "
+            "schemas (types, nullability or constraints)"
         )
 
     for enum_cls in (Operation, MediaType, ComputeTarget, LoraFormat):
