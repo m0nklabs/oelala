@@ -7,6 +7,7 @@ callables and the LoRA scanner is stubbed unless a test opts into fake scanned
 records.
 """
 
+import inspect
 import json
 import os
 import re
@@ -817,6 +818,14 @@ def test_catalog_is_public_and_has_no_auth_dependency(catalog_env):
         "loras",
         "inventory",
     }
+
+
+def test_catalog_route_is_sync_for_threadpool_dispatch():
+    import generation.v2_api as v2_api
+
+    # Sync route handlers run in FastAPI's thread pool, so cold YAML parsing
+    # and the scanner's first-use scan cannot block the event loop.
+    assert not inspect.iscoroutinefunction(v2_api.v2_catalog)
 
 
 def test_catalog_uninitialized_returns_503(catalog_env, monkeypatch):

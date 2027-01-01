@@ -207,7 +207,7 @@ async def v2_list_adapters():
 
 
 @router.get("/catalog", response_model=CatalogResponse)
-async def v2_catalog(
+def v2_catalog(
     family: Optional[str] = Query(
         None,
         description=(
@@ -234,6 +234,9 @@ async def v2_catalog(
     flags where known) and the committed model inventory (availability,
     quantization, size). No authentication is required, no credits are charged
     and no live ComfyUI/RunPod call is made.
+
+    Declared synchronous so FastAPI runs the file reads and first-use LoRA
+    scan in its worker thread pool instead of blocking the event loop.
     """
     if _registry is None:
         raise HTTPException(status_code=503, detail="V2 API not initialized")
