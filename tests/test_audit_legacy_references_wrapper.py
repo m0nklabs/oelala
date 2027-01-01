@@ -77,6 +77,16 @@ def test_a_wrapper_with_a_long_value_option_is_not_reported(tmp_path):
     assert audit.scan_processes(proc, NEEDLE) == []
 
 
+def test_a_wrapper_with_an_attached_short_option_is_still_reported(tmp_path):
+    """`sudo -D/srv/old/... sh ...` selects a working directory inside the audited tree."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["sudo", f"-D{NEEDLE}", "sh", "/opt/gate.sh", "--path", NEEDLE],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
 def test_an_inline_wrapper_invoking_the_audit_is_not_reported(tmp_path):
     """`sh -c 'python3 scripts/audit_legacy_references.py "$@"' sh --path …`."""
     proc = _ancestor_proc(
@@ -118,6 +128,15 @@ def test_bash_shopt_option_before_the_script(tmp_path):
     """`bash -O extglob /srv/old/supervisor.sh`: `extglob` is an option value, not the script."""
     proc = _ancestor_proc(
         tmp_path, ["bash", "-O", "extglob", f"{NEEDLE}/supervisor.sh"]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_bash_plus_shopt_option_before_the_script(tmp_path):
+    """`bash +O extglob /srv/old/supervisor.sh`: plus-prefixed shell options take a value too."""
+    proc = _ancestor_proc(
+        tmp_path, ["bash", "+O", "extglob", f"{NEEDLE}/supervisor.sh"]
     )
 
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
@@ -217,6 +236,33 @@ def test_an_unrecognized_launcher_argument_is_still_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path, ["java", "-jar", f"{NEEDLE}/supervisor.jar"]
     )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_an_unknown_interpreter_option_is_conservatively_reported(tmp_path):
+    """An option the parser cannot classify must not hide the script after it."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["python3", "--future-option", "always", f"{NEEDLE}/supervisor.py"],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_an_unknown_wrapper_option_is_conservatively_reported(tmp_path):
+    """A wrapper option outside the table may consume the path; fail safe rather than exempt."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["sudo", "--future-option", "root", "sh", "/opt/gate.sh", "--path", NEEDLE],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_an_unknown_attached_option_value_is_conservatively_reported(tmp_path):
+    """An unknown attached option carrying a path is caught by the candidate scan."""
+    proc = _ancestor_proc(tmp_path, ["php", f"-X{NEEDLE}/ext.php"])
 
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
