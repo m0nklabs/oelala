@@ -4371,6 +4371,9 @@ def _execution_content_hits(
 
     ``scan_file(..., check_links=False, unit_semantics=False)`` contributes lines and the
     bounded-read/type status notes; link hits are attached to the unit directive by the caller.
+    ``script_semantics=True`` additionally link-checks the concrete shell path words in the
+    content: a script that runs ``/opt/active/run.sh`` while ``/opt/active`` links into the
+    audited tree names the dependency through the alias, which a literal scan never sees.
     An execution file is never parsed as a unit, so two paths naming each other cannot recurse,
     and the ``seen`` set stops repeated Exec* directives scanning the same file twice.
     """
@@ -4389,8 +4392,70 @@ def _execution_content_hits(
         return []
     seen.add(identity)
     return scan_file(
-        path, needle, check_links=False, unit_semantics=False, home_root=home_root
+        path,
+        needle,
+        check_links=False,
+        unit_semantics=False,
+        script_semantics=True,
+        home_root=home_root,
     )
+
+
+def _script_line_hits(
+    path: Path, number: int, line: str, needle: str, home_root=None
+) -> list[dict]:
+    """Link-chain hits for concrete absolute/home-relative shell path words on a script line.
+
+    A referenced script can name the audited tree only through a symlink alias
+    (``exec /opt/active/run.sh`` while ``/opt/active`` leads into the tree), which the literal
+    line scan never sees because the alias spelling contains no audited path. Each absolute or
+    home-relative path word goes through the same link-chain walk as a unit path.
+
+    ``_shell_embedded_paths`` also returns systemd-style ``%...`` specifier tokens (``date
+    +%Y`` and ``printf %s`` are ordinary script words, not paths), so only ``/``, ``~`` and
+    ``$HOME`` spellings are inspected. Treating every other word as unaudited coverage would
+    turn clean scripts into exit-6 noise without finding the alias.
+    """
+    hits: list[dict] = []
+    line_matched_literally = _matches(line, needle)
+    homes = _home_roots(home_root)
+    seen: set[str] = set()
+    for word in _shell_embedded_paths(line):
+        if word.startswith("~"):
+            resolved_paths = _resolve_tilde_path(word, homes)
+        elif _is_home_variable_path(word):
+            resolved_paths = _resolve_home_variable(word, homes)
+        elif word.startswith("/"):
+            resolved_paths = [word]
+        else:
+            continue
+        if not resolved_paths:
+            if not line_matched_literally:
+                text = (
+                    f"{line.strip()[:120]} — uses a home-directory shorthand; NOT audited"
+                )
+                if text not in seen:
+                    seen.add(text)
+                    hits.append(
+                        {
+                            "file": str(path),
+                            "line": number,
+                            "status": True,
+                            "text": text,
+                        }
+                    )
+            continue
+        for resolved in resolved_paths:
+            for link_hit in _link_hits(Path(resolved), needle):
+                text = f"{line.strip()[:120]} — {link_hit.get('text', '')}"
+                if text in seen:
+                    continue
+                seen.add(text)
+                hit = {"file": str(path), "line": number, "text": text}
+                if link_hit.get("status"):
+                    hit["status"] = True
+                hits.append(hit)
+    return hits
 
 
 def _unit_glob_hits(
@@ -4996,6 +5061,7 @@ def scan_file(
     unit_semantics: bool = True,
     environment_semantics: bool = False,
     cron_semantics: bool = False,
+    script_semantics: bool = False,
     seen_cron: set[str] | None = None,
     home_root=None,
 ) -> list[dict]:
@@ -5170,6 +5236,11 @@ def scan_file(
                     cron_user=cron_user,
                     system_user_field=system_user_field,
                 )
+            )
+    if script_semantics:
+        for number, line in enumerate(text.splitlines(), start=1):
+            hits.extend(
+                _script_line_hits(path, number, line, needle, home_root=home_root)
             )
     return hits
 
