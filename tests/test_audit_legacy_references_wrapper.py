@@ -102,6 +102,16 @@ def test_an_ancestor_executable_inside_the_tree_is_still_reported(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_a_wrapper_executable_inside_the_tree_is_still_reported(tmp_path):
+    """`/srv/old/bin/timeout 600 sh /opt/gate.sh --path /srv/old` runs a wrapper from the tree."""
+    proc = _ancestor_proc(
+        tmp_path,
+        [f"{NEEDLE}/bin/timeout", "600", "sh", "/opt/gate.sh", "--path", NEEDLE],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
 def test_a_relative_script_execution_inside_the_tree_is_still_reported(tmp_path):
     """`cd /srv && sh old-checkout/gate.sh` executes code inside the tree."""
     proc = _ancestor_proc(
@@ -114,6 +124,16 @@ def test_a_relative_script_execution_inside_the_tree_is_still_reported(tmp_path)
 def test_inline_code_executing_the_tree_is_still_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path, ["bash", "-c", f"exec {NEEDLE}/bin/app"]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_attached_python_inline_code_is_still_reported(tmp_path):
+    """Python accepts inline code glued to `-c`: `python3 -cexec(open('/srv/old/...'))`."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["python3", f"-cexec(open('{NEEDLE}/supervisor.py').read())"],
     )
 
     assert len(audit.scan_processes(proc, NEEDLE)) == 1

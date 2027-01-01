@@ -5953,11 +5953,23 @@ def _interpreter_executed_tokens(
             break
         if token == "-" or not token.startswith("-"):
             break
-        flag, separator, attached = token.partition("=")
-        if flag in inline_flags and not separator:
+        if token in inline_flags:
             if i + 1 < len(argv):
                 tokens.append(argv[i + 1])
             return tokens
+        flag, separator, attached = token.partition("=")
+        if separator and flag in inline_flags:
+            tokens.append(attached)
+            return tokens
+        # Short inline flags accept attached code (`python3 -cexec(...)`, `perl -e'...'`).
+        for inline_flag in inline_flags:
+            if (
+                not inline_flag.startswith("--")
+                and token.startswith(inline_flag)
+                and len(token) > len(inline_flag)
+            ):
+                tokens.append(token[len(inline_flag) :])
+                return tokens
         if flag in script_flags:
             if separator:
                 tokens.append(_cmdline_path(attached, cwd))
@@ -5975,6 +5987,15 @@ def _interpreter_executed_tokens(
                     tokens.append(_cmdline_path(argv[i + 1], cwd))
                 i += 2
             continue
+        # Short value flags accept an attached value (`perl -I/srv/old/lib`, `node -r...`).
+        for value_flag in value_flags:
+            if (
+                not value_flag.startswith("--")
+                and token.startswith(value_flag)
+                and len(token) > len(value_flag)
+            ):
+                tokens.append(_cmdline_path(token[len(value_flag) :], cwd))
+                break
         i += 1
     if i < len(argv):
         tokens.append(_cmdline_path(argv[i], cwd))
@@ -5992,10 +6013,10 @@ def _ancestor_executes_path(argv: list[str], cwd: str, needle) -> bool:
     i = 0
     while i < len(argv):
         program = Path(argv[i]).name
+        tokens.append(_cmdline_path(argv[i], cwd))
         if program in _CMD_WRAPPERS:
             i = _skip_command_wrapper(argv, i)
             continue
-        tokens.append(_cmdline_path(argv[i], cwd))
         family = _interpreter_family(program)
         if family is not None:
             tokens.extend(_interpreter_executed_tokens(argv, i, family, cwd))
