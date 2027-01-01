@@ -5291,8 +5291,8 @@ async def extract_metadata_from_url(request: ExtractMetadataURLRequest):
     return metadata
 
 
-def _positive_float_env(name: str, default: float) -> float:
-    """Read a positive float from the environment; bad/empty values use *default*."""
+def _non_negative_float_env(name: str, default: float) -> float:
+    """Read a non-negative float from the environment; bad/empty values use *default*."""
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
@@ -5300,11 +5300,22 @@ def _positive_float_env(name: str, default: float) -> float:
         value = float(raw)
     except ValueError:
         return default
-    return value if math.isfinite(value) and value > 0 else default
+    return value if math.isfinite(value) and value >= 0 else default
+
+
+def _positive_float_env(name: str, default: float) -> float:
+    """Read a positive float from the environment; bad/empty values use *default*."""
+    value = _non_negative_float_env(name, default)
+    return value if value > 0 else default
 
 
 HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
 HEALTH_RUNPOD_TIMEOUT_SECONDS = _positive_float_env("HEALTH_RUNPOD_TIMEOUT", 1.0)
+# Sequential /health polls reuse a recent RunPod reachability result instead of
+# sending an authenticated RunPod request on every dashboard poll. Concurrent
+# polls still share the single-flight probe; the TTL bounds how stale the
+# component signal can be. Set HEALTH_RUNPOD_CACHE=0 to disable reuse.
+HEALTH_RUNPOD_CACHE_SECONDS = _non_negative_float_env("HEALTH_RUNPOD_CACHE", 15.0)
 # Scheduling headroom for the outer wait_for so a probe that finishes close to
 # the client timeout is not discarded while the worker thread is still returning.
 HEALTH_PROBE_GRACE_SECONDS = 0.1
@@ -5380,6 +5391,8 @@ class _ProbeState:
 
 _comfyui_probe_state = _ProbeState()
 _runpod_probe_state = _ProbeState()
+_runpod_probe_cache_lock = threading.Lock()
+_runpod_probe_cache: dict = {}
 
 
 def _comfyui_probe_once() -> bool:
@@ -5400,18 +5413,102 @@ def _comfyui_probe_once() -> bool:
     )
 
 
+def _runpod_health_request(url: str, api_key: str, timeout: float) -> bool:
+    """Run one bounded, authenticated RunPod health request; never raise.
+
+    Returns False on transport errors, timeouts, rejected credentials, a
+    non-2xx response, or an error payload so a configured-but-unreachable
+    RunPod is never reported as available.
+    """
+    try:
+        response = httpx.get(
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+        )
+        if not 200 <= response.status_code < 300:
+            return False
+        payload = response.json()
+    except Exception:
+        return False
+
+    if not isinstance(payload, dict) or payload.get("error"):
+        return False
+    status = payload.get("status")
+    if status is not None and not isinstance(status, str):
+        return False
+    return status not in ("error", "no_endpoint", "unavailable")
+
+
+def _runpod_reachable(client, timeout: float) -> bool:
+    """Return True only when RunPod is configured and answers a bounded probe.
+
+    ``RunPodClient.is_available()`` only checks configuration (API key
+    present). A configured API key alone says nothing about reachability: the
+    client also needs a configured endpoint and the RunPod API has to accept
+    an authenticated request within *timeout*. Any failure is reported as
+    unreachable so ``degraded`` stays honest while ComfyUI is offline.
+    """
+    if not client or not client.is_available() or not client.has_endpoint():
+        return False
+    endpoint_id = client.default_endpoint_id
+    if not endpoint_id:
+        endpoint_ids = getattr(client, "endpoint_ids", None) or ()
+        endpoint_id = endpoint_ids[0] if endpoint_ids else None
+    api_key = client.api_key
+    if not endpoint_id or not api_key:
+        return False
+
+    from runpod_client import RUNPOD_API_BASE
+
+    return _runpod_health_request(
+        f"{RUNPOD_API_BASE}/{endpoint_id}/health", api_key, timeout
+    )
+
+
+def _runpod_probe_cache_signature(client) -> tuple:
+    """Identify the configured RunPod state a cached probe result belongs to."""
+    return (
+        client,
+        getattr(client, "default_endpoint_id", None),
+        tuple(getattr(client, "endpoint_ids", None) or ()),
+        getattr(client, "api_key", None),
+    )
+
+
 def _runpod_probe_once() -> bool:
-    """Single-flight RunPod probe: concurrent callers share the in-flight result."""
+    """Single-flight RunPod probe: concurrent callers share the in-flight result.
+
+    A completed result is reused for HEALTH_RUNPOD_CACHE_SECONDS so sequential
+    dashboard polls do not each send an authenticated RunPod request; the
+    signature keeps a different client/config from reusing a stale result.
+    """
     wait_budget = HEALTH_RUNPOD_TIMEOUT_SECONDS + HEALTH_PROBE_GRACE_SECONDS
 
-    def _probe() -> bool:
-        return bool(_runpod and _runpod.is_available())
+    cache_signature = _runpod_probe_cache_signature(_runpod)
+    if HEALTH_RUNPOD_CACHE_SECONDS > 0:
+        now = time.monotonic()
+        with _runpod_probe_cache_lock:
+            cached_at = _runpod_probe_cache.get("at", 0.0)
+            if (
+                _runpod_probe_cache.get("signature") == cache_signature
+                and now - cached_at < HEALTH_RUNPOD_CACHE_SECONDS
+            ):
+                return bool(_runpod_probe_cache.get("result", False))
 
-    return _runpod_probe_state.run(
+    def _probe() -> bool:
+        return _runpod_reachable(_runpod, HEALTH_RUNPOD_TIMEOUT_SECONDS)
+
+    result = _runpod_probe_state.run(
         _probe,
         wait_budget=wait_budget,
         stale_after=max(wait_budget, HEALTH_PROBE_STALE_SECONDS),
     )
+    with _runpod_probe_cache_lock:
+        _runpod_probe_cache.update(
+            signature=cache_signature, result=result, at=time.monotonic()
+        )
+    return result
 
 
 @app.get("/health")
@@ -5423,9 +5520,9 @@ async def health_check():
     # for the full five-second ComfyUI timeout.
     async def _probe_comfyui() -> bool:
         try:
-            # The ComfyUI probe is the only one doing network I/O, and a
-            # requests timeout does not bound DNS resolution. _comfyui_probe_once()
-            # is single-flight so a stuck probe cannot accumulate one
+            # The ComfyUI probe does blocking network I/O, and a requests
+            # timeout does not bound DNS resolution. _comfyui_probe_once() is
+            # single-flight so a stuck probe cannot accumulate one
             # default-executor thread per /health poll; overlapping polls share
             # the in-flight probe result instead of reporting a false negative.
             return bool(
@@ -5440,10 +5537,10 @@ async def health_check():
 
     async def _probe_runpod() -> bool:
         try:
-            # RunPodClient.is_available() only checks configuration booleans
-            # (no network call), but keep the wall-clock bound for any future
-            # blocking implementation. _runpod_probe_once() is single-flight so
-            # a stuck probe cannot pile up one executor thread per /health poll.
+            # RunPod reachability is an authenticated health request to the
+            # configured endpoint (bounded by HEALTH_RUNPOD_TIMEOUT_SECONDS).
+            # _runpod_probe_once() is single-flight so a stuck probe cannot
+            # pile up one executor thread per /health poll.
             return bool(
                 await asyncio.wait_for(
                     asyncio.to_thread(_runpod_probe_once),
@@ -5463,8 +5560,13 @@ async def health_check():
     # does not depend on ComfyUI, so a ComfyUI/caretaker outage is reported as
     # a separate component rather than as a dead backend. ``degraded`` means no
     # generation path is advertised: local ComfyUI is not reachable and RunPod
-    # is not configured. ``runpod_available`` mirrors RunPodClient.is_available()
-    # (API key configured), not a live RunPod service health probe.
+    # is not configured or fails its bounded reachability probe.
+    # ``runpod_available`` is true only when RunPod is configured (API key and
+    # endpoint present) and answers an authenticated health request; a
+    # configured-but-unreachable or bad-credential RunPod no longer masks a
+    # ComfyUI outage. The RunPod probe result is cached briefly
+    # (HEALTH_RUNPOD_CACHE_SECONDS) so per-poll latency and RunPod API traffic
+    # stay bounded.
     return {
         "status": "healthy",
         "timestamp": datetime.now().isoformat(),

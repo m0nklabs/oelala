@@ -131,11 +131,18 @@ async def test_health_keeps_comfyui_available_separate(monkeypatch):
 @pytest.mark.asyncio
 async def test_health_not_degraded_when_only_cloud_is_available(monkeypatch):
     class _FakeRunpod:
+        api_key = "test-key"
+        default_endpoint_id = "ep-test"
+
         def is_available(self) -> bool:
+            return True
+
+        def has_endpoint(self) -> bool:
             return True
 
     monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
     monkeypatch.setattr(app_module, "_runpod", _FakeRunpod())
+    monkeypatch.setattr(app_module, "_runpod_health_request", lambda *a, **k: True)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=backend_app), base_url="http://test"
@@ -292,12 +299,19 @@ async def test_health_concurrent_fast_runpod_probes_both_report_available(monkey
     import time
 
     class _FastRunpod:
+        api_key = "test-key"
+        default_endpoint_id = "ep-test"
+
         def is_available(self) -> bool:
             time.sleep(0.01)
             return True
 
+        def has_endpoint(self) -> bool:
+            return True
+
     monkeypatch.setattr(app_module, "get_comfyui_client", lambda: _FakeComfy(False))
     monkeypatch.setattr(app_module, "_runpod", _FastRunpod())
+    monkeypatch.setattr(app_module, "_runpod_health_request", lambda *a, **k: True)
 
     first, second = await asyncio.gather(
         app_module.health_check(), app_module.health_check()
