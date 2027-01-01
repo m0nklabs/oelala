@@ -1509,6 +1509,24 @@ def test_serve_stdio_turns_recursion_error_into_parse_error(make_server, mcp, mo
     assert responses[1] == {"jsonrpc": "2.0", "id": 7, "result": {}}
 
 
+def test_serve_stdio_survives_unpaired_surrogate_id_frame(make_server, mcp):
+    harness = make_server()
+    surrogate_frame = (
+        b'{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}\n'
+    )
+    ping = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}).encode() + b"\n"
+    stdin = io.BytesIO(surrogate_frame + ping)
+    stdout = io.BytesIO()
+    assert mcp.serve_stdio(harness.server, stdin=stdin, stdout=stdout) == 0
+    output_bytes = stdout.getvalue()
+    output_bytes.decode("utf-8")  # would raise without ASCII escaping
+    assert output_bytes.isascii()
+    responses = [json.loads(line) for line in output_bytes.decode("utf-8").splitlines()]
+    assert len(responses) == 2
+    assert responses[0] == {"jsonrpc": "2.0", "id": "\ud800", "result": {}}
+    assert responses[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
 def _run_stdio_server(docs_root, payload_text, env_overrides=None, extra_args=None, cwd=None):
     env = {
         "PATH": os.environ.get("PATH", ""),

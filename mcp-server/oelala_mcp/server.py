@@ -1550,7 +1550,9 @@ def _read_frame(stream: BinaryIO) -> bytes | None:
 
 
 def _write_response(stream: BinaryIO, response: dict[str, Any]) -> None:
-    data = json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n"
+    # Escape non-ASCII so a client-supplied unpaired surrogate (for example in an
+    # echoed ``id``) cannot raise UnicodeEncodeError when encoding the frame.
+    data = json.dumps(response, ensure_ascii=True, separators=(",", ":")) + "\n"
     stream.write(data.encode("utf-8"))
     stream.flush()
 
