@@ -1137,3 +1137,67 @@ def test_lora_basename_fallback_still_matches_compatible_family(
     assert lora["has_registry"] is True
     assert lora["display_name"] == "Flat SDXL"
     assert lora["base_model"] == "sdxl"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_lora_inventory_enrichment_selects_compatible_family_candidate(
+    catalog_env, monkeypatch, reverse
+):
+    client, _registry, catalog = catalog_env
+    registry = {
+        "sdxl/foo.safetensors": _make_registry_meta("SDXL Foo", base_model="sdxl"),
+    }
+    installed = _make_scanned_lora(
+        filename="foo.safetensors",
+        path="sdxl/foo.safetensors",
+        name="SDXL Foo",
+        base_model="sdxl",
+        category="sdxl",
+        registry=registry["sdxl/foo.safetensors"],
+    )
+    sdxl_entry = {
+        "filename": "foo.safetensors",
+        "role": "lora",
+        "target_dir": "loras",
+        "family": "sdxl",
+        "base_model": "sdxl",
+        "quantization": "fp16",
+        "size_gb": 0.25,
+        "sources": {"hf_upstream": "https://example.invalid/sdxl"},
+        "available_on": {"local_comfyui_ai_kvm2": True},
+        "used_by": [],
+        "notes": [],
+    }
+    minimax_entry = {
+        "filename": "foo.safetensors",
+        "role": "lora",
+        "target_dir": "loras",
+        "family": "minimax_h3",
+        "base_model": "minimax_h3",
+        "quantization": "int8",
+        "size_gb": 22.89,
+        "sources": {"hf_upstream": "https://example.invalid/minimax"},
+        "available_on": {"runpod_h3_worker": "on_demand_download"},
+        "used_by": [],
+        "notes": [],
+    }
+    inventory_entries = [sdxl_entry, minimax_entry]
+    if reverse:
+        inventory_entries.reverse()
+    inventory = {
+        "meta": {"counts": {"entries": 2}},
+        "entries": inventory_entries,
+    }
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_scanned_loras", lambda: [installed])
+    monkeypatch.setattr(catalog, "_load_model_catalog", lambda: inventory)
+
+    data = _catalog(client, role="loras", family="sdxl")
+    assert data["counts"] == {"adapters": 0, "loras": 1, "inventory": 0}
+    lora = data["loras"][0]
+    assert lora["path"] == "sdxl/foo.safetensors"
+    assert lora["base_model"] == "sdxl"
+    assert lora["quantization"] == "fp16"
+    assert lora["size_gb"] == pytest.approx(0.25)
+    assert lora["available_on"] == {"local_comfyui_ai_kvm2": True}
+    assert lora["sources"] == {"hf_upstream": "https://example.invalid/sdxl"}

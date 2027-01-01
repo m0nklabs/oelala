@@ -391,6 +391,39 @@ def _families_conflict(first: Optional[str], second: Optional[str]) -> bool:
     return canonical_first != canonical_second
 
 
+def _inventory_families(entry: dict[str, Any]) -> set[str]:
+    """Canonical known families named by an inventory entry."""
+    families = {
+        _canonical_family(entry.get(key))
+        for key in ("base_model", "family")
+        if entry.get(key)
+    }
+    families.discard("")
+    families.discard("unknown")
+    return families
+
+
+def _select_inventory_entry(
+    entries: list[dict[str, Any]], base_model: Optional[str]
+) -> Optional[dict[str, Any]]:
+    """Pick the inventory candidate compatible with the known LoRA family."""
+    if not entries:
+        return None
+    canonical_base = _canonical_family(base_model)
+    if not canonical_base or canonical_base == "unknown":
+        return entries[0]
+    unknown_family: Optional[dict[str, Any]] = None
+    for entry in entries:
+        families = _inventory_families(entry)
+        if not families:
+            if unknown_family is None:
+                unknown_family = entry
+            continue
+        if canonical_base in families:
+            return entry
+    return unknown_family
+
+
 def _retired_family_keys() -> set[str]:
     return {_canonical_family(key) for key in RETIRED_MODEL_FAMILIES}
 
@@ -686,7 +719,7 @@ def _build_loras(
         seen_paths.add(lora.path)
         scanned.append(lora)
     data = _load_model_catalog()
-    inventory_by_basename: dict[str, dict[str, Any]] = {}
+    inventory_by_basename: dict[str, list[dict[str, Any]]] = {}
     if isinstance(data, dict) and isinstance(data.get("entries"), list):
         for entry in data["entries"]:
             if (
@@ -694,7 +727,7 @@ def _build_loras(
                 and entry.get("role") == "lora"
                 and isinstance(entry.get("filename"), str)
             ):
-                inventory_by_basename[entry["filename"]] = entry
+                inventory_by_basename.setdefault(entry["filename"], []).append(entry)
 
     # Match scanned files to registry keys by relative path first, then basename
     # (the scanner can flatten nested LoRA directories on a mount).
@@ -737,34 +770,22 @@ def _build_loras(
             trigger_examples = []
             has_registry = False
 
-        inventory_entry = inventory_by_basename.get(filename)
-        if inventory_entry is None and registry_key:
-            inventory_entry = inventory_by_basename.get(registry_key.rsplit("/", 1)[-1])
+        inventory_entries = inventory_by_basename.get(filename, [])
+        if not inventory_entries and registry_key:
+            inventory_entries = inventory_by_basename.get(
+                registry_key.rsplit("/", 1)[-1], []
+            )
         if not base_model and scanned_lora is not None:
             base_model = scanned_lora.base_model or ""
-        if inventory_entry is not None and base_model:
-            # A matching filename is not enough: the inventory entry may
-            # describe a different model family (e.g. a MiniMax-H3 model that
-            # shares its basename with an installed SDXL LoRA). Only enrich
-            # when both known families agree; unknown families stay compatible.
-            inventory_families = {
-                _canonical_family(inventory_entry.get(key))
-                for key in ("base_model", "family")
-                if inventory_entry.get(key)
-            }
-            inventory_families.discard("")
-            inventory_families.discard("unknown")
-            canonical_base = _canonical_family(base_model)
-            if (
-                inventory_families
-                and canonical_base
-                and canonical_base != "unknown"
-                and canonical_base not in inventory_families
-            ):
-                inventory_entry = None
+        # A matching filename is not enough: the inventory may hold entries
+        # for several model families. Select a compatible one (unknown
+        # families stay compatible); never attach another family's metadata.
+        inventory_entry = _select_inventory_entry(inventory_entries, base_model)
         if not base_model and inventory_entry is not None:
-            inventory_base = str(inventory_entry.get("base_model") or "")
-            if inventory_base and inventory_base != "unknown":
+            inventory_base = str(
+                inventory_entry.get("base_model") or inventory_entry.get("family") or ""
+            )
+            if inventory_base and _canonical_family(inventory_base) != "unknown":
                 base_model = inventory_base
         if not display_name and scanned_lora is not None:
             display_name = scanned_lora.name or ""
