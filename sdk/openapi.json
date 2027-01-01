@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Oelala API",
-    "description": "AI-powered video and image generation API. Generate stunning content with text prompts or source images.\n\n**Status:** The V2 generation core is implemented: `POST /v2/generate` (JWT Bearer only; API keys are not accepted), `GET /v2/adapters` and `POST /v2/estimate` (both public). Webhook management (`/webhooks/*`) requires a JWT Bearer token. API v1 (`/api/v1/*`) uses the `X-API-Key` header: `GET /api/v1/health` and `GET /api/v1/credits` are implemented, while `POST /api/v1/generate`, `GET /api/v1/jobs/{job_id}` and `GET /api/v1/jobs/{job_id}/download` are not implemented and always return HTTP 501 without charging credits. `GET /health` and `GET /health/deep` are public.",
+    "description": "AI-powered video and image generation API. Generate stunning content with text prompts or source images.\n\n**Status:** The V2 generation core is implemented: `POST /v2/generate` (JWT Bearer only; API keys are not accepted), `GET /v2/adapters` and `POST /v2/estimate` (both public). Webhook management (`/webhooks/*`) requires a JWT Bearer token. API v1 (`/api/v1/*`) uses the `X-API-Key` header: `GET /api/v1/health` and `GET /api/v1/credits` are implemented, while `POST /api/v1/generate`, `GET /api/v1/jobs/{job_id}` and `GET /api/v1/jobs/{job_id}/download` are not implemented and always return HTTP 501 without charging credits. `GET /health` and `GET /health/deep` are public. Every HTTP response carries an `X-Request-ID` header (a safe inbound value matching `^[A-Za-z0-9._:-]{1,128}$` is echoed, otherwise one is generated). `/v2/*` error responses use a JSON envelope with `detail`, `request_id` and a stable `code`; non-V2 error bodies keep their existing shapes.",
     "version": "1.0.0",
     "contact": {
       "name": "Oelala",
@@ -50,6 +50,14 @@
                   "$ref": "#/components/schemas/GenerationResult"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "400": {
@@ -57,7 +65,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorDetail"
+                  "$ref": "#/components/schemas/V2Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -67,7 +83,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorDetail"
+                  "$ref": "#/components/schemas/V2Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -80,6 +104,14 @@
                   "$ref": "#/components/schemas/InsufficientCreditsError"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "413": {
@@ -87,7 +119,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorDetail"
+                  "$ref": "#/components/schemas/V2Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -97,7 +137,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/V2ValidationError"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -107,7 +155,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorDetail"
+                  "$ref": "#/components/schemas/V2Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -117,7 +173,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorDetail"
+                  "$ref": "#/components/schemas/V2Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -126,6 +190,19 @@
         "security": [
           {
             "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Optional request correlation id. Echoed as the X-Request-ID response header when it matches ^[A-Za-z0-9._:-]{1,128}$; absent, malformed or unsafe values are replaced with a generated id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "maxLength": 128
+            }
           }
         ]
       }
@@ -147,6 +224,14 @@
                   "$ref": "#/components/schemas/AdaptersResponse"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "503": {
@@ -154,12 +239,33 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorDetail"
+                  "$ref": "#/components/schemas/V2Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Optional request correlation id. Echoed as the X-Request-ID response header when it matches ^[A-Za-z0-9._:-]{1,128}$; absent, malformed or unsafe values are replaced with a generated id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "maxLength": 128
+            }
+          }
+        ]
       }
     },
     "/v2/estimate": {
@@ -189,6 +295,14 @@
                   "$ref": "#/components/schemas/EstimateResponse"
                 }
               }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "400": {
@@ -196,7 +310,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorDetail"
+                  "$ref": "#/components/schemas/V2Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -206,7 +328,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/V2ValidationError"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -216,12 +346,33 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorDetail"
+                  "$ref": "#/components/schemas/V2Error"
+                }
+              }
+            },
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation id for this response. Always present; equals the `request_id` field on `/v2/*` error bodies and is the safe inbound X-Request-ID when supplied, otherwise a generated id.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Optional request correlation id. Echoed as the X-Request-ID response header when it matches ^[A-Za-z0-9._:-]{1,128}$; absent, malformed or unsafe values are replaced with a generated id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "maxLength": 128
+            }
+          }
+        ]
       }
     },
     "/api/v1/generate": {
@@ -1142,7 +1293,7 @@
     "/health/deep": {
       "get": {
         "summary": "Deep Health Check",
-        "description": "Extended health check \u2014 tests ComfyUI, storage, and Supabase connectivity.",
+        "description": "Extended health check — tests ComfyUI, storage, and Supabase connectivity.",
         "operationId": "deep_health_check_health_deep_get",
         "responses": {
           "200": {
@@ -1891,7 +2042,7 @@
         "description": "A single LoRA in the request stack."
       },
       "AdapterConstraints": {
-        "description": "Declares what an adapter supports \u2014 used by router AND frontend.",
+        "description": "Declares what an adapter supports — used by router AND frontend.",
         "properties": {
           "max_width": {
             "default": 2048,
@@ -2816,7 +2967,7 @@
       "InsufficientCreditsError": {
         "type": "object",
         "title": "InsufficientCreditsError",
-        "description": "HTTP 402 response when the user's credit balance is below the required amount.",
+        "description": "HTTP 402 response when the user's credit balance is below the required amount. Wrapped in the /v2/* error envelope: `request_id` equals the X-Request-ID response header and `code` is insufficient_credits.",
         "properties": {
           "detail": {
             "type": "object",
@@ -2849,10 +3000,93 @@
               "available",
               "packages"
             ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "const": "insufficient_credits"
           }
         },
         "required": [
-          "detail"
+          "detail",
+          "request_id",
+          "code"
+        ]
+      },
+      "V2Error": {
+        "type": "object",
+        "title": "V2Error",
+        "description": "Structured error envelope returned for /v2/* error responses. `detail` is the unchanged human-readable FastAPI detail text; `request_id` equals the X-Request-ID response header; `code` is a stable machine-readable code.",
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "Stable machine-readable error code.",
+            "examples": [
+              "invalid_request",
+              "unauthorized",
+              "insufficient_credits",
+              "forbidden",
+              "not_found",
+              "method_not_allowed",
+              "conflict",
+              "payload_too_large",
+              "unsupported_media_type",
+              "rate_limited",
+              "validation_error",
+              "generation_failed",
+              "internal_error",
+              "bad_gateway",
+              "service_unavailable",
+              "v2_not_initialized",
+              "http_error"
+            ]
+          }
+        },
+        "required": [
+          "detail",
+          "request_id",
+          "code"
+        ]
+      },
+      "V2ValidationError": {
+        "type": "object",
+        "title": "V2ValidationError",
+        "description": "Structured 422 validation-error envelope for /v2/* routes. `detail` keeps FastAPI's validation error list unchanged; `request_id` equals the X-Request-ID response header; `code` is always validation_error.",
+        "properties": {
+          "detail": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "const": "validation_error"
+          }
+        },
+        "required": [
+          "detail",
+          "request_id",
+          "code"
         ]
       }
     },

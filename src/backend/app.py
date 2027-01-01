@@ -130,6 +130,9 @@ sys.path.append(str(paths.checkout_root()))  # Add oelala root directory
 
 import ai_settings  # noqa: E402  (shared Guardian model defaults)
 
+# Request IDs + /v2 structured error envelopes (issue #480)
+from request_ids import install_request_id_support  # noqa: E402
+
 # Authentication
 from auth import (
     get_current_user,
@@ -684,6 +687,12 @@ async def request_metrics_middleware(request: Request, call_next):
     # Header for debugging
     response.headers["X-Response-Time"] = f"{elapsed_ms}ms"
     return response
+
+
+# Request-ID middleware + /v2 structured error envelope handlers
+# Installed last so it wraps the other HTTP middlewares and stamps every
+# response, including errors, with X-Request-ID.
+install_request_id_support(app)
 
 
 # API v1 router (programmatic access)
