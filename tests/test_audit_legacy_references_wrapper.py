@@ -67,6 +67,16 @@ def test_a_wrapper_launched_through_env_is_not_reported(tmp_path):
     assert audit.scan_processes(proc, NEEDLE) == []
 
 
+def test_a_wrapper_with_a_long_value_option_is_not_reported(tmp_path):
+    """`sudo --user root sh /opt/gate.sh --path /srv/old` must consume the user operand."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["sudo", "--user", "root", "sh", "/opt/gate.sh", "--path", NEEDLE],
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
 def test_an_inline_wrapper_invoking_the_audit_is_not_reported(tmp_path):
     """`sh -c 'python3 scripts/audit_legacy_references.py "$@"' sh --path …`."""
     proc = _ancestor_proc(
@@ -92,6 +102,25 @@ def test_an_ancestor_executing_a_script_inside_the_tree_is_still_reported(tmp_pa
 
     assert len(hits) == 1, hits
     assert hits[0]["file"].endswith("/cmdline")
+
+
+def test_python_check_hash_based_pycs_option_before_the_script(tmp_path):
+    """`--check-hash-based-pycs always` takes a value; the following script is the dependency."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["python3", "--check-hash-based-pycs", "always", f"{NEEDLE}/supervisor.py"],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_bash_shopt_option_before_the_script(tmp_path):
+    """`bash -O extglob /srv/old/supervisor.sh`: `extglob` is an option value, not the script."""
+    proc = _ancestor_proc(
+        tmp_path, ["bash", "-O", "extglob", f"{NEEDLE}/supervisor.sh"]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
 def test_an_ancestor_executable_inside_the_tree_is_still_reported(tmp_path):

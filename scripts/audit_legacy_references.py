@@ -5851,7 +5851,13 @@ _CMD_WRAPPERS = {
     "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
     "setsid": set(),
     "nohup": set(),
-    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U"},
+    "sudo": {
+        "-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "-R",
+        "-a", "-c",
+        "--user", "--group", "--host", "--prompt", "--close-from", "--chdir",
+        "--role", "--type", "--other-user", "--command-timeout", "--chroot",
+        "--auth-type", "--login-class",
+    },
     "doas": {"-u", "-C"},
 }
 #: Wrappers whose command is preceded by positional operands (timeout's DURATION).
@@ -5866,7 +5872,7 @@ _INLINE_CODE_FLAGS = {
     "perl": {"-e", "-E"},
     "ruby": {"-e"},
     "node": {"-e", "--eval", "-p", "--print"},
-    "php": {"-r"},
+    "php": {"-r", "-B", "-R", "-E"},
     "lua": {"-e"},
 }
 #: Families that keep parsing options after inline code: Perl/Ruby/Lua allow repeated code,
@@ -5874,16 +5880,21 @@ _INLINE_CODE_FLAGS = {
 _CONTINUE_AFTER_INLINE_FAMILIES = frozenset({"perl", "ruby", "lua", "node"})
 #: Interpreter flags that take a separate value worth matching (include paths, options).
 _INTERPRETER_VALUE_FLAGS = {
-    "shell": {"-o", "--rcfile", "--init-file"},
-    "python": {"-W", "-X"},
+    "shell": {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"},
+    "python": {"-W", "-X", "--check-hash-based-pycs"},
     "perl": {"-I", "-M", "-m"},
-    "ruby": {"-I", "-r", "-C", "-E", "-K", "-T"},
-    "node": {"-r", "--require", "--loader", "--import", "-C"},
-    "php": {"-c", "-d", "-z"},
+    "ruby": {"-I", "-r", "-C", "-E", "-K", "-T", "--encoding"},
+    "node": {
+        "-r", "--require", "--loader", "--import", "-C", "--conditions",
+        "--title", "--input-type", "--env-file", "--env-file-if-exists",
+        "--inspect-port", "--diagnostic-dir", "--watch-path",
+        "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
+    },
+    "php": {"-c", "-d", "-z", "--define", "--php-ini"},
     "lua": {"-l"},
 }
-#: Interpreter flags whose value IS the script path (PHP's `-f script`).
-_SCRIPT_FLAGS = {"php": {"-f"}}
+#: Interpreter flags whose value IS the script path (PHP's `-f script` / `-F script`).
+_SCRIPT_FLAGS = {"php": {"-f", "-F"}}
 
 
 def _interpreter_family(name: str) -> str | None:
