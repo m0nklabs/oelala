@@ -96,15 +96,36 @@ ESTIMATE_RESPONSE = {
 def _attach_sync_transport(
     client: OelalaClient, handler: Callable[[httpx.Request], httpx.Response]
 ) -> OelalaClient:
-    """Point an existing client at a MockTransport without changing its config."""
-    client._client._transport = httpx.MockTransport(handler)
+    """Replace the client's HTTP client with a MockTransport-backed one.
+
+    Rebuilding the httpx client (instead of swapping only ``_transport``)
+    drops any proxy mounts httpx derives from environment variables, and
+    ``trust_env=False`` keeps env proxies/netrc out of these offline tests.
+    """
+    old_client = client._client
+    client._client = httpx.Client(
+        base_url=client._base_url,
+        headers=old_client.headers,
+        timeout=old_client.timeout,
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+    old_client.close()
     return client
 
 
-def _attach_async_transport(
+async def _attach_async_transport(
     client: AsyncOelalaClient, handler: Callable[[httpx.Request], Any]
 ) -> AsyncOelalaClient:
-    client._client._transport = httpx.MockTransport(handler)
+    old_client = client._client
+    client._client = httpx.AsyncClient(
+        base_url=client._base_url,
+        headers=old_client.headers,
+        timeout=old_client.timeout,
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+    await old_client.aclose()
     return client
 
 
@@ -138,9 +159,11 @@ def _sync_client(handler: Callable[[httpx.Request], httpx.Response], **credentia
     return _attach_sync_transport(client, handler)
 
 
-def _async_client(handler: Callable[[httpx.Request], Any], **credentials: Any) -> AsyncOelalaClient:
+async def _async_client(
+    handler: Callable[[httpx.Request], Any], **credentials: Any
+) -> AsyncOelalaClient:
     client = AsyncOelalaClient(base_url=BASE_URL, **credentials)
-    return _attach_async_transport(client, handler)
+    return await _attach_async_transport(client, handler)
 
 
 def _text_request() -> V2GenerationRequest:
@@ -377,6 +400,21 @@ class TestSyncAuthSeparation:
 
 
 class TestSyncErrorsAndConstruction:
+    def test_mock_transport_ignores_environment_proxies(self, monkeypatch):
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.setenv("HTTP_PROXY", "http://proxy.test.invalid:9")
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test.invalid:9")
+        monkeypatch.setenv("ALL_PROXY", "http://proxy.test.invalid:9")
+        calls, handler = _json_handler(GENERATE_RESULT)
+        client = _sync_client(handler, access_token=ACCESS_TOKEN)
+
+        result = client.v2_generate(_text_request())
+
+        assert result.prompt_id == "prompt-123"
+        assert len(calls) == 1
+        assert calls[0].url.host == "api.test.invalid"
+
     @pytest.mark.parametrize(
         ("status", "expected"),
         [
@@ -442,7 +480,7 @@ class TestAsyncV2:
             calls.append(request)
             return httpx.Response(200, json=responses[request.url.path])
 
-        client = _async_client(
+        client = await _async_client(
             handler, api_key=API_KEY, access_token=ACCESS_TOKEN
         )
         async with client:
@@ -477,7 +515,7 @@ class TestAsyncV2:
     @pytest.mark.asyncio
     async def test_works_with_access_token_only(self):
         calls, handler = _json_handler(GENERATE_RESULT)
-        client = _async_client(handler, access_token=ACCESS_TOKEN)
+        client = await _async_client(handler, access_token=ACCESS_TOKEN)
 
         async with client:
             result = await client.v2_generate(
@@ -489,9 +527,26 @@ class TestAsyncV2:
         assert "x-api-key" not in calls[0].headers
 
     @pytest.mark.asyncio
+    async def test_mock_transport_ignores_environment_proxies(self, monkeypatch):
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.setenv("HTTP_PROXY", "http://proxy.test.invalid:9")
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test.invalid:9")
+        monkeypatch.setenv("ALL_PROXY", "http://proxy.test.invalid:9")
+        calls, handler = _json_handler(GENERATE_RESULT)
+        client = await _async_client(handler, access_token=ACCESS_TOKEN)
+
+        async with client:
+            result = await client.v2_generate(_text_request())
+
+        assert result.prompt_id == "prompt-123"
+        assert len(calls) == 1
+        assert calls[0].url.host == "api.test.invalid"
+
+    @pytest.mark.asyncio
     async def test_v2_generate_requires_bearer_token(self):
         calls, handler = _json_handler(GENERATE_RESULT)
-        client = _async_client(handler, api_key=API_KEY)
+        client = await _async_client(handler, api_key=API_KEY)
 
         async with client:
             with pytest.raises(AuthenticationError) as excinfo:
@@ -510,7 +565,7 @@ class TestAsyncV2:
                 return httpx.Response(200, json=ESTIMATE_RESPONSE)
             return httpx.Response(200, json=ADAPTERS_RESPONSE)
 
-        client = _async_client(handler, api_key=API_KEY)
+        client = await _async_client(handler, api_key=API_KEY)
 
         async with client:
             estimate = await client.v2_estimate(_text_request())
@@ -528,7 +583,7 @@ class TestAsyncV2:
         calls, handler = _json_handler(
             {"balance": 10, "lifetime_purchased": 20, "lifetime_used": 10}
         )
-        client = _async_client(handler, api_key=API_KEY, access_token=ACCESS_TOKEN)
+        client = await _async_client(handler, api_key=API_KEY, access_token=ACCESS_TOKEN)
 
         async with client:
             credits = await client.get_credits()
@@ -542,7 +597,7 @@ class TestAsyncV2:
     @pytest.mark.asyncio
     async def test_v1_methods_require_api_key(self):
         calls, handler = _json_handler(GENERATE_RESULT)
-        client = _async_client(handler, access_token=ACCESS_TOKEN)
+        client = await _async_client(handler, access_token=ACCESS_TOKEN)
 
         async with client:
             with pytest.raises(AuthenticationError) as excinfo:
@@ -559,7 +614,7 @@ class TestAsyncV2:
             calls.append(request)
             return httpx.Response(422, json={"detail": "bad operation"})
 
-        client = _async_client(handler, access_token=ACCESS_TOKEN)
+        client = await _async_client(handler, access_token=ACCESS_TOKEN)
 
         async with client:
             with pytest.raises(ValidationError) as excinfo:
@@ -580,7 +635,7 @@ class TestAsyncV2:
                 calls.append(request)
                 return httpx.Response(_status, json={"detail": "nope"})
 
-            client = _async_client(handler, access_token=ACCESS_TOKEN)
+            client = await _async_client(handler, access_token=ACCESS_TOKEN)
             async with client:
                 with pytest.raises(expected) as excinfo:
                     await client.v2_adapters()
