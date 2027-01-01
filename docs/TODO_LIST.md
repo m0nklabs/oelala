@@ -74,7 +74,7 @@ The main functionality is complete! All MEGA issues for core features are done:
 - ✅ Admin Panel (MEGA #84)
 - ✅ Supabase Database (EPIC #91)
 - ✅ API Keys & Webhooks (#62, #63)
-- ✅ Public REST API v1 (#65)
+- ⚠️ Public REST API v1 (#65) — partial: health/credits/API-key management work; generate, job status and download return 501 and never charge credits (#456)
 - ✅ Retention Policy (#71)
 
 ---
@@ -161,7 +161,7 @@ The main functionality is complete! All MEGA issues for core features are done:
 
 ### 2026-01-11
 - [x] Real-Time Queue & Progress (MEGA #8)
-- [x] Public REST API v1 (#65)
+- [x] Public REST API v1 (#65) — partial only: health, credits and API-key management; generate/job status/download are 501 stubs since #456
 
 ### 2026-01-10
 - [x] Admin Panel (MEGA #84), Auto-Upload (MEGA #7), WebSocket progress

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Oelala API",
-    "description": "AI-powered video and image generation API. Generate stunning content with text prompts or source images.",
+    "description": "AI-powered video and image generation API. Generate stunning content with text prompts or source images.\n\n**Status:** The API v1 generation, job-status and download endpoints are not implemented and always return HTTP 501 without charging credits. The API v1 health and credits endpoints are implemented.",
     "version": "1.0.0",
     "contact": {
       "name": "Oelala",
@@ -28,8 +28,8 @@
         "tags": [
           "API v1"
         ],
-        "summary": "Generate",
-        "description": "Generate image or video using AI.\n\n**Authentication:** Requires API key via `X-API-Key` header.\n\n**Credit Costs:**\n- Text-to-Image (SDXL): ~10 credits\n- Text-to-Video (Wan2.2): ~50-200 credits depending on duration\n- Image-to-Video (Wan2.2): ~50-200 credits depending on duration\n\n**Rate Limits:** TBD (per API key)\n\n**Example:**\n```bash\ncurl -X POST https://oelala.xyz/api/v1/generate \\\n  -H \"X-API-Key: oelala_your_key_here\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\n    \"type\": \"text-to-image\",\n    \"prompt\": \"a beautiful sunset over mountains\",\n    \"width\": 1024,\n    \"height\": 1024\n  }'\n```",
+        "summary": "Generate (not implemented)",
+        "description": "Not implemented. Always returns HTTP 501 after authentication and request validation; no job is created and no credits are checked or deducted. Missing or invalid API keys still return 401, and malformed request bodies return 422.",
         "operationId": "generate_api_v1_generate_post",
         "requestBody": {
           "content": {
@@ -42,12 +42,12 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "description": "Successful Response",
+          "401": {
+            "description": "Missing or invalid API key",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GenerateResponse"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -61,13 +61,25 @@
                 }
               }
             }
+          },
+          "501": {
+            "description": "Not implemented: no job is created and no credits are checked or deducted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
           }
         },
         "security": [
           {
             "APIKeyHeader": []
           }
-        ]
+        ],
+        "deprecated": true,
+        "x-not-implemented": true
       }
     },
     "/api/v1/jobs/{job_id}": {
@@ -75,8 +87,8 @@
         "tags": [
           "API v1"
         ],
-        "summary": "Get Job Status",
-        "description": "Get status of a generation job.\n\n**Authentication:** Requires API key via `X-API-Key` header.\n\n**Job Statuses:**\n- `queued`: Job is waiting to start\n- `running`: Job is currently processing\n- `completed`: Job finished successfully, result ready for download\n- `failed`: Job failed with error\n\n**Polling:** Poll this endpoint every 5-10 seconds until status is `completed` or `failed`.\n\n**Example:**\n```bash\ncurl https://oelala.xyz/api/v1/jobs/abc-123 \\\n  -H \"X-API-Key: oelala_your_key_here\"\n```",
+        "summary": "Get Job Status (not implemented)",
+        "description": "Not implemented. Always returns HTTP 501 after authentication; API v1 generation does not create jobs, so there is no status to report. Missing or invalid API keys still return 401.",
         "operationId": "get_job_status_api_v1_jobs__job_id__get",
         "security": [
           {
@@ -95,12 +107,12 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful Response",
+          "401": {
+            "description": "Missing or invalid API key",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/JobStatus"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -114,8 +126,20 @@
                 }
               }
             }
+          },
+          "501": {
+            "description": "Not implemented: API v1 jobs are not created or tracked, so there is no status to report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
           }
-        }
+        },
+        "deprecated": true,
+        "x-not-implemented": true
       }
     },
     "/api/v1/jobs/{job_id}/download": {
@@ -123,8 +147,8 @@
         "tags": [
           "API v1"
         ],
-        "summary": "Download Job Result",
-        "description": "Download the result of a completed job.\n\n**Authentication:** Requires API key via `X-API-Key` header.\n\n**Prerequisites:** Job must be in `completed` status (check with `/jobs/{job_id}` first).\n\n**Response:** Binary file (image/png, image/jpeg, or video/mp4)\n\n**Example:**\n```bash\ncurl https://oelala.xyz/api/v1/jobs/abc-123/download \\\n  -H \"X-API-Key: oelala_your_key_here\" \\\n  -o result.mp4\n```",
+        "summary": "Download Job Result (not implemented)",
+        "description": "Not implemented. Always returns HTTP 501 after authentication; API v1 generation does not create jobs, so there is no result to download. Missing or invalid API keys still return 401.",
         "operationId": "download_job_result_api_v1_jobs__job_id__download_get",
         "security": [
           {
@@ -143,11 +167,13 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful Response",
+          "401": {
+            "description": "Missing or invalid API key",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
               }
             }
           },
@@ -160,8 +186,20 @@
                 }
               }
             }
+          },
+          "501": {
+            "description": "Not implemented: API v1 jobs are not created, so there is no result to download.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
           }
-        }
+        },
+        "deprecated": true,
+        "x-not-implemented": true
       }
     },
     "/api/v1/credits": {
@@ -170,7 +208,7 @@
           "API v1"
         ],
         "summary": "Get Credits",
-        "description": "Get current credit balance.\n\n**Authentication:** Requires API key via `X-API-Key` header.\n\n**Example:**\n```bash\ncurl https://oelala.xyz/api/v1/credits \\\n  -H \"X-API-Key: oelala_your_key_here\"\n```",
+        "description": "Get current credit balance.\n\n**Authentication:** Requires API key via `X-API-Key` header.\n\n**Example:**\n```bash\ncurl https://api.oelala.xyz/api/v1/credits \\\n  -H \"X-API-Key: oelala_your_key_here\"\n```",
         "operationId": "get_credits_api_v1_credits_get",
         "responses": {
           "200": {
@@ -647,6 +685,19 @@
         "title": "CreditsResponse",
         "description": "Credits balance response."
       },
+      "ErrorDetail": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorDetail"
+      },
       "GenerateRequest": {
         "properties": {
           "type": {
@@ -785,45 +836,6 @@
         "title": "GenerateRequest",
         "description": "Request body for generation endpoint."
       },
-      "GenerateResponse": {
-        "properties": {
-          "job_id": {
-            "type": "string",
-            "title": "Job Id",
-            "description": "Unique job identifier"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status",
-            "description": "Job status (queued, running, completed, failed)"
-          },
-          "credits_used": {
-            "type": "integer",
-            "title": "Credits Used",
-            "description": "Credits deducted for this generation"
-          },
-          "estimated_time_seconds": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Estimated Time Seconds",
-            "description": "Estimated completion time in seconds"
-          }
-        },
-        "type": "object",
-        "required": [
-          "job_id",
-          "status",
-          "credits_used"
-        ],
-        "title": "GenerateResponse",
-        "description": "Response from generation endpoint."
-      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -836,102 +848,6 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
-      },
-      "JobStatus": {
-        "properties": {
-          "job_id": {
-            "type": "string",
-            "title": "Job Id",
-            "description": "Job identifier"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "queued",
-              "running",
-              "completed",
-              "failed"
-            ],
-            "title": "Status",
-            "description": "Current job status"
-          },
-          "progress": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 100.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Progress",
-            "description": "Progress percentage"
-          },
-          "created_at": {
-            "type": "string",
-            "title": "Created At",
-            "description": "Job creation timestamp (ISO 8601)"
-          },
-          "completed_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Completed At",
-            "description": "Job completion timestamp"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "Error message if failed"
-          },
-          "result_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Result Url",
-            "description": "URL to download result (when completed)"
-          },
-          "metadata": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Metadata",
-            "description": "Additional job metadata"
-          }
-        },
-        "type": "object",
-        "required": [
-          "job_id",
-          "status",
-          "created_at"
-        ],
-        "title": "JobStatus",
-        "description": "Job status response."
       },
       "TestWebhookResponse": {
         "properties": {

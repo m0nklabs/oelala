@@ -2,6 +2,14 @@
 
 Public REST API for programmatic access to Oelala AI video generation.
 
+> **Status:** Partially implemented.
+> - **Implemented:** `GET /api/v1/health`, `GET /api/v1/credits`, and the
+>   JWT-authenticated API key management endpoints under `/api/keys`.
+> - **Not implemented:** `POST /api/v1/generate`, `GET /api/v1/jobs/{job_id}`
+>   and `GET /api/v1/jobs/{job_id}/download`. Authenticated requests to these
+>   endpoints return HTTP **501**; no job is created and **no credits are
+>   checked or deducted**. Missing or invalid API keys still return 401.
+
 ## Authentication
 
 The API uses API keys for authentication. You can create API keys from your account dashboard.
@@ -21,21 +29,26 @@ API keys look like this: `oelala_1234567890abcdef...`
 Include your API key in the `X-API-Key` header:
 
 ```bash
-curl https://oelala.xyz/api/v1/... \
+curl https://api.oelala.xyz/api/v1/credits \
   -H "X-API-Key: oelala_your_key_here"
 ```
 
 ## Base URL
 
 ```
-https://oelala.xyz/api/v1
+https://api.oelala.xyz
 ```
+
+`https://api.oelala.xyz` is the backend host documented in
+[INFRASTRUCTURE.md](INFRASTRUCTURE.md); `https://oelala.xyz` is the frontend.
+The same servers are listed in [sdk/openapi.json](../sdk/openapi.json), together with
+`http://localhost:7998` for local development.
 
 ## Endpoints
 
 ### Health Check
 
-Check API status (no authentication required).
+Check API status (no authentication required). **Implemented.**
 
 ```
 GET /api/v1/health
@@ -52,19 +65,24 @@ GET /api/v1/health
 
 ---
 
-### Generate Image/Video
+### Generate Image/Video — NOT IMPLEMENTED (HTTP 501)
 
-Generate images or videos using AI.
+Submit an image or video generation request.
 
 ```
 POST /api/v1/generate
 ```
 
+**Status:** Not implemented. With a valid API key, this endpoint always answers
+`501 Not Implemented`. It does not queue or start a generation, and it does not
+check or deduct credits. Missing or invalid API keys return `401`; malformed
+request bodies still fail schema validation with `422`.
+
 **Headers:**
 - `X-API-Key: your_api_key` (required)
 - `Content-Type: application/json`
 
-**Request Body:**
+**Request Body** (validated against `GenerateRequest` before the 501 response):
 
 ```json
 {
@@ -92,66 +110,47 @@ POST /api/v1/generate
 | `cfg` | float | No | CFG scale (1.0-20.0, default: 7.5) |
 | `seed` | integer | No | Random seed (-1 for random) |
 | `duration_seconds` | integer | No | Video duration (1-30, for video types) |
-| `image_url` | string | Yes (for `image-to-video`) | Source image URL. Required when `type` is `image-to-video`. |
+| `image_url` | string | No | Source image URL (only meaningful for `image-to-video`; the stub returns 501 before checking it) |
 
-**Response:**
+**Response (actual):**
 
 ```json
 {
-  "job_id": "abc-123-def-456",
-  "status": "queued",
-  "credits_used": 10,
-  "estimated_time_seconds": 30
+  "detail": "API v1 generation is not implemented yet. The request was not queued and no credits were charged."
 }
 ```
 
-**Credit Costs:**
-- Text-to-Image (SDXL): ~10 credits
-- Text-to-Video (MiniMax-H3): 8 / 12 / 15 credits by clip length
-- Image-to-Video (MiniMax-H3 or LTX-2.3): 5 / 8 / 15 credits by clip length
+**Billing:** Not implemented. No credits are checked or deducted for API v1
+generate requests.
 
 ---
 
-### Get Job Status
+### Get Job Status — NOT IMPLEMENTED (HTTP 501)
 
-Poll the status of a generation job.
+Look up the status of a generation job.
 
 ```
 GET /api/v1/jobs/{job_id}
 ```
 
+**Status:** Not implemented. With a valid API key, this endpoint always answers
+`501 Not Implemented`. API v1 generation does not create jobs, so there is no
+status to report or poll. Missing or invalid API keys return `401`.
+
 **Headers:**
 - `X-API-Key: your_api_key` (required)
 
-**Response:**
+**Response (actual):**
 
 ```json
 {
-  "job_id": "abc-123-def-456",
-  "status": "completed",
-  "progress": 100,
-  "created_at": "2024-01-10T12:00:00Z",
-  "completed_at": "2024-01-10T12:00:30Z",
-  "error": null,
-  "result_url": "/api/v1/jobs/abc-123-def-456/download",
-  "metadata": {
-    "type": "text-to-image",
-    "prompt": "a beautiful sunset"
-  }
+  "detail": "API v1 job status is not implemented yet. API v1 generation does not create jobs, so there is no status to report."
 }
 ```
 
-**Job Statuses:**
-- `queued`: Job is waiting to start
-- `running`: Job is currently processing
-- `completed`: Job finished successfully
-- `failed`: Job failed with error
-
-**Polling:** Poll this endpoint every 5-10 seconds until status is `completed` or `failed`.
-
 ---
 
-### Download Result
+### Download Result — NOT IMPLEMENTED (HTTP 501)
 
 Download the generated image or video.
 
@@ -159,26 +158,26 @@ Download the generated image or video.
 GET /api/v1/jobs/{job_id}/download
 ```
 
+**Status:** Not implemented. With a valid API key, this endpoint always answers
+`501 Not Implemented`. API v1 generation does not create jobs, so there is no
+result to download. Missing or invalid API keys return `401`.
+
 **Headers:**
 - `X-API-Key: your_api_key` (required)
 
-**Response:**
-- Binary file (PNG, JPEG, or MP4)
-- `Content-Type` header indicates file type
+**Response (actual):**
 
-**Example:**
-
-```bash
-curl https://oelala.xyz/api/v1/jobs/abc-123/download \
-  -H "X-API-Key: oelala_your_key_here" \
-  -o result.mp4
+```json
+{
+  "detail": "API v1 result download is not implemented yet. API v1 generation does not create jobs, so there is no result to download."
+}
 ```
 
 ---
 
 ### Get Credits Balance
 
-Check your current credit balance.
+Check your current credit balance. **Implemented.**
 
 ```
 GET /api/v1/credits
@@ -319,18 +318,26 @@ All errors follow this format:
 | 200 | Success |
 | 400 | Bad Request (invalid parameters) |
 | 401 | Unauthorized (missing or invalid API key) |
-| 403 | Forbidden (insufficient credits) |
+| 402 | Payment Required (insufficient credits) |
+| 403 | Forbidden (e.g. missing bearer token on API key management endpoints) |
 | 404 | Not Found |
 | 422 | Validation Error (invalid request body) |
-| 503 | Service Unavailable (generation backend down) |
+| 501 | Not Implemented (v1 generation, job status and result download) |
+| 503 | Service Unavailable (e.g. credits configuration missing) |
 
 ## Example Workflows
 
-### Text-to-Image Generation
+> **The generation workflow below is a planned example, not executable today.**
+> `POST /api/v1/generate` currently returns HTTP 501 and never creates a job, so
+> the polling and download steps cannot succeed yet. It is kept as the intended
+> contract for a future implementation.
+
+### Planned: Text-to-Image Generation
 
 ```bash
+# NOT EXECUTABLE YET — POST /api/v1/generate returns 501
 # 1. Generate image
-RESPONSE=$(curl -s https://oelala.xyz/api/v1/generate \
+RESPONSE=$(curl -s https://api.oelala.xyz/api/v1/generate \
   -H "X-API-Key: oelala_your_key" \
   -H "Content-Type: application/json" \
   -d '{
@@ -345,7 +352,7 @@ echo "Job ID: $JOB_ID"
 
 # 2. Poll for completion
 while true; do
-  STATUS=$(curl -s https://oelala.xyz/api/v1/jobs/$JOB_ID \
+  STATUS=$(curl -s https://api.oelala.xyz/api/v1/jobs/$JOB_ID \
     -H "X-API-Key: oelala_your_key" \
     | jq -r '.status')
 
@@ -362,18 +369,18 @@ while true; do
 done
 
 # 3. Download result
-curl https://oelala.xyz/api/v1/jobs/$JOB_ID/download \
+curl https://api.oelala.xyz/api/v1/jobs/$JOB_ID/download \
   -H "X-API-Key: oelala_your_key" \
   -o result.png
 
 echo "Downloaded result.png"
 ```
 
-### Video Generation
+### Planned: Video Generation
 
 ```bash
-# Generate video
-curl https://oelala.xyz/api/v1/generate \
+# NOT EXECUTABLE YET — POST /api/v1/generate returns 501
+curl https://api.oelala.xyz/api/v1/generate \
   -H "X-API-Key: oelala_your_key" \
   -H "Content-Type: application/json" \
   -d '{
@@ -383,12 +390,24 @@ curl https://oelala.xyz/api/v1/generate \
   }'
 ```
 
+### Working: Check Credits
+
+```bash
+curl https://api.oelala.xyz/api/v1/credits \
+  -H "X-API-Key: oelala_your_key"
+```
+
 ## SDKs
 
-Official SDKs coming soon for:
-- Python
-- JavaScript/TypeScript
-- Go
+SDK source code exists in this repository, but both SDKs target the unimplemented
+API v1 generation/job/download endpoints and cannot complete a generation until
+those endpoints are implemented:
+
+- [Python SDK](../sdk/python/) — `sdk/python` (sync and async clients)
+- [JavaScript/TypeScript SDK](../sdk/javascript/) — `sdk/javascript` (Node.js 18+)
+
+There is no Go SDK. The [OpenAPI spec](../sdk/openapi.json) marks the three v1 stub
+operations as not implemented and documents their 501 responses.
 
 ## Support
 
@@ -398,10 +417,20 @@ Official SDKs coming soon for:
 
 ## Changelog
 
+### Unreleased — issue #456
+
+- Marked `POST /api/v1/generate`, `GET /api/v1/jobs/{job_id}` and
+  `GET /api/v1/jobs/{job_id}/download` as not implemented: they return HTTP 501
+  and no longer check or deduct credits.
+- Corrected the documented insufficient-credits status to 402.
+- Documented that the existing Python and JavaScript SDKs target the
+  unimplemented v1 endpoints.
+
 ### v1.0.0 (2024-01-10)
-- Initial public release
-- Text-to-image generation
-- Text-to-video generation
-- Image-to-video generation
-- API key authentication
-- Credit balance checking
+
+- API key authentication and API key management endpoints
+- Credits balance endpoint
+- Health check endpoint
+- API v1 generation, job status and download endpoints were announced but
+  never implemented; issue #456 replaced their placeholder/charging behaviour
+  with an explicit 501 contract.

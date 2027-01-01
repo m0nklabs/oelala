@@ -2,15 +2,23 @@
 
 Official SDKs, examples, and API reference for the [Oelala](https://oelala.xyz) AI generation platform.
 
+> **Status:** The API v1 generation flow is **not implemented yet**.
+> `POST /api/v1/generate`, `GET /api/v1/jobs/{job_id}` and
+> `GET /api/v1/jobs/{job_id}/download` return HTTP **501** for authenticated
+> requests and never charge credits. Only `GET /api/v1/health` and
+> `GET /api/v1/credits` are implemented. The Python/JavaScript SDKs and the
+> generation examples below target the unimplemented v1 endpoints and will not
+> work end-to-end until those endpoints exist.
+
 ## Contents
 
 | Resource | Description |
 |----------|-------------|
-| [Python SDK](python/) | `pip install oelala` — sync & async clients |
-| [JavaScript/TypeScript SDK](javascript/) | `npm install @oelala/sdk` — Node.js 18+ with full types |
-| [Discord Bot Example](examples/discord_bot.py) | Ready-to-use Discord bot with `/imagine`, `/video`, `/animate` |
+| [Python SDK](python/) | `pip install oelala` — sync & async clients (targets the unimplemented v1 endpoints) |
+| [JavaScript/TypeScript SDK](javascript/) | `npm install @oelala/sdk` — Node.js 18+ with full types (targets the unimplemented v1 endpoints) |
+| [Discord Bot Example](examples/discord_bot.py) | Ready-to-use Discord bot with `/imagine`, `/video`, `/animate` (uses the unimplemented v1 endpoints) |
 | [Postman Collection](postman_collection.json) | Import into Postman for interactive API testing |
-| [OpenAPI Spec](openapi.json) | OpenAPI 3.1 specification for code generation |
+| [OpenAPI Spec](openapi.json) | OpenAPI 3.1 specification; the three v1 stub operations are marked not implemented with 501 responses |
 
 ## Quick Start
 
@@ -21,6 +29,9 @@ Official SDKs, examples, and API reference for the [Oelala](https://oelala.xyz) 
 3. Create a new key — it starts with `oelala_`
 
 ### Python
+
+> Planned usage: the SDK calls `POST /api/v1/generate`, `GET /api/v1/jobs/{job_id}`
+> and `GET /api/v1/jobs/{job_id}/download`, which currently return 501.
 
 ```bash
 pip install oelala
@@ -38,6 +49,8 @@ if result.succeeded:
 
 ### JavaScript / TypeScript
 
+> Planned usage: same 501 limitation as the Python SDK above.
+
 ```bash
 npm install @oelala/sdk
 ```
@@ -52,18 +65,32 @@ const result = await client.waitForJob(job.job_id);
 
 ### cURL
 
+Implemented today — health check and credit balance:
+
 ```bash
-# Generate an image
+# Health check (no API key required)
+curl https://api.oelala.xyz/api/v1/health
+
+# Check credits
+curl https://api.oelala.xyz/api/v1/credits \
+  -H "X-API-Key: oelala_your_key"
+```
+
+Planned generation flow — **returns HTTP 501 today**, creates no job and charges
+no credits:
+
+```bash
+# NOT EXECUTABLE YET — POST /api/v1/generate returns 501
 curl -X POST https://api.oelala.xyz/api/v1/generate \
   -H "X-API-Key: oelala_your_key" \
   -H "Content-Type: application/json" \
   -d '{"type": "text-to-image", "prompt": "a beautiful sunset"}'
 
-# Check status
+# NOT EXECUTABLE YET — returns 501
 curl https://api.oelala.xyz/api/v1/jobs/{job_id} \
   -H "X-API-Key: oelala_your_key"
 
-# Download result
+# NOT EXECUTABLE YET — returns 501
 curl -o result.png https://api.oelala.xyz/api/v1/jobs/{job_id}/download \
   -H "X-API-Key: oelala_your_key"
 ```
@@ -72,33 +99,47 @@ curl -o result.png https://api.oelala.xyz/api/v1/jobs/{job_id}/download \
 
 Base URL: `https://api.oelala.xyz`
 
+Local development: `http://localhost:7998` (see [openapi.json](openapi.json)).
+
 ### Authentication
 
-All API endpoints require an API key via the `X-API-Key` header:
+All authenticated API endpoints require an API key via the `X-API-Key` header:
 
 ```
 X-API-Key: oelala_your_key_here
 ```
 
+Missing or invalid keys return `401` on all v1 endpoints (except the health
+check, which needs no authentication).
+
 ### Endpoints
 
-| Method | Path | Description |
-|--------|------|-------------|
-| `POST` | `/api/v1/generate` | Submit a generation job |
-| `GET` | `/api/v1/jobs/{job_id}` | Get job status |
-| `GET` | `/api/v1/jobs/{job_id}/download` | Download completed result |
-| `GET` | `/api/v1/credits` | Check credit balance |
-| `GET` | `/api/v1/health` | Health check (no auth) |
+| Method | Path | Description | Status |
+|--------|------|-------------|--------|
+| `POST` | `/api/v1/generate` | Submit a generation job | ❌ Not implemented — returns 501, no credits charged |
+| `GET` | `/api/v1/jobs/{job_id}` | Get job status | ❌ Not implemented — returns 501 |
+| `GET` | `/api/v1/jobs/{job_id}/download` | Download completed result | ❌ Not implemented — returns 501 |
+| `GET` | `/api/v1/credits` | Check credit balance | ✅ Implemented |
+| `GET` | `/api/v1/health` | Health check (no auth) | ✅ Implemented |
 
 ### Generation Types
 
-| Type | Credits | Description |
-|------|---------|-------------|
-| `text-to-image` | ~10 | Generate image from text prompt |
-| `text-to-video` | 50-200 | Generate video from text prompt |
-| `image-to-video` | 50-200 | Animate an existing image |
+The `GenerateRequest` schema accepts these `type` values. Every request returns
+501 today and no credits are charged:
+
+| Type | Description |
+|------|-------------|
+| `text-to-image` | Generate image from text prompt |
+| `text-to-video` | Generate video from text prompt |
+| `image-to-video` | Animate an existing image |
 
 ### Webhook Events
+
+Webhook management and delivery are implemented outside v1 under `/webhooks`
+(JWT-authenticated CRUD, delivery history, test deliveries; HMAC-SHA256 signed
+deliveries via the `X-Webhook-Signature` header with retry logic). The v1 job
+lifecycle events below are **not emitted** for v1 requests, because v1
+generation never creates jobs:
 
 | Event | Description |
 |-------|-------------|
@@ -106,8 +147,6 @@ X-API-Key: oelala_your_key_here
 | `job.started` | Processing has begun |
 | `job.completed` | Generation succeeded |
 | `job.failed` | Generation failed |
-
-Webhooks include HMAC-SHA256 signatures via the `X-Webhook-Signature` header for verification.
 
 ### Interactive API Docs
 
@@ -120,5 +159,5 @@ Rate limits are applied per API key. Current limits TBD — design your integrat
 
 ## Support
 
-- Issues: [GitHub](https://github.com/Oelala-xyz/oelala)
+- Issues: [GitHub](https://github.com/m0nklabs/oelala)
 - Website: [oelala.xyz](https://oelala.xyz)
