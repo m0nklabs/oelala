@@ -738,3 +738,25 @@ async def trigger_job_failed(
             "error": error,
         },
     )
+
+
+# Process-local at-most-once guard for job lifecycle webhook emissions.
+_MAX_CLAIMED_JOB_EVENTS = 10000
+_claimed_job_events: Dict[tuple[str, str], None] = {}
+
+
+def claim_job_event(job_id: str, event_type: str) -> bool:
+    """Claim a ``(job_id, event_type)`` emission slot at most once per process.
+
+    Callers that emit lifecycle events directly (local V2 jobs) claim first;
+    repeated polls/resolutions or duplicate callers get ``False`` and must
+    skip the trigger. The claim map is bounded so a long-running backend
+    cannot grow it without limit.
+    """
+    key = (str(job_id), str(event_type))
+    if key in _claimed_job_events:
+        return False
+    _claimed_job_events[key] = None
+    while len(_claimed_job_events) > _MAX_CLAIMED_JOB_EVENTS:
+        _claimed_job_events.pop(next(iter(_claimed_job_events)))
+    return True
