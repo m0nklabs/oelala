@@ -11,6 +11,7 @@ import tempfile
 import subprocess
 from pathlib import Path
 from typing import Optional, List
+from uuid import UUID
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, validator
@@ -117,6 +118,21 @@ class GalleryListResponse(BaseModel):
 
 # Create router
 router = APIRouter(prefix="/api/gallery", tags=["gallery"])
+
+
+def validate_media_id(media_id: str) -> str:
+    """Validate a gallery media_id path parameter as a UUID.
+
+    ``published_media.id`` is a ``uuid`` column; passing a non-UUID string to
+    PostgREST raises 22P02 ("invalid input syntax for type uuid") and logs an
+    error traceback. Reject malformed ids (for example external scanners
+    requesting ``GET /api/gallery/publish``) with a clean 404 before any
+    Supabase call, and return the canonical UUID string for valid ones.
+    """
+    try:
+        return str(UUID(media_id))
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=404, detail="Media not found") from None
 
 
 # ============================================================================
@@ -251,7 +267,10 @@ async def publish_media(
 # Endpoint: Unpublish media item
 # ============================================================================
 @router.delete("/{media_id}")
-async def unpublish_media(media_id: str, user: User = Depends(get_current_user)):
+async def unpublish_media(
+    media_id: str = Depends(validate_media_id),
+    user: User = Depends(get_current_user),
+):
     """
     Unpublish (delete) a media item from the gallery.
     Users can only unpublish their own content.
@@ -426,7 +445,8 @@ async def list_published_media(
 # ============================================================================
 @router.get("/{media_id}", response_model=PublishedMediaResponse)
 async def get_published_media(
-    media_id: str, user: Optional[User] = Depends(get_optional_user)
+    media_id: str = Depends(validate_media_id),
+    user: Optional[User] = Depends(get_optional_user),
 ):
     """
     Get details of a single published media item.
@@ -527,7 +547,7 @@ async def get_published_media(
 # Endpoint: Get workflow from published media
 # ============================================================================
 @router.get("/{media_id}/workflow")
-async def get_published_media_workflow(media_id: str):
+async def get_published_media_workflow(media_id: str = Depends(validate_media_id)):
     """
     Extract and return the ComfyUI workflow JSON from a published media item.
     """
@@ -726,7 +746,10 @@ async def get_user_published_media(
 # Endpoint: Toggle like on media
 # ============================================================================
 @router.post("/{media_id}/like")
-async def toggle_like(media_id: str, user: User = Depends(get_current_user)):
+async def toggle_like(
+    media_id: str = Depends(validate_media_id),
+    user: User = Depends(get_current_user),
+):
     """
     Toggle like on a media item.
     If user hasn't liked it, adds a like.
@@ -802,7 +825,9 @@ async def toggle_like(media_id: str, user: User = Depends(get_current_user)):
 # Endpoint: Serve published media file (PUBLIC - no auth required)
 # ============================================================================
 @router.get("/{media_id}/file")
-async def get_published_media_file(media_id: str, request: Request):
+async def get_published_media_file(
+    request: Request, media_id: str = Depends(validate_media_id)
+):
     """
     Serve the actual media file for a published gallery item.
     This is PUBLIC - no authentication required for published content.
