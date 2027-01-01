@@ -126,6 +126,11 @@ When touching an area, read its detail-skill:
   registry (`deploy/runpod-minimax-h3/handler.py`), and the frontend `H3_VARIANTS` list in both
   T2V and I2V tools; the worker image must be rebuilt and deployed for new on-demand files.
   Eros Max v1.0's 8-step Turbo files are designed for 8 steps (Standard); Draft stays 4 steps.
+  FL2VA-only finetunes (e.g. Sulphur-3 `s3.safetensors`/`s3_w4a8.safetensors`) must not be
+  offered for Reference-to-Video: `MINIMAX_H3_VARIANTS` is shared by the T2V/I2V and R2V
+  builders, so mark them `supports_r2v: False` (the R2V builder rejects them) and keep them out
+  of `VideoToVideoTool.jsx`'s `H3_VARIANTS`; never register an untrained `*_ref2va` sibling.
+  Evidence: Sulphur-3 variant addition (issue #484).
   CivitAI paid-access versions redirect to the model page (HTTP 307) instead of the file even
   with the worker token — verify access before adding a variant. The worker image installs
   unpinned `huggingface_hub`; `hf_hub_download` no longer accepts `local_dir_use_symlinks`

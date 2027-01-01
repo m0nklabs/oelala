@@ -148,8 +148,10 @@ T2V Generation Modes
     │   ├── eros_int8_turbo 10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8 [20.20GB] turbo ref2va → draft 4 / standard 8
     │   ├── eros_int8      10Eros_Max_raw_v1.0_ref2va_int8                 [20.20GB] non-turbo raw → full 20
     │   ├── dasiwa_turbo   dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_ref2v_blend_turbo_int8_convrot [20.97GB] → draft 4 / standard 8
-    │   └── dasiwa         dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot                  [20.97GB] → full 20
-    │   Eros v1.0: TenStrip/10Eros-Max (HF primary, Civitai fallback); DaSiWa: bomehika/oelala-models (public) + Civitai fallback.
+    │   ├── dasiwa         dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot                  [20.97GB] → full 20
+    │   ├── sulphur        s3.safetensors                                                   [40.23GB] non-turbo FL2VA → full 20 (t2v/i2v only)
+    │   └── sulphur_w4a8   s3_w4a8.safetensors                                              [11.43GB] non-turbo w4a8 quant → full 20 (48GB workers)
+    │   Eros v1.0: TenStrip/10Eros-Max (HF primary, Civitai fallback); DaSiWa: bomehika/oelala-models (public) + Civitai fallback; Sulphur-3: SulphurAI/Sulphur-3 (public HF, FL2VA only — s3_ref2va is untrained and not offered for R2V).
     │
     └── 🪟 Local (Windows PC ComfyUI, int8_convrot set, 16GB GPU)
         ├── minimax_h3_fl2va_pruned_int8_convrot.safetensors

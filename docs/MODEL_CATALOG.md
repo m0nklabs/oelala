@@ -4,9 +4,9 @@
 > run the generator or `--check`. Local root resolved via systemd,
 > mirrors read via the HuggingFace API (read-only).
 
-Entries: **226** — checkpoint: 7, diffusion_model: 18, lora: 132, other: 45, text_encoder: 14, upscaler: 4, vae: 6
+Entries: **228** — checkpoint: 7, diffusion_model: 20, lora: 132, other: 45, text_encoder: 14, upscaler: 4, vae: 6
 
-Families: flux: 3, flux2: 4, krea2: 1, ltx23: 18, minimax_h3: 20, qwen_image_edit: 4, sdxl: 20, unknown: 117, wan22: 18, wan2_2: 21
+Families: flux: 3, flux2: 4, krea2: 1, ltx23: 18, minimax_h3: 22, qwen_image_edit: 4, sdxl: 20, unknown: 117, wan22: 18, wan2_2: 21
 
 Windows-PC probe during generation: unreachable during generation (marked unverified).
 
@@ -72,6 +72,8 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 | h3ErosMax_beta5_3185154.safetensors | diffusion_model | diffusion_models | 20.97 | int8 | on_demand_download | — | unverified | — |
 | minimax_h3_fl2va_pruned_int8_convrot.safetensors | diffusion_model | diffusion_models | 20.97 | int8_convrot | on_demand_download | — | unverified | — |
 | minimax_h3_ref2va_pruned_int8_convrot.safetensors | diffusion_model | diffusion_models | 20.97 | int8_convrot | on_demand_download | — | unverified | — |
+| s3.safetensors | diffusion_model | diffusion_models | 40.23 | unknown | on_demand_download | — | unverified | — |
+| s3_w4a8.safetensors | diffusion_model | diffusion_models | 11.43 | w4a8 | on_demand_download | — | unverified | — |
 | PenisV2_minimax-h3_epoch60.safetensors | lora | loras | 0.08 | unknown | — | yes | unverified | dump |
 | Vagina_minimax-h3_epoch20.safetensors | lora | loras | 0.08 | unknown | — | yes | unverified | dump |
 | minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors | lora | loras | 1.96 | bf16 | on_demand_download | — | unverified | — |

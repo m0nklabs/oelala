@@ -122,7 +122,7 @@ class GenerationRequest(BaseModel):
         None  # MiniMax-H3: "draft" | "standard" | "full" (turbo LoRA presets)
     )
     model_variant: Optional[str] = (
-        None  # MiniMax-H3: "official" | "eros" (NSFW finetune)
+        None  # MiniMax-H3: key in comfyui_client.MINIMAX_H3_VARIANTS
     )
     denoise: Optional[float] = None
     strength: Optional[float] = None  # I2V conditioning strength
