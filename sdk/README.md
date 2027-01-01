@@ -19,6 +19,7 @@ Official SDKs, examples, and API reference for the [Oelala](https://oelala.xyz) 
 | [Discord Bot Example](examples/discord_bot.py) | Ready-to-use Discord bot with `/imagine`, `/video`, `/animate` (uses the unimplemented v1 endpoints) |
 | [Postman Collection](postman_collection.json) | Import into Postman for interactive API testing |
 | [OpenAPI Spec](openapi.json) | OpenAPI 3.1 specification; the three v1 stub operations are marked not implemented with 501 responses |
+| [MCP server](../mcp-server/README.md) | Read-only stdio server for adapters, estimates and docs search/retrieve |
 
 ## Quick Start
 

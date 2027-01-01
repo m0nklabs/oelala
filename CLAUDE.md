@@ -591,6 +591,14 @@ When touching an area, read its detail-skill:
   `/api/gallery/users/file` hits the user endpoint, not `media_id="users"`; new `{media_id}` or
   `{user_id}` routes must reuse the matching guard. Evidence: issues #488, #497.
 
+- **Subprocess stdio tests and JSON parser variance**: tests that spawn `sys.executable` must
+  preserve the interpreter's runtime library variables (`LD_LIBRARY_PATH`, plus platform
+  equivalents) instead of a stripped env; setup-python on the CI runners locates libpython only
+  via `LD_LIBRARY_PATH`, so a stripped subprocess env exits 127 there while passing locally.
+  `json.loads` also raises `RecursionError` for deeply nested input on Python 3.12 but parses it
+  on 3.14: stdio framing regressions should assert the server survives and keeps serving rather
+  than one version-specific error code. Evidence: issue #501, PR #502 (`tests/test_mcp_server.py`).
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
