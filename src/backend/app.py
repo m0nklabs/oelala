@@ -5309,6 +5309,24 @@ def _positive_float_env(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
+def _bounded_positive_int_env(name: str, default: int, maximum: int) -> int:
+    """Read a positive int from the environment, clamped to *maximum*.
+
+    Empty, non-integer or non-positive values use *default* so a bad value
+    cannot disable the probe or raise on the request path.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return default
+    if value < 1:
+        return default
+    return min(value, maximum)
+
+
 HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
 HEALTH_RUNPOD_TIMEOUT_SECONDS = _positive_float_env("HEALTH_RUNPOD_TIMEOUT", 1.0)
 # Sequential /health polls reuse a recent RunPod reachability result instead of
@@ -5329,6 +5347,18 @@ HEALTH_PROBE_STALE_SECONDS = 5.0
 # stale replacement; once every slot holds a wedged worker, further polls
 # report unavailable instead of spawning another permanently blocked thread.
 HEALTH_PROBE_MAX_WORKERS = 2
+# Upper bound for an env-configured worker cap: the cap exists to stop
+# unbounded probe-thread growth, so an accidental huge value is clamped.
+HEALTH_PROBE_MAX_WORKERS_LIMIT = 32
+
+
+def _health_probe_max_workers() -> int:
+    """Resolve the probe-worker cap at call time so env changes take effect."""
+    return _bounded_positive_int_env(
+        "HEALTH_PROBE_MAX_WORKERS",
+        HEALTH_PROBE_MAX_WORKERS,
+        HEALTH_PROBE_MAX_WORKERS_LIMIT,
+    )
 
 
 class _ProbeState:
@@ -5347,8 +5377,10 @@ class _ProbeState:
         probe,
         wait_budget: float,
         stale_after: float,
-        max_workers: int = HEALTH_PROBE_MAX_WORKERS,
+        max_workers: int | None = None,
     ) -> bool:
+        if max_workers is None:
+            max_workers = _health_probe_max_workers()
         with self.cond:
             now = time.monotonic()
             if self.inflight and now - self.started_at < stale_after:
