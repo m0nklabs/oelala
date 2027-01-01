@@ -1,6 +1,10 @@
 # Oelala JavaScript/TypeScript SDK
 
-Official SDK for the [Oelala](https://oelala.xyz) AI generation API. Generate stunning images and videos with text prompts or source images.
+Official SDK for the [Oelala](https://oelala.xyz) AI generation API. Generate images and videos through the V2 generation surface with full TypeScript types.
+
+> **Status:** The real generation API is **V2** (`POST /v2/generate`, `POST /v2/estimate`, `GET /v2/adapters`). `POST /v2/generate` requires a **Supabase JWT bearer token** (`Authorization: Bearer <token>`); `POST /v2/estimate` and `GET /v2/adapters` are public today and need no token. API keys (`oelala_...`, sent as `X-API-Key`) currently authenticate only `GET /api/v1/credits` and `GET /api/v1/health`; API-key authentication on V2 is not available yet (epic #317 S3).
+>
+> The legacy v1 generation methods (`generate`, `getJob`, `waitForJob`, `download`) still exist but target endpoints that return HTTP **501** and never charge credits. There is **no `/v2/jobs` resource**: `v2Generate` returns a dispatch ack (`prompt_id`, `status`, `compute_target`, `credits_used`), not a pollable job handle.
 
 ## Installation
 
@@ -12,53 +16,118 @@ yarn add @oelala/sdk
 pnpm add @oelala/sdk
 ```
 
-## Quick Start
+## Quick Start (V2)
 
 ```typescript
-import { OelalaClient } from "@oelala/sdk";
+import { OelalaClient, type V2GenerationRequest } from "@oelala/sdk";
 
-const client = new OelalaClient({ apiKey: "oelala_your_key_here" });
+// V2 generation authenticates with a Supabase JWT bearer token, not an oelala_ API key.
+const client = new OelalaClient({ accessToken: process.env.OELALA_ACCESS_TOKEN! });
 
-// Generate an image
-const job = await client.textToImage("a cat riding a unicorn through space");
-console.log(`Job ${job.job_id} started!`);
+const request: V2GenerationRequest = {
+  operation: "generate",
+  target_type: "image",
+  prompt: "a cat riding a unicorn through space",
+  width: 1024,
+  height: 1024,
+};
 
-// Wait for completion
-const result = await client.waitForJob(job.job_id, {
-  onProgress: (status) => console.log(`Status: ${status.status}`),
-});
+// Price the request without executing it
+const estimate = await client.v2Estimate(request);
+console.log(`${estimate.adapter}: ${estimate.credits_required} credits`);
 
-if (result.status === "completed") {
-  const response = await client.download(job.job_id);
-  const blob = await response.blob();
-  // Save or process the result...
+// Dispatch it
+const result = await client.v2Generate(request);
+console.log(`Dispatched ${result.prompt_id} (${result.status}) via ${result.adapter_name}`);
+
+// Discover adapters and their constraints
+const adapters = await client.v2Adapters();
+for (const adapter of adapters.adapters) {
+  console.log(adapter.name, adapter.supported_ops, adapter.constraints.max_width);
 }
 ```
 
-## Generation Types
+## V2 Generation Requests
+
+`V2GenerationRequest` mirrors the runtime `GenerationRequest`, so its field names and defaults match the backend. Only `operation` and `target_type` are required; omit any other field to use the backend default.
 
 ```typescript
-// Text-to-Image
-const job = await client.textToImage("beautiful sunset", {
-  width: 1024,
-  height: 1024,
-  steps: 30,
-});
-
-// Text-to-Video
-const job = await client.textToVideo("ocean waves crashing", {
-  duration_seconds: 10,
-  width: 848,
-  height: 480,
-});
-
-// Image-to-Video
-const job = await client.imageToVideo(
-  "make it come alive",
-  "https://example.com/photo.jpg",
-  { duration_seconds: 5 }
-);
+const request: V2GenerationRequest = {
+  operation: "generate", // generate | transform | edit | upscale | interpolate | swap | caption | lipsync | inpaint
+  target_type: "video",  // image | video | audio | text
+  prompt: "ocean waves crashing at sunset",
+  aspect_ratio: "16:9",
+  frames: 124,
+  fps: 24,
+  loras: [{ name: "style-lora", strength: 0.75 }],
+  adapter_hint: "minimax-h3-local-t2v",
+};
 ```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `operation` | `V2Operation` | `generate`, `transform`, `edit`, `upscale`, `interpolate`, `swap`, `caption`, `lipsync`, `inpaint` |
+| `target_type` | `V2MediaType` | `image`, `video`, `audio`, `text` |
+| `prompt` / `negative_prompt` | string | Text prompt and what to avoid |
+| `adapter_hint` | string | Force a specific adapter name (see `v2Adapters`) |
+| `width` / `height` | number | Output size in pixels |
+| `steps` / `cfg` | number | Sampling controls |
+| `seed` | number | Random seed (`-1` for random) |
+| `frames` / `fps` | number | Video frame count and frame rate |
+| `loras` | `V2LoraStackItem[]` | LoRA stack (`name`, `strength`, optional `high`/`low`) |
+| `lightning` | boolean | Low-step/lightning mode where the adapter supports it |
+| `input_images` | `string[]` | Base64 or data-URI input images |
+| `input_video` / `input_videos` | string / `string[]` | Base64 input video(s) |
+| `input_audio` / `input_audios` | string / `string[]` | Base64 or URL input audio |
+| `instruction` | string | Edit instruction (`operation: "edit"`) |
+
+The interface exposes the remaining runtime fields too (audio/TTS, upscale, interpolation, captioning, face swap, inpainting). `user_id` is not part of the request type: the backend sets it from the bearer token.
+
+### V2 Request and Response Types
+
+All types are exported from the package root:
+
+- `V2GenerationRequest` — request body for `v2Generate` and `v2Estimate`.
+- `V2LoraStackItem` — one LoRA entry.
+- `V2GenerationResult` — `prompt_id`, `status`, `compute_target`, `credits_used`, `adapter_name`, optional `runpod_job_id`, `meta`.
+- `V2EstimateResponse` — `adapter`, `credits_required`, `constraints` (`V2AdapterConstraints`).
+- `V2AdaptersResponse` — `adapters` (`V2AdapterInfo[]`) and `count`.
+- `V2AdapterInfo` — name, model family, supported operations, input/output types, compute target, LoRA format, constraints.
+- `V2AdapterConstraints` — adapter limits such as width/height bounds, steps, LoRA count, input limits and allowed FPS.
+- `V2Operation`, `V2MediaType`, `V2ComputeTarget`, `V2LoraFormat` — union types.
+
+## API Keys and v1 Endpoints
+
+`oelala_` API keys sent as `X-API-Key` currently cover only:
+
+| Method | Endpoint | Status |
+|--------|----------|--------|
+| `getCredits()` | `GET /api/v1/credits` | Implemented (API key) |
+| `health()` | `GET /api/v1/health` | Implemented (no auth) |
+
+API keys do **not** authenticate V2. Pass `accessToken` when constructing the client for V2; both credentials may be supplied to one client.
+
+```typescript
+const client = new OelalaClient({ apiKey: process.env.OELALA_API_KEY! });
+const credits = await client.getCredits();
+console.log(credits.balance);
+```
+
+### Legacy v1 methods (501 stubs)
+
+These remain for compatibility with the existing SDK surface and are clearly stub calls today:
+
+| Method | Endpoint | Status |
+|--------|----------|--------|
+| `generate()`, `textToImage()`, `textToVideo()`, `imageToVideo()` | `POST /api/v1/generate` | ❌ 501 — no job created, no credits charged |
+| `getJob()` | `GET /api/v1/jobs/{job_id}` | ❌ 501 |
+| `waitForJob()` | polls `getJob()` | ❌ throws `ServerError` (501) |
+| `download()` | `GET /api/v1/jobs/{job_id}/download` | ❌ 501 |
+| `v2Generate()` | `POST /v2/generate` | ✅ Implemented — requires bearer token |
+| `v2Estimate()` | `POST /v2/estimate` | ✅ Implemented — public (no token required) |
+| `v2Adapters()` | `GET /v2/adapters` | ✅ Implemented — public (no token required) |
+
+`POST /v2/generate` requires `Authorization: Bearer <accessToken>` server-side; calling `v2Generate()` on a client built without `accessToken` throws `AuthenticationError` before any request is sent. `GET /v2/adapters` and `POST /v2/estimate` are public today, so `v2Adapters()` and `v2Estimate()` work without a bearer token. When `accessToken` is configured, the SDK sends it on those calls too (harmless). API keys are never sent on V2 requests.
 
 ## Credits
 
@@ -105,10 +174,10 @@ import {
 } from "@oelala/sdk";
 
 try {
-  const job = await client.textToImage("hello world");
+  const result = await client.v2Generate(request);
 } catch (err) {
   if (err instanceof AuthenticationError) {
-    console.error("Invalid API key");
+    console.error("Missing or invalid bearer token (or no accessToken configured)");
   } else if (err instanceof InsufficientCreditsError) {
     console.error("Buy more credits at https://oelala.xyz");
   } else if (err instanceof RateLimitError) {
@@ -123,11 +192,13 @@ try {
 
 ```typescript
 const client = new OelalaClient({
-  apiKey: "oelala_...",
-  baseUrl: "http://localhost:7998", // Local development
-  timeout: 60_000,                  // Request timeout (ms)
+  accessToken: process.env.OELALA_ACCESS_TOKEN, // V2 bearer token
+  apiKey: process.env.OELALA_API_KEY,           // v1 credits / health (optional)
+  timeout: 60_000,                              // Request timeout (ms)
 });
 ```
+
+Both `apiKey` and `accessToken` are optional individually, but at least one must be provided. `apiKey` must start with `oelala_`.
 
 ## Requirements
 

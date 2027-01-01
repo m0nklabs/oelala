@@ -15,6 +15,10 @@ import type {
   HealthResponse,
   JobStatus,
   OelalaClientConfig,
+  V2AdaptersResponse,
+  V2EstimateResponse,
+  V2GenerationRequest,
+  V2GenerationResult,
   WaitOptions,
 } from "./types";
 
@@ -37,26 +41,45 @@ function stripTrailingSlashes(value: string): string {
  * ```ts
  * import { OelalaClient } from "@oelala/sdk";
  *
- * const client = new OelalaClient({ apiKey: "oelala_your_key" });
+ * // V2 generation authenticates with a Supabase JWT bearer token.
+ * const client = new OelalaClient({ accessToken: process.env.OELALA_ACCESS_TOKEN });
  *
- * const job = await client.textToImage("a cat in space");
- * const result = await client.waitForJob(job.job_id);
- * if (result.status === "completed") {
- *   const blob = await client.download(job.job_id);
- *   // save blob...
- * }
+ * const estimate = await client.v2Estimate({
+ *   operation: "generate",
+ *   target_type: "image",
+ *   prompt: "a cat in space",
+ * });
+ * const result = await client.v2Generate({
+ *   operation: "generate",
+ *   target_type: "image",
+ *   prompt: "a cat in space",
+ * });
+ * console.log(result.prompt_id, result.status);
  * ```
+ *
+ * The legacy v1 methods (`generate`, `getJob`, `waitForJob`, `download`)
+ * target endpoints that currently return HTTP 501. Only `getCredits` and
+ * `health` are implemented on the v1 surface, authenticated with an `oelala_`
+ * API key via `X-API-Key`; API keys do not authenticate V2.
  */
 export class OelalaClient {
   private readonly baseUrl: string;
-  private readonly apiKey: string;
+  private readonly apiKey?: string;
+  private readonly accessToken?: string;
   private readonly timeout: number;
 
   constructor(config: OelalaClientConfig) {
-    if (!config.apiKey?.startsWith("oelala_")) {
+    if (config.apiKey !== undefined && !config.apiKey.startsWith("oelala_")) {
       throw new Error("API key must start with 'oelala_'");
     }
+    if (config.accessToken !== undefined && config.accessToken.trim().length === 0) {
+      throw new Error("accessToken must not be empty");
+    }
+    if (!config.apiKey && !config.accessToken) {
+      throw new Error("Provide an apiKey and/or accessToken");
+    }
     this.apiKey = config.apiKey;
+    this.accessToken = config.accessToken;
     this.baseUrl = stripTrailingSlashes(config.baseUrl ?? DEFAULT_BASE_URL);
     this.timeout = config.timeout ?? DEFAULT_TIMEOUT;
   }
@@ -64,26 +87,37 @@ export class OelalaClient {
   // ── API Methods ──────────────────────────────────────────────
 
   /**
-   * Submit a generation job.
+   * Submit a generation job to the legacy v1 stub endpoint.
+   *
+   * **Not implemented server-side:** `POST /api/v1/generate` currently returns
+   * HTTP 501 for authenticated requests and never charges credits. Use
+   * `v2Generate()` for the real V2 generation endpoint.
    *
    * @param params - Generation parameters
    * @returns Job ID and initial status
    */
   async generate(params: GenerateParams): Promise<GenerateResponse> {
-    return this.post<GenerateResponse>("/api/v1/generate", params);
+    return this.post<GenerateResponse>("/api/v1/generate", params, this.apiKeyHeaders());
   }
 
   /**
-   * Get the current status of a job.
+   * Get the status of a v1 job (stub endpoint).
+   *
+   * **Not implemented server-side:** `GET /api/v1/jobs/{job_id}` returns HTTP
+   * 501. There is no `/v2/jobs` resource either; V2 dispatch returns a
+   * `prompt_id` and has no polling or download endpoint.
    *
    * @param jobId - The job ID from generate()
    */
   async getJob(jobId: string): Promise<JobStatus> {
-    return this.get<JobStatus>(`/api/v1/jobs/${jobId}`);
+    return this.get<JobStatus>(`/api/v1/jobs/${jobId}`, this.apiKeyHeaders());
   }
 
   /**
-   * Poll a job until it completes or fails.
+   * Poll a v1 job until it completes or fails (stub endpoint).
+   *
+   * This polls `GET /api/v1/jobs/{job_id}`, which currently returns HTTP 501,
+   * so it throws `ServerError` immediately.
    *
    * @param jobId - The job ID to monitor
    * @param options - Polling configuration
@@ -124,7 +158,12 @@ export class OelalaClient {
    * @returns Response with the binary data (use .blob(), .arrayBuffer(), etc.)
    */
   async download(jobId: string): Promise<Response> {
-    const response = await this.rawRequest("GET", `/api/v1/jobs/${jobId}/download`);
+    const response = await this.rawRequest(
+      "GET",
+      `/api/v1/jobs/${jobId}/download`,
+      undefined,
+      this.apiKeyHeaders()
+    );
     if (!response.ok) {
       await this.handleError(response);
     }
@@ -133,9 +172,12 @@ export class OelalaClient {
 
   /**
    * Get current credit balance.
+   *
+   * Implemented on v1 and authenticated with the `oelala_` API key via
+   * `X-API-Key` (not the V2 bearer token).
    */
   async getCredits(): Promise<CreditsResponse> {
-    return this.get<CreditsResponse>("/api/v1/credits");
+    return this.get<CreditsResponse>("/api/v1/credits", this.apiKeyHeaders());
   }
 
   /**
@@ -152,19 +194,65 @@ export class OelalaClient {
     return this.get<DeepHealthResponse>("/health/deep");
   }
 
+  // ── V2 Generation API Methods ────────────────────────────────
+
+  /**
+   * Dispatch a generation request to the V2 core.
+   *
+   * Calls `POST /v2/generate` with `Authorization: Bearer <accessToken>`. The
+   * endpoint requires a bearer token today; the SDK refuses to call it without
+   * `accessToken`. The response is a dispatch ack (`prompt_id`, `status`, `compute_target`,
+   * `credits_used`) — there is no `/v2/jobs` resource for polling or
+   * downloading the result.
+   *
+   * @param request - The typed V2 generation request
+   * @returns The dispatch result
+   * @throws {AuthenticationError} If no bearer token is configured or HTTP 401
+   */
+  async v2Generate(request: V2GenerationRequest): Promise<V2GenerationResult> {
+    return this.post<V2GenerationResult>(
+      "/v2/generate",
+      request,
+      this.bearerHeaders({ required: true })
+    );
+  }
+
+  /**
+   * Estimate the credit cost of a V2 request without executing it.
+   *
+   * Calls `POST /v2/estimate`, which is public today: it works without a
+   * bearer token, and the configured token (if any) is sent along.
+   *
+   * @param request - The typed V2 generation request to price
+   * @returns The resolved adapter, credit cost and constraints
+   */
+  async v2Estimate(request: V2GenerationRequest): Promise<V2EstimateResponse> {
+    return this.post<V2EstimateResponse>("/v2/estimate", request, this.bearerHeaders());
+  }
+
+  /**
+   * List the registered V2 adapters and their constraints.
+   *
+   * Calls `GET /v2/adapters`, which is public today: it works without a bearer
+   * token, and the configured token (if any) is sent along.
+   */
+  async v2Adapters(): Promise<V2AdaptersResponse> {
+    return this.get<V2AdaptersResponse>("/v2/adapters", this.bearerHeaders());
+  }
+
   // ── Convenience Methods ──────────────────────────────────────
 
-  /** Generate a text-to-image job */
+  /** Shortcut for the v1 `/api/v1/generate` stub (returns HTTP 501) */
   async textToImage(prompt: string, options?: Partial<GenerateParams>): Promise<GenerateResponse> {
     return this.generate({ type: "text-to-image", prompt, ...options });
   }
 
-  /** Generate a text-to-video job */
+  /** Shortcut for the v1 `/api/v1/generate` stub (returns HTTP 501) */
   async textToVideo(prompt: string, options?: Partial<GenerateParams>): Promise<GenerateResponse> {
     return this.generate({ type: "text-to-video", prompt, ...options });
   }
 
-  /** Generate an image-to-video job */
+  /** Shortcut for the v1 `/api/v1/generate` stub (returns HTTP 501) */
   async imageToVideo(
     prompt: string,
     imageUrl: string,
@@ -175,19 +263,49 @@ export class OelalaClient {
 
   // ── Internal ─────────────────────────────────────────────────
 
-  private async get<T>(path: string): Promise<T> {
-    const response = await this.rawRequest("GET", path);
+  private apiKeyHeaders(): Record<string, string> {
+    if (!this.apiKey) {
+      throw new AuthenticationError(
+        "This v1 API request requires an API key. Pass apiKey: 'oelala_...' to OelalaClient."
+      );
+    }
+    return { "X-API-Key": this.apiKey };
+  }
+
+  private bearerHeaders(options: { required?: boolean } = {}): Record<string, string> {
+    if (this.accessToken) {
+      return { Authorization: `Bearer ${this.accessToken}` };
+    }
+    if (options.required) {
+      throw new AuthenticationError(
+        "V2 generation (POST /v2/generate) requires a Supabase JWT bearer token. Pass accessToken: '<jwt>' to OelalaClient; oelala_ API keys only authenticate /api/v1/credits and /api/v1/health. GET /v2/adapters and POST /v2/estimate are public."
+      );
+    }
+    return {};
+  }
+
+  private async get<T>(path: string, headers?: Record<string, string>): Promise<T> {
+    const response = await this.rawRequest("GET", path, undefined, headers);
     if (!response.ok) await this.handleError(response);
     return response.json() as Promise<T>;
   }
 
-  private async post<T>(path: string, body: unknown): Promise<T> {
-    const response = await this.rawRequest("POST", path, body);
+  private async post<T>(
+    path: string,
+    body: unknown,
+    headers?: Record<string, string>
+  ): Promise<T> {
+    const response = await this.rawRequest("POST", path, body, headers);
     if (!response.ok) await this.handleError(response);
     return response.json() as Promise<T>;
   }
 
-  private async rawRequest(method: string, path: string, body?: unknown): Promise<Response> {
+  private async rawRequest(
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {}
+  ): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeout);
 
@@ -195,10 +313,10 @@ export class OelalaClient {
       return await fetch(`${this.baseUrl}${path}`, {
         method,
         headers: {
-          "X-API-Key": this.apiKey,
           "Content-Type": "application/json",
           Accept: "application/json",
           "User-Agent": `oelala-js/${SDK_VERSION}`,
+          ...headers,
         },
         body: body ? JSON.stringify(body) : undefined,
         signal: controller.signal,

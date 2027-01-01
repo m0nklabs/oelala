@@ -1,45 +1,62 @@
 """
 Oelala Discord Bot Example
-==========================
+=========================
 
-A Discord bot that generates AI images and videos using the Oelala API.
+A Discord bot that dispatches AI images and videos through the Oelala V2 API.
 
 Setup:
     1. pip install discord.py oelala
     2. Create a Discord bot at https://discord.com/developers/applications
     3. Set environment variables:
        - DISCORD_TOKEN: Your Discord bot token
-       - OELALA_API_KEY: Your Oelala API key (oelala_...)
+       - OELALA_ACCESS_TOKEN: Supabase JWT bearer token for the V2 API
+       - OELALA_API_KEY: Optional oelala_ API key (only needed for /credits)
+       - OELALA_BASE_URL: Optional API base URL (defaults to the SDK default)
     4. python discord_bot.py
 
+Notes:
+    V2 generation (POST /v2/generate) is bearer-token only today: oelala_ API
+    keys (X-API-Key) authenticate only GET /api/v1/credits and
+    GET /api/v1/health, and API-key auth on V2 is not available yet (epic #317
+    S3). POST /v2/estimate and GET /v2/adapters are public. There is no
+    /v2/jobs resource, so the generation commands report the V2 dispatch ack
+    (prompt_id, status, adapter, credits used) and do not poll or download
+    results.
+
 Commands:
-    /imagine <prompt>         - Generate an image from text
-    /video <prompt>           - Generate a video from text
-    /animate <image> <prompt> - Animate an uploaded image
-    /credits                  - Check your credit balance
+    /imagine <prompt>          - Dispatch a V2 text-to-image generation
+    /video <prompt>            - Dispatch a V2 text-to-video generation
+    /animate <image> <prompt>  - Dispatch a V2 image-to-video generation
+    /adapters                  - List the registered V2 adapters
+    /credits                   - Check your credit balance (needs OELALA_API_KEY)
 """
 
+import base64
 import os
-import io
-import asyncio
 
 import discord
 from discord import app_commands
 
 # Install: pip install oelala
-from oelala import AsyncOelalaClient
+from oelala import AsyncOelalaClient, V2GenerationRequest
 
 # ── Configuration ────────────────────────────────────────────────
 
 DISCORD_TOKEN = os.environ["DISCORD_TOKEN"]
-OELALA_API_KEY = os.environ["OELALA_API_KEY"]
+OELALA_ACCESS_TOKEN = os.environ["OELALA_ACCESS_TOKEN"]
+OELALA_API_KEY = os.environ.get("OELALA_API_KEY") or None
+OELALA_BASE_URL = os.environ.get("OELALA_BASE_URL") or None
 
 # ── Bot Setup ────────────────────────────────────────────────────
 
 intents = discord.Intents.default()
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
-oelala = AsyncOelalaClient(api_key=OELALA_API_KEY)
+oelala = AsyncOelalaClient(
+    api_key=OELALA_API_KEY,
+    access_token=OELALA_ACCESS_TOKEN,
+    **({"base_url": OELALA_BASE_URL} if OELALA_BASE_URL else {}),
+)
 
 
 @client.event
@@ -48,13 +65,25 @@ async def on_ready():
     print(f"✅ Bot ready as {client.user} — {len(client.guilds)} guilds")
 
 
+async def dispatch(interaction: discord.Interaction, request: V2GenerationRequest, label: str):
+    """Price and dispatch a V2 request, then report the dispatch ack."""
+    estimate = await oelala.v2_estimate(request)
+    result = await oelala.v2_generate(request)
+    await interaction.followup.send(
+        f"{label}\n> {request.prompt}\n"
+        f"Adapter `{estimate.adapter}` — {estimate.credits_required} credits\n"
+        f"Job `{result.prompt_id}` — {result.status} ({result.compute_target}), "
+        f"{result.credits_used} credits used"
+    )
+
+
 # ── /imagine ─────────────────────────────────────────────────────
 
-@tree.command(name="imagine", description="Generate an AI image from a text prompt")
+@tree.command(name="imagine", description="Dispatch a V2 text-to-image generation")
 @app_commands.describe(
     prompt="Describe the image you want to create",
-    width="Image width (256-2048, default 1024)",
-    height="Image height (256-2048, default 1024)",
+    width="Image width in pixels (adapter constraints apply)",
+    height="Image height in pixels (adapter constraints apply)",
 )
 async def imagine(
     interaction: discord.Interaction,
@@ -65,104 +94,57 @@ async def imagine(
     await interaction.response.defer(thinking=True)
 
     try:
-        # Submit job
-        job = await oelala.text_to_image(prompt, width=width, height=height)
-        await interaction.followup.send(
-            f"🎨 Generating image...\n> {prompt}\n"
-            f"Job `{job.job_id}` — estimated ~{job.estimated_time_seconds or '?'}s"
+        request = V2GenerationRequest(
+            operation="generate",
+            target_type="image",
+            prompt=prompt,
+            width=width,
+            height=height,
         )
-
-        # Wait for completion
-        result = await oelala.wait_for_job(job.job_id, poll_interval=3, timeout=300)
-
-        if result.succeeded and result.result_url:
-            embed = discord.Embed(
-                title="🖼️ Image Generated",
-                description=f"**Prompt:** {prompt}",
-                color=0x7C3AED,
-            )
-            embed.set_image(url=result.result_url)
-            embed.set_footer(text=f"Job: {job.job_id}")
-            await interaction.followup.send(embed=embed)
-        else:
-            await interaction.followup.send(
-                f"❌ Generation failed: {result.error or 'Unknown error'}"
-            )
-
+        await dispatch(interaction, request, "🎨 Dispatching image generation...")
     except Exception as e:
         await interaction.followup.send(f"❌ Error: {e}")
 
 
 # ── /video ───────────────────────────────────────────────────────
 
-@tree.command(name="video", description="Generate an AI video from a text prompt")
+@tree.command(name="video", description="Dispatch a V2 text-to-video generation")
 @app_commands.describe(
     prompt="Describe the video you want to create",
-    duration="Video duration in seconds (1-30, default 5)",
+    aspect_ratio="Output aspect ratio (adapter constraints apply, e.g. 16:9)",
 )
 async def video(
     interaction: discord.Interaction,
     prompt: str,
-    duration: int = 5,
+    aspect_ratio: str = "16:9",
 ):
     await interaction.response.defer(thinking=True)
 
     try:
-        job = await oelala.text_to_video(
-            prompt,
-            duration_seconds=duration,
-            width=848,
-            height=480,
+        # Frame count / FPS fall back to the selected adapter's defaults
+        # (the MiniMax-H3 adapters use 124 frames at 24 fps, about 5 seconds).
+        request = V2GenerationRequest(
+            operation="generate",
+            target_type="video",
+            prompt=prompt,
+            aspect_ratio=aspect_ratio,
         )
-        await interaction.followup.send(
-            f"🎬 Generating video ({duration}s)...\n> {prompt}\n"
-            f"Job `{job.job_id}` — estimated ~{job.estimated_time_seconds or '?'}s\n"
-            f"⏳ This may take a few minutes."
-        )
-
-        # Poll with progress updates
-        last_progress = -1
-
-        async def on_progress(status):
-            nonlocal last_progress
-            if status.progress and status.progress != last_progress:
-                last_progress = status.progress
-
-        result = await oelala.wait_for_job(
-            job.job_id, poll_interval=5, timeout=600, on_progress=on_progress
-        )
-
-        if result.succeeded and result.result_url:
-            embed = discord.Embed(
-                title="🎬 Video Generated",
-                description=f"**Prompt:** {prompt}\n**Duration:** {duration}s",
-                color=0x7C3AED,
-            )
-            embed.add_field(name="Download", value=f"[Click here]({result.result_url})")
-            embed.set_footer(text=f"Job: {job.job_id}")
-            await interaction.followup.send(embed=embed)
-        else:
-            await interaction.followup.send(
-                f"❌ Video generation failed: {result.error or 'Unknown error'}"
-            )
-
+        await dispatch(interaction, request, "🎬 Dispatching video generation...")
     except Exception as e:
         await interaction.followup.send(f"❌ Error: {e}")
 
 
 # ── /animate ─────────────────────────────────────────────────────
 
-@tree.command(name="animate", description="Animate an uploaded image into a video")
+@tree.command(name="animate", description="Dispatch a V2 image-to-video generation")
 @app_commands.describe(
     image="Upload the image to animate",
     prompt="Describe how the image should be animated",
-    duration="Video duration in seconds (1-30, default 5)",
 )
 async def animate(
     interaction: discord.Interaction,
     image: discord.Attachment,
     prompt: str,
-    duration: int = 5,
 ):
     await interaction.response.defer(thinking=True)
 
@@ -171,35 +153,32 @@ async def animate(
         return
 
     try:
-        job = await oelala.image_to_video(
-            prompt,
-            image_url=image.url,
-            duration_seconds=duration,
-            width=848,
-            height=480,
+        raw = await image.read()
+        data_uri = f"data:{image.content_type};base64,{base64.b64encode(raw).decode('ascii')}"
+        request = V2GenerationRequest(
+            operation="generate",
+            target_type="video",
+            prompt=prompt,
+            input_images=[data_uri],
         )
-        await interaction.followup.send(
-            f"🎞️ Animating image ({duration}s)...\n> {prompt}\n"
-            f"Job `{job.job_id}` — estimated ~{job.estimated_time_seconds or '?'}s"
-        )
+        await dispatch(interaction, request, "🎞️ Dispatching animation...")
+    except Exception as e:
+        await interaction.followup.send(f"❌ Error: {e}")
 
-        result = await oelala.wait_for_job(job.job_id, poll_interval=5, timeout=600)
 
-        if result.succeeded and result.result_url:
-            embed = discord.Embed(
-                title="🎞️ Animation Complete",
-                description=f"**Prompt:** {prompt}",
-                color=0x7C3AED,
-            )
-            embed.set_thumbnail(url=image.url)
-            embed.add_field(name="Download", value=f"[Click here]({result.result_url})")
-            embed.set_footer(text=f"Job: {job.job_id}")
-            await interaction.followup.send(embed=embed)
-        else:
-            await interaction.followup.send(
-                f"❌ Animation failed: {result.error or 'Unknown error'}"
-            )
+# ── /adapters ────────────────────────────────────────────────────
 
+@tree.command(name="adapters", description="List registered V2 adapters")
+async def adapters(interaction: discord.Interaction):
+    await interaction.response.defer(thinking=True)
+
+    try:
+        response = await oelala.v2_adapters()
+        lines = [
+            f"`{a.name}` — {', '.join(a.supported_ops)} → {a.output_type} ({a.compute})"
+            for a in response.adapters
+        ]
+        await interaction.followup.send(f"{response.count} V2 adapters:\n" + "\n".join(lines))
     except Exception as e:
         await interaction.followup.send(f"❌ Error: {e}")
 
@@ -209,6 +188,15 @@ async def animate(
 @tree.command(name="credits", description="Check your Oelala credit balance")
 async def credits(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
+
+    if not OELALA_API_KEY:
+        await interaction.followup.send(
+            "Set OELALA_API_KEY (an oelala_ API key) to use /credits. "
+            "API keys currently cover only GET /api/v1/credits and GET /api/v1/health; "
+            "V2 generation uses OELALA_ACCESS_TOKEN.",
+            ephemeral=True,
+        )
+        return
 
     try:
         balance = await oelala.get_credits()

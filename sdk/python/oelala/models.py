@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Literal, Optional
 
 
@@ -151,3 +151,261 @@ class DeepHealthResponse:
     services: Dict[str, Any] = field(default_factory=dict)
     disk: Optional[Dict[str, Any]] = None
     timestamp: str = ""
+
+
+# ── V2 Generation API types ──────────────────────────────────────────
+
+V2Operation = Literal[
+    "generate",
+    "transform",
+    "edit",
+    "upscale",
+    "interpolate",
+    "swap",
+    "caption",
+    "lipsync",
+    "inpaint",
+]
+V2MediaType = Literal["image", "video", "audio", "text"]
+V2ComputeTarget = Literal["local", "cloud", "auto"]
+V2LoraFormat = Literal["none", "single", "dual"]
+
+
+@dataclass
+class V2LoraStackItem:
+    """A single LoRA in a V2 generation request stack.
+
+    Args:
+        name: LoRA name understood by the adapter.
+        strength: LoRA weight (default 1.0).
+        high: High-noise variant name for dual-stage stacks.
+        low: Low-noise variant name for dual-stage stacks.
+    """
+
+    name: str = ""
+    strength: float = 1.0
+    high: Optional[str] = None
+    low: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to the API JSON shape, omitting unset fields."""
+        d: Dict[str, Any] = {"name": self.name, "strength": self.strength}
+        if self.high is not None:
+            d["high"] = self.high
+        if self.low is not None:
+            d["low"] = self.low
+        return d
+
+
+@dataclass
+class V2GenerationRequest:
+    """Request body for ``POST /v2/generate`` and ``POST /v2/estimate``.
+
+    Mirrors the runtime ``GenerationRequest`` model: only ``operation`` and
+    ``target_type`` are required, and every other field keeps the same default
+    as the backend. :meth:`to_dict` omits fields left at their defaults, so the
+    JSON body stays minimal while meaning the same thing as sending them.
+
+    Fields are grouped like the runtime model: core generation settings,
+    output sizing, LoRA/quality controls, input media (base64 or data-URI
+    strings), and operation-specific options (edit, audio/TTS, upscale,
+    interpolation, captioning, face swap/inpaint). ``user_id`` is deliberately
+    absent: the backend sets it from the authenticated bearer token.
+    """
+
+    operation: V2Operation
+    target_type: V2MediaType
+    prompt: str = ""
+    negative_prompt: str = ""
+    seed: int = -1
+    steps: Optional[int] = None
+    cfg: Optional[float] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    frames: Optional[int] = None
+    fps: Optional[int] = None
+    resolution: Optional[str] = None
+    aspect_ratio: Optional[str] = None
+    megapixels: Optional[float] = None
+    sampler: Optional[str] = None
+    scheduler: Optional[str] = None
+    loras: List[V2LoraStackItem] = field(default_factory=list)
+    lightning: bool = False
+    quality_mode: Optional[str] = None
+    model_variant: Optional[str] = None
+    denoise: Optional[float] = None
+    strength: Optional[float] = None
+    input_images: List[str] = field(default_factory=list)
+    input_video: Optional[str] = None
+    input_videos: List[str] = field(default_factory=list)
+    input_audio: Optional[str] = None
+    input_audios: List[str] = field(default_factory=list)
+    guide_image: Optional[str] = None
+    adapter_hint: Optional[str] = None
+    instruction: Optional[str] = None
+    checkpoint: Optional[str] = None
+    edit_model: Optional[str] = None
+    audio_prompt: Optional[str] = None
+    face_id: bool = False
+    face_detailer: bool = False
+    face_restore: bool = False
+    face_id_weight: float = 0.8
+    input_mask: Optional[str] = None
+    feathering: int = 16
+    face_indices: str = "0"
+    audio_mode: Optional[str] = None
+    voice: Optional[str] = None
+    audio_style: Optional[str] = None
+    duration: Optional[float] = None
+    speed: Optional[float] = None
+    pitch: Optional[float] = None
+    voice_sample_path: Optional[str] = None
+    lips_expression: float = 1.5
+    inference_steps: Optional[int] = None
+    v2v_mode: Optional[str] = None
+    preserve_motion: bool = True
+    upscale_model: Optional[str] = None
+    upscale_scale: float = 4.0
+    face_enhance: bool = False
+    upscale_preset: Optional[str] = None
+    interpolation_mode: Optional[str] = None
+    target_fps: Optional[int] = None
+    multiplier: Optional[float] = None
+    caption_mode: Optional[str] = None
+    detail_level: int = 3
+    include_negative: bool = False
+    include_motion: bool = False
+    frame_interval: Optional[float] = None
+    max_frames: Optional[int] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to the API request payload, omitting default-valued fields."""
+        d: Dict[str, Any] = {}
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if isinstance(value, list):
+                if value:
+                    d[f.name] = [
+                        item.to_dict() if isinstance(item, V2LoraStackItem) else item
+                        for item in value
+                    ]
+            elif value is not None and value != f.default:
+                d[f.name] = value
+        return d
+
+
+@dataclass
+class V2GenerationResult:
+    """Result of ``POST /v2/generate`` (mirrors runtime ``GenerationResult``)."""
+
+    prompt_id: str
+    status: str
+    compute_target: V2ComputeTarget
+    credits_used: int
+    adapter_name: str
+    runpod_job_id: Optional[str] = None
+    meta: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2GenerationResult":
+        """Build from the API JSON, ignoring unknown keys."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+@dataclass
+class V2AdapterConstraints:
+    """Constraints advertised by a V2 adapter (runtime ``AdapterConstraints``)."""
+
+    max_width: int = 2048
+    max_height: int = 2048
+    min_width: int = 256
+    min_height: int = 256
+    max_frames: Optional[int] = None
+    resolution_step: int = 16
+    resolution_presets: List[str] = field(default_factory=list)
+    aspect_ratios: List[str] = field(default_factory=list)
+    min_steps: int = 1
+    max_steps: int = 100
+    default_steps: int = 20
+    default_cfg: float = 7.0
+    supported_samplers: List[str] = field(default_factory=list)
+    supported_schedulers: List[str] = field(default_factory=list)
+    max_loras: int = 5
+    supports_lightning: bool = False
+    supports_negative_prompt: bool = True
+    max_input_images: int = 1
+    max_input_videos: int = 0
+    max_input_audios: int = 0
+    max_total_inputs: Optional[int] = None
+    max_total_input_bytes: Optional[int] = None
+    supports_reference_lists: bool = False
+    requires_visual_reference: bool = False
+    allowed_fps: List[int] = field(default_factory=list)
+    max_duration_seconds: Optional[float] = None
+
+    @classmethod
+    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "V2AdapterConstraints":
+        """Build from the API JSON, ignoring unknown keys and filling defaults."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in (data or {}).items() if k in known})
+
+
+@dataclass
+class V2AdapterInfo:
+    """Metadata for one registered V2 adapter."""
+
+    name: str
+    model_family: str
+    supported_ops: List[V2Operation]
+    input_types: List[V2MediaType]
+    output_type: V2MediaType
+    compute: V2ComputeTarget
+    lora_format: V2LoraFormat
+    constraints: V2AdapterConstraints = field(default_factory=V2AdapterConstraints)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2AdapterInfo":
+        """Build from one adapter entry of ``GET /v2/adapters``."""
+        return cls(
+            name=data["name"],
+            model_family=data.get("model_family", ""),
+            supported_ops=list(data.get("supported_ops", [])),
+            input_types=list(data.get("input_types", [])),
+            output_type=data.get("output_type", "image"),
+            compute=data.get("compute", "local"),
+            lora_format=data.get("lora_format", "none"),
+            constraints=V2AdapterConstraints.from_dict(data.get("constraints")),
+        )
+
+
+@dataclass
+class V2AdaptersResponse:
+    """Response from ``GET /v2/adapters``."""
+
+    adapters: List[V2AdapterInfo] = field(default_factory=list)
+    count: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2AdaptersResponse":
+        """Build from the API JSON."""
+        adapters = [V2AdapterInfo.from_dict(a) for a in data.get("adapters", [])]
+        return cls(adapters=adapters, count=int(data.get("count", len(adapters))))
+
+
+@dataclass
+class V2EstimateResponse:
+    """Response from ``POST /v2/estimate``."""
+
+    adapter: str
+    credits_required: int
+    constraints: V2AdapterConstraints = field(default_factory=V2AdapterConstraints)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2EstimateResponse":
+        """Build from the API JSON."""
+        return cls(
+            adapter=data["adapter"],
+            credits_required=int(data["credits_required"]),
+            constraints=V2AdapterConstraints.from_dict(data.get("constraints")),
+        )
