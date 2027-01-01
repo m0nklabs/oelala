@@ -4960,6 +4960,86 @@ def test_an_external_exec_script_is_content_scanned(tmp_path, capsys, exec_form)
     ), report
 
 
+def test_an_exec_script_symlink_alias_content_is_reported(tmp_path, capsys):
+    """Issue #338: script content naming /opt/active/run.sh through a tree alias must not exit clean."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    _write(old / "run.sh", "#!/bin/sh\necho real\n")
+    opt = tmp_path / "opt"
+    opt.mkdir()
+    active = opt / "active"
+    active.symlink_to(old, target_is_directory=True)
+    script = _write(
+        opt / "start.sh", f"#!/bin/sh\nexec {active}/run.sh\n"
+    )
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nExecStart={script}\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    code = audit.main([
+        "--path", str(old), "--units-dir", str(units), "--cron-dir", str(empty),
+        "--proc-root", str(empty), "--home", str(empty), "--repos-root", str(empty),
+        "--no-crontab", "--json",
+    ])
+    report = json.loads(capsys.readouterr().out)
+
+    assert code == 1, report
+    assert any(
+        not hit.get("status")
+        and hit["file"] == str(script)
+        and hit["line"] == 2
+        and "resolves to" in hit["text"]
+        for hit in report["units"]
+    ), report
+
+
+def test_an_exec_script_literal_path_is_still_reported(tmp_path):
+    """A literal audited-tree path in script content keeps the existing line hit."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    script = _write(
+        tmp_path / "opt" / "start.sh", f"#!/bin/sh\nexec {old}/run.sh\n"
+    )
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nExecStart={script}\n")
+
+    hits = audit.scan_units([units], str(old))
+
+    assert any(
+        not hit.get("status") and hit["file"] == str(script) and hit["line"] == 2
+        for hit in hits
+    ), hits
+    assert not any(hit.get("status") for hit in hits), hits
+
+
+def test_an_exec_script_path_outside_tree_aliases_is_not_reported(tmp_path):
+    """Ordinary paths, comments and format-string words in a script are not new hits."""
+    old = tmp_path / "old-checkout"
+    old.mkdir()
+    opt = tmp_path / "opt"
+    opt.mkdir()
+    (opt / "active").symlink_to(old, target_is_directory=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    _write(other / "run.sh", "#!/bin/sh\necho ok\n")
+    script = _write(
+        opt / "start.sh",
+        "#!/bin/sh\n"
+        f"# exec {opt}/active/run.sh\n"
+        "PATH=/usr/bin:/bin\n"
+        "date +%Y/%m/%d >/dev/null\n"
+        "printf %s hello\n"
+        f"exec {other}/run.sh --flag\n",
+    )
+    units = tmp_path / "units"
+    _write(units / "app.service", f"[Service]\nExecStart={script}\n")
+
+    hits = audit.scan_units([units], str(old))
+
+    assert not any(hit["file"] == str(script) for hit in hits), hits
+
+
 def test_an_alternate_with_dotdot_after_a_symlink_keeps_the_traversal(tmp_path):
     """`alternates` entry `/opt/alias/../objects` traverses the alias link before `..`."""
     old = tmp_path / "old-checkout"
