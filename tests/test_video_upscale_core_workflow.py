@@ -197,7 +197,7 @@ async def test_quality_preset_fails_before_queueing():
 
 @pytest.mark.asyncio
 async def test_execute_requires_input_video():
-    adapter = VideoUpscaleAdapter(comfyui_client_fn=lambda: MagicMock())
+    adapter = VideoUpscaleAdapter(comfyui_client_fn=MagicMock)
 
     with pytest.raises(ValueError, match="requires an input video"):
         await adapter.execute(_req(input_video=None))
