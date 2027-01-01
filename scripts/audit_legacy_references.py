@@ -291,10 +291,11 @@ def _looks_like_cron_schedule(fields: list[str]) -> bool:
 #: This script names the path on its own command line, so a scan would always report itself
 #: (and the shell that started it) as a live reference. Ignoring it is not a blind spot: it ends
 #: when the audit ends.
-#: The script's absolute path and bare filename. Tests use them to name the audit in synthetic
-#: process command lines; the ancestor exemption itself no longer keys off them — it inspects
-#: what the process executes (see `_ancestor_command_tokens`).
+#: The exact script path, not the bare basename: `tail -f …/audit_legacy_references.py.log` is a
+#: real dependency on the tree and must not be exempted just because it mentions the name.
 SELF_EXCLUDE = str(Path(__file__).resolve())
+#: The bare filename, used to recognise our own *ancestors* mentioning the audit on their command
+#: line (see CMDLINE_EXEMPT_PIDS); arbitrary processes mentioning it are still reported.
 SELF_NAME = Path(SELF_EXCLUDE).name
 #: Only this process is exempt from inspection. Its parent is NOT: a supervisor that launches the
 #: audit from inside the tree being deleted is a live dependency, and excluding the parent before
@@ -312,8 +313,8 @@ def _ancestor_pids(depth: int = 6) -> set[int]:
 
     The exemption does not require the ancestor's command line to name this script: a gate wrapper
     (`sh /opt/gate.sh --path /srv/old`) forwards the path without mentioning the audit. It applies
-    only when the ancestor does not *execute* something inside the tree; see
-    `_ancestor_command_tokens`.
+    only when every needle occurrence is the value of the audit's own path options and no
+    other token or option can name the tree; see `_ancestor_forwards_audit_cli`.
 
     An earlier version excluded any process whose command line mentioned the script name at all,
     which also skipped `tail -f …/audit_legacy_references.py.log /srv/old/data` — a real reference.
@@ -5842,175 +5843,19 @@ def scan_cron(
     return hits
 
 
-#: Command wrappers that run another program: the executed program is later in their argv, so
-#: only that program (not the path arguments forwarded to it) is a dependency of the wrapper.
-#: Each entry lists the options that consume the next argument; `_CMD_WRAPPER_FLAGS` lists the
-#: options that take no value.
-_CMD_WRAPPERS = {
-    "env": {
-        "-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P",
-        "-a", "--argv0", "-f", "--file",
-    },
-    "timeout": {"-s", "--signal", "-k", "--kill-after"},
-    "nice": {"-n", "--adjustment"},
-    "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
-    "setsid": set(),
-    "nohup": set(),
-    "sudo": {
-        "-u", "-g", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "-R", "-a", "-c",
-        "--user", "--group", "--host", "--prompt", "--close-from", "--chdir",
-        "--role", "--type", "--other-user", "--command-timeout", "--chroot",
-        "--auth-type", "--login-class",
-    },
-    "doas": {"-u", "-C"},
-    "ionice": {
-        "-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid",
-        "-u", "--uid",
-    },
-    "chrt": {"-T", "--sched-runtime", "-P", "--sched-period", "-D", "--sched-deadline"},
-    "taskset": set(),
-}
-#: Wrapper options that do not consume a value.
-_CMD_WRAPPER_FLAGS = {
-    "env": {
-        "-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "-",
-        "--ignore-signal", "--default-signal", "--block-signal",
-        "--list-signal-handling", "-h", "--help", "-V", "--version",
-    },
-    "timeout": {
-        "-f", "--foreground", "-p", "--preserve-status", "-v", "--verbose",
-        "-h", "--help", "-V", "--version",
-    },
-    "nice": {"-h", "--help", "-V", "--version"},
-    "stdbuf": {"-h", "--help", "-V", "--version"},
-    "setsid": {
-        "-c", "--ctty", "-f", "--fork", "-w", "--wait", "-h", "--help",
-        "-V", "--version",
-    },
-    "nohup": {"-h", "--help", "-V", "--version"},
-    "sudo": {
-        "-A", "--askpass", "-b", "--background", "-B", "--bell", "-e", "--edit",
-        "-h", "--help", "-i", "--login", "-K", "--remove-timestamp",
-        "-k", "--reset-timestamp", "-l", "--list", "-n", "--non-interactive",
-        "-S", "--stdin", "-s", "--shell", "-V", "--version", "-v", "--validate",
-        "--preserve-env",
-    },
-    "doas": {"-n", "-s", "-L", "-h", "--help"},
-    "ionice": {"-t", "--ignore", "-h", "--help", "-V", "--version"},
-    "chrt": {
-        "-b", "--batch", "-d", "--deadline", "-f", "--fifo", "-i", "--idle",
-        "-o", "--other", "-r", "--rr", "-R", "--reset-on-fork", "-a",
-        "--all-tasks", "-m", "--max", "-p", "--pid", "-v", "--verbose",
-        "-h", "--help", "-V", "--version",
-    },
-    "taskset": {
-        "-a", "--all-tasks", "-p", "--pid", "-c", "--cpu-list", "-h", "--help",
-        "-V", "--version",
-    },
-}
-#: Wrappers whose command is preceded by positional operands (timeout's DURATION, chrt's
-#: priority, taskset's mask/cpu-list).
-_CMD_WRAPPER_OPERANDS = {"timeout": 1, "chrt": 1, "taskset": 1}
-_SHELL_NAMES = frozenset(
-    {"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "fish"}
+#: The audit's own argparse path options (see `main`). In an ancestor's command line the audited
+#: path may appear only as the value of one of these options (or its `--opt=value` form); any
+#: other occurrence — a script, config, inline code or wrapper option — is a live dependency.
+_AUDIT_PATH_OPTIONS = (
+    "--path",
+    "--units-dir",
+    "--cron-dir",
+    "--proc-root",
+    "--repos-root",
+    "--home",
 )
-#: Inline-code flags per interpreter family: the next token is code, not a path argument.
-_INLINE_CODE_FLAGS = {
-    "shell": {"-c"},
-    "python": {"-c"},
-    "perl": {"-e", "-E"},
-    "ruby": {"-e"},
-    "node": {"-e", "--eval", "-p", "--print"},
-    "php": {"-r", "-B", "-R", "-E"},
-    "lua": {"-e"},
-}
-#: Families that keep parsing options after inline code: Perl/Ruby/Lua allow repeated code,
-#: PHP combines `-B`/`-R`/`-E` phases, and Node accepts options such as `--require` after `-e`.
-#: Later operands stay argv, not a script.
-_CONTINUE_AFTER_INLINE_FAMILIES = frozenset({"perl", "ruby", "lua", "node", "php"})
-#: Interpreter flags that take a separate value worth matching (include paths, options).
-_INTERPRETER_VALUE_FLAGS = {
-    "shell": {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"},
-    "python": {"-W", "-X", "--check-hash-based-pycs"},
-    "perl": {"-I", "-M", "-m"},
-    "ruby": {"-I", "-r", "-C", "-E", "-K", "-T", "--encoding"},
-    "node": {
-        "-r", "--require", "--loader", "--import", "-C", "--conditions",
-        "--title", "--input-type", "--env-file", "--env-file-if-exists",
-        "--inspect-port", "--diagnostic-dir", "--watch-path",
-        "--test-name-pattern", "--test-reporter", "--test-reporter-destination",
-        "--openssl-config", "--experimental-loader", "--test-concurrency",
-        "--report-signal", "--report-filename", "--report-dir",
-        "--heap-prof-dir", "--cpu-prof-dir", "--max-old-space-size",
-        "--max-http-header-size", "--stack-size", "--icu-data-dir",
-        "--redirect-warnings", "--trace-event-file-pattern",
-        "--trace-event-categories", "--disable-warning",
-        "--experimental-default-type", "--experimental-config-file",
-    },
-    "php": {"-c", "-d", "-z", "-S", "-t", "--define", "--php-ini"},
-    "lua": {"-l"},
-}
-#: Interpreter flags whose value IS the script path (PHP's `-f script` / `-F script`).
-_SCRIPT_FLAGS = {"php": {"-f", "-F"}}
-#: PHP accepts configuration options after the script-selection option; later positional
-#: operands are the script's arguments, not another script.
-_CONTINUE_AFTER_SCRIPT_FAMILIES = frozenset({"php"})
-#: Interpreter options that take no value (long options; short clusters are checked against
-#: `_INTERPRETER_SHORT_FLAGS`). Anything unknown stays unclassified and is reported, not exempted.
-_INTERPRETER_FLAGS = {
-    "shell": {
-        "--debug", "--debugger", "--dump-po-strings", "--dump-strings", "--help",
-        "--login", "--noediting", "--noprofile", "--norc", "--posix",
-        "--pretty-print", "--restricted", "--verbose", "--version", "--wordexp",
-        "--rpm-requires",
-    },
-    "python": {
-        "-b", "-B", "-d", "-E", "-h", "-i", "-I", "-O", "-OO", "-P", "-q", "-s",
-        "-S", "-u", "-v", "-V", "-x", "-?", "--help", "--version", "--usage",
-    },
-    "perl": set(),
-    "ruby": {
-        "-0", "-a", "-c", "-d", "-F", "-h", "-i", "-l", "-n", "-p", "-s", "-S",
-        "-t", "-u", "-U", "-v", "-V", "-w", "-W", "-x", "-y",
-        "--disable-gems", "--enable-gems", "--help", "--version", "--verbose",
-        "--debug", "--copyright",
-    },
-    "node": set(),
-    "php": {
-        "-a", "-l", "-v", "-h", "-m", "-i", "--version", "--help", "--info",
-        "--modules", "--ini", "--rf", "--rc", "--rz", "--ri", "--re",
-    },
-    "lua": {"-i", "-v", "-E", "-W"},
-}
-#: Single-letter short options accepted as plain flags per non-shell interpreter. Combined
-#: clusters such as `python3 -OO` or `ruby -w` stay classified; other letters are unknown.
-_INTERPRETER_SHORT_FLAGS = {
-    "python": set("bBdEhiIOPqsSuvVx"),
-    "perl": set("0abcCdDeEfFghilMmnpPsStTuUvVwWxX"),
-    "ruby": set("0acdFhilnpsStuUvVwWxy"),
-    "node": set("cehiprvC"),
-    "php": set("aemhilv"),
-    "lua": set("ivEW"),
-}
-
-
-def _interpreter_family(name: str) -> str | None:
-    if name in _SHELL_NAMES:
-        return "shell"
-    if name in {"python", "pythonw", "pypy", "pypy3"} or name.startswith(
-        ("python2", "python3")
-    ):
-        return "python"
-    for prefix, family in (
-        ("perl", "perl"),
-        ("ruby", "ruby"),
-        ("node", "node"),
-        ("php", "php"),
-        ("lua", "lua"),
-    ):
-        if name.startswith(prefix):
-            return family
-    return None
+#: Audit CLI flags that take no value.
+_AUDIT_FLAG_OPTIONS = ("--json", "--no-crontab", "--version", "-h", "--help")
 
 
 def _cmdline_path(token: str, cwd: str) -> str:
@@ -6020,315 +5865,54 @@ def _cmdline_path(token: str, cwd: str) -> str:
     return os.path.normpath(os.path.join(cwd, token))
 
 
-def _append_candidates(
-    tokens: list[str], argv: list[str], start: int, cwd: str
-) -> None:
-    """Add every remaining token and its path-shaped suffixes as fail-safe candidates.
+def _contains_needle(text: str, needle) -> bool:
+    """True when any spelling of ``needle`` occurs in ``text``."""
+    return any(one in text for one in _expand_needle(needle))
 
-    Used when an option or launcher cannot be classified: the option may consume a path
-    (`-I/srv/old/lib`, `--config=/srv/old/...`) or the next token may be the real script, so
-    none of the remainder may be discarded silently.
+
+def _ancestor_forwards_audit_cli(argv: list[str], cwd: str, needle) -> bool:
+    """True only when the ancestor's argv is unambiguously an audit CLI invocation.
+
+    `sh /opt/gate.sh --path /srv/old` forwards the path as the value of the audit's own
+    `--path` option: every needle occurrence is such a value and every other token is a plain
+    program/script token or a recognized audit option. Any other option-like token
+    (`sudo -D /srv`, `bash -c`, `bash -eo`, `php -f … -c …`, `node -e`, `+O`) may execute or
+    configure something inside the tree, and any other token naming the tree is a dependency,
+    so the ancestor is reported instead (fail-safe). Relative script tokens are resolved against
+    the ancestor cwd (`sh old-checkout/gate.sh` from `/srv`).
     """
-    for arg in argv[start:]:
-        resolved = _cmdline_path(arg, cwd)
-        tokens.append(resolved)
-        position = arg.find("/")
-        while position != -1:
-            suffix = _cmdline_path(arg[position:], cwd)
-            if suffix != resolved:
-                tokens.append(suffix)
-            position = arg.find("/", position + 1)
-
-
-def _skip_command_wrapper(
-    argv: list[str], index: int, cwd: str, tokens: list[str]
-) -> tuple[int, bool]:
-    """Index of the program a wrapper such as `timeout`/`env` runs, and whether it was classified.
-
-    The wrapper's own option values are live dependencies too (`sudo --chroot /srv/old`,
-    `sudo -D/srv/old`, `env FOO=/srv/old`), so they are recorded in ``tokens`` while the options
-    are consumed. An option the wrapper table does not know leaves the invocation unclassified
-    (``False``): the caller then reports any remaining path instead of exempting it.
-    """
-    wrapper = Path(argv[index]).name
-    value_flags = _CMD_WRAPPERS[wrapper]
-    plain_flags = _CMD_WRAPPER_FLAGS.get(wrapper, set())
-    i = index + 1
-    while i < len(argv):
-        token = argv[i]
-        if token == "--":
-            i += 1
-            break
-        if token in value_flags:
-            if i + 1 >= len(argv):
-                _append_candidates(tokens, argv, i + 1, cwd)
-                return len(argv), False
-            tokens.append(_cmdline_path(argv[i + 1], cwd))
-            i += 2
-            continue
-        if token in plain_flags:
-            i += 1
-            continue
-        if token.startswith("-") and token != "-":
-            flag, separator, attached = token.partition("=")
-            if separator and attached and flag in (value_flags | plain_flags):
-                tokens.append(_cmdline_path(attached, cwd))
-                i += 1
+    expanded = _expand_needle(needle)
+    value_positions: set[int] = set()
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        flag, separator, _attached = token.partition("=")
+        if token in _AUDIT_PATH_OPTIONS:
+            if index + 1 < len(argv):
+                value_positions.add(index + 1)
+                index += 2
                 continue
-            matched = False
-            if not token.startswith("--"):
-                for value_flag in value_flags:
-                    if (
-                        not value_flag.startswith("--")
-                        and token.startswith(value_flag)
-                        and len(token) > len(value_flag)
-                    ):
-                        tokens.append(_cmdline_path(token[len(value_flag) :], cwd))
-                        matched = True
-                        break
-            if not matched and wrapper == "nice" and token[1:].isdigit():
-                matched = True  # legacy `nice -10 COMMAND`
-            if (
-                not matched
-                and token.startswith("-")
-                and not token.startswith("--")
-                and token[1:].isalpha()
-                and all(f"-{ch}" in plain_flags for ch in token[1:])
-            ):
-                matched = True  # short flag cluster, e.g. `sudo -EH`
-            if matched:
-                i += 1
-                continue
-            _append_candidates(tokens, argv, i, cwd)
-            return len(argv), False
-        if (
-            wrapper in {"env", "sudo", "doas"}
-            and "=" in token
-            and not token.startswith("=")
-        ):
-            tokens.append(token)
-            i += 1
+            index += 1
             continue
-        break
-    i += _CMD_WRAPPER_OPERANDS.get(wrapper, 0)
-    return min(i, len(argv)), True
-
-
-def _interpreter_executed_tokens(
-    argv: list[str], index: int, family: str, cwd: str
-) -> tuple[list[str], bool]:
-    """The script/inline code an interpreter runs and whether the invocation was classified."""
-    tokens: list[str] = []
-    inline_flags = _INLINE_CODE_FLAGS[family]
-    value_flags = _INTERPRETER_VALUE_FLAGS[family]
-    script_flags = _SCRIPT_FLAGS.get(family, set())
-    plain_flags = _INTERPRETER_FLAGS.get(family, set())
-    short_flags = _INTERPRETER_SHORT_FLAGS.get(family, set())
-    continue_after_inline = family in _CONTINUE_AFTER_INLINE_FAMILIES
-    continue_after_script = family in _CONTINUE_AFTER_SCRIPT_FAMILIES
-    saw_inline = False
-    saw_script = False
-    stdin_mode = False
-    i = index + 1
-    while i < len(argv):
-        token = argv[i]
-        if token == "--":
-            i += 1
-            break
-        if token == "-" or (
-            not token.startswith("-")
-            and not (family == "shell" and token.startswith("+"))
-        ):
-            break
-        if token in inline_flags:
-            if i + 1 >= len(argv):
-                return tokens, False
-            tokens.append(argv[i + 1])
-            saw_inline = True
-            if continue_after_inline:
-                i += 2
-                continue
-            return tokens, True
-        flag, separator, attached = token.partition("=")
-        if separator and flag in inline_flags and family != "shell":
-            tokens.append(attached)
-            saw_inline = True
-            if continue_after_inline:
-                i += 1
-                continue
-            return tokens, True
-        attached_inline = False
-        if family != "shell":
-            for inline_flag in inline_flags:
-                if (
-                    not inline_flag.startswith("--")
-                    and token.startswith(inline_flag)
-                    and len(token) > len(inline_flag)
-                ):
-                    tokens.append(token[len(inline_flag) :])
-                    attached_inline = True
-                    break
-        if attached_inline:
-            saw_inline = True
-            if continue_after_inline:
-                i += 1
-                continue
-            return tokens, True
-        if flag in script_flags:
-            if separator:
-                tokens.append(_cmdline_path(attached, cwd))
-            elif i + 1 < len(argv):
-                tokens.append(_cmdline_path(argv[i + 1], cwd))
-            else:
-                return tokens, False
-            saw_script = True
-            if not continue_after_script:
-                return tokens, True
-            i += 1 if separator else 2
+        if token in _AUDIT_FLAG_OPTIONS:
+            index += 1
             continue
-        attached_script = False
-        for script_flag in script_flags:
-            if (
-                not script_flag.startswith("--")
-                and token.startswith(script_flag)
-                and len(token) > len(script_flag)
-            ):
-                tokens.append(_cmdline_path(token[len(script_flag) :], cwd))
-                attached_script = True
-                break
-        if attached_script:
-            saw_script = True
-            if not continue_after_script:
-                return tokens, True
-            i += 1
+        if separator and flag in _AUDIT_PATH_OPTIONS:
+            value_positions.add(index)
+            index += 1
             continue
-        if family == "python" and flag == "-m":
-            return tokens, i + 1 < len(argv)  # a module name is not a filesystem path
-        if flag in value_flags:
-            if separator:
-                tokens.append(_cmdline_path(attached, cwd))
-                i += 1
-            else:
-                if i + 1 >= len(argv):
-                    return tokens, False
-                tokens.append(_cmdline_path(argv[i + 1], cwd))
-                i += 2
+        if token.startswith(("-", "+")):
+            return False
+        index += 1
+    for index, token in enumerate(argv):
+        if index in value_positions:
             continue
-        attached_value = False
-        for value_flag in value_flags:
-            if (
-                not value_flag.startswith("--")
-                and token.startswith(value_flag)
-                and len(token) > len(value_flag)
-            ):
-                tokens.append(_cmdline_path(token[len(value_flag) :], cwd))
-                attached_value = True
-                break
-        if attached_value:
-            i += 1
-            continue
-        if token in plain_flags:
-            i += 1
-            continue
-        if family == "node" and token.startswith("--no-"):
-            i += 1
-            continue
-        if family == "perl" and token.startswith(("-0", "-C", "-x")):
-            if token.startswith("-x") and len(token) > 2:
-                tokens.append(_cmdline_path(token[2:], cwd))
-            i += 1
-            continue
-        if family == "ruby" and token.startswith(("-W", "-x")):
-            if token.startswith("-x") and len(token) > 2:
-                tokens.append(_cmdline_path(token[2:], cwd))
-            i += 1
-            continue
-        # Combined short options (`bash -ec`, `ruby -we`, `python3 -OO`).
-        if token[0] in "-+" and len(token) > 1 and token[1:].isalpha():
-            letters = token[1:]
-            short_inline = {
-                flag[1] for flag in inline_flags if not flag.startswith("--")
-            }
-            if family == "shell":
-                value_chars = {
-                    value_flag[1]
-                    for value_flag in value_flags
-                    if not value_flag.startswith("--") and value_flag[0] == token[0]
-                }
-                has_inline = token[0] == "-" and any(
-                    ch in short_inline for ch in letters
-                )
-                if has_inline and any(ch in value_chars for ch in letters):
-                    _append_candidates(tokens, argv, i, cwd)
-                    return tokens, False
-                if has_inline:
-                    if i + 1 >= len(argv):
-                        return tokens, False
-                    tokens.append(argv[i + 1])
-                    return tokens, True
-                operand_count = sum(1 for ch in letters if ch in value_chars)
-                if i + operand_count >= len(argv):
-                    _append_candidates(tokens, argv, i, cwd)
-                    return tokens, False
-                for offset in range(1, operand_count + 1):
-                    tokens.append(_cmdline_path(argv[i + offset], cwd))
-                if token[0] == "-" and "s" in letters:
-                    stdin_mode = True
-                i += 1 + operand_count
-                continue
-            if token[0] == "-" and any(ch in short_inline for ch in letters):
-                if i + 1 >= len(argv):
-                    return tokens, False
-                tokens.append(argv[i + 1])
-                saw_inline = True
-                if continue_after_inline:
-                    i += 2
-                    continue
-                return tokens, True
-            if all(ch in short_flags for ch in letters):
-                i += 1
-                continue
-        # Unknown option: do not guess whether it consumes the next token or the real script.
-        _append_candidates(tokens, argv, i, cwd)
-        return tokens, False
-    if i < len(argv) and not saw_inline and not saw_script and not stdin_mode:
-        tokens.append(_cmdline_path(argv[i], cwd))
-    return tokens, True
-
-
-def _ancestor_command_tokens(
-    argv: list[str], cwd: str
-) -> tuple[list[str], bool]:
-    """Tokens an ancestor executes or consumes, and whether its invocation was classified.
-
-    `sh /opt/gate.sh --path /srv/old` forwards the path: the shell runs a script outside the
-    tree and the path is only an argument, so it is exempt. A recognized launcher with an
-    unknown option, or an unrecognized launcher (`java -jar /srv/old/supervisor.jar`), cannot be
-    proven to forward only; it stays unclassified and `scan_processes` reports the path instead
-    of exempting it.
-    """
-    tokens: list[str] = []
-    i = 0
-    classified = True
-    while i < len(argv):
-        program = Path(argv[i]).name
-        tokens.append(_cmdline_path(argv[i], cwd))
-        if program in _CMD_WRAPPERS:
-            i, classified = _skip_command_wrapper(argv, i, cwd, tokens)
-            if not classified:
-                break
-            continue
-        family = _interpreter_family(program)
-        if family is not None:
-            interpreter_tokens, classified = _interpreter_executed_tokens(
-                argv, i, family, cwd
-            )
-            tokens.extend(interpreter_tokens)
-        else:
-            _append_candidates(tokens, argv, i + 1, cwd)
-            classified = False
-        break
-    return tokens, classified
+        if any(one in token for one in expanded):
+            return False
+        resolved = _cmdline_path(token, cwd)
+        if resolved != token and any(one in resolved for one in expanded):
+            return False
+    return True
 
 
 def scan_processes(proc_root: Path, needle: str) -> list[dict]:
@@ -6407,22 +5991,21 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
         # PID exclusion above says "this is us"; a substring test on the script name does not.
         # `tail -f …/audit_legacy_references.py.log /srv/old/data` is a real dependency and was
         # skipped merely for mentioning the script.
-        # An ancestor's command line is exempt only when it is provably merely forwarding the
-        # path: requiring the audit script name missed wrappers (`sh /opt/gate.sh --path
-        # /srv/old`) that invoke the audit with `"$@"`. The analysis is deliberately conservative:
-        # what the ancestor executes — program, interpreter script, inline code, option values —
-        # is checked, and anything it cannot classify (an unknown option, an unrecognized
-        # launcher) falls back to reporting the path instead of exempting it (#355). An executed
-        # token can also name the path where the cmdline boundary check cannot see it
-        # (`php -f/srv/old/script.php`), so a positive execution match is authoritative.
+        # An ancestor's command line is exempt when it names this audit script, or when it is
+        # provably merely forwarding the audit CLI: every needle occurrence is the value of the
+        # audit's own path options (--path, --cron-dir, …). Requiring the audit script name missed
+        # wrappers (`sh /opt/gate.sh --path /srv/old`) that invoke the audit with `"$@"` (#355).
+        # Everything else — any other option-like token (`-D`, `-c`, `-e`, `+O`, `--user`, …), an
+        # executed program/script/config/inline code naming the tree — is reported fail-safe.
         if int(entry.name) in CMDLINE_EXEMPT_PIDS:
-            tokens, classified = _ancestor_command_tokens(argv, cwd)
-            executed = any(_matches(token, needle) for token in tokens)
-            if not executed:
-                if classified:
-                    continue  # provably only forwarding the path: exempt
-                if not _matches(cmdline, needle):
-                    continue  # unclassified but nothing references the audited path
+            if (
+                SELF_EXCLUDE in cmdline
+                or SELF_NAME in cmdline
+                or _ancestor_forwards_audit_cli(argv, cwd, needle)
+            ):
+                continue
+            if not _contains_needle(cmdline, needle):
+                continue
         elif not _matches(cmdline, needle):
             continue
         hits.append(

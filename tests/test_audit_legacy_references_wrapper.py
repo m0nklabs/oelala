@@ -5,10 +5,12 @@ required the ancestor's command line to contain the audit script name. A gate sc
 `sh /opt/gate.sh --path /srv/old` therefore kept `/srv/old` on its own command line and was
 reported as a live reference even though its content only runs the audit with that argument.
 
-The ancestor exemption now looks at what the process executes — its program, the script an
-interpreter runs, or inline code — instead of requiring the audit name. A process really executing
-code inside the audited tree (or an unrelated process that merely looks like the wrapper) stays
-reported, and the ancestor cwd check is untouched.
+The exemption is deliberately narrow: an ancestor without the audit name is exempt only when its
+argv is unambiguously an audit CLI invocation, i.e. every occurrence of the audited path is the
+value of one of the audit's own path options (`--path`, `--cron-dir`, …) and every other token is
+a plain program/script token or a recognized audit option. Any wrapper option, shell flag, inline
+code, config, unrecognized launcher or positional path is reported fail-safe; the ancestor cwd
+check is untouched.
 """
 
 import os
@@ -67,14 +69,14 @@ def test_a_wrapper_launched_through_env_is_not_reported(tmp_path):
     assert audit.scan_processes(proc, NEEDLE) == []
 
 
-def test_a_wrapper_with_a_long_value_option_is_not_reported(tmp_path):
-    """`sudo --user root sh /opt/gate.sh --path /srv/old` must consume the user operand."""
+def test_a_wrapper_with_a_long_value_option_is_reported(tmp_path):
+    """`sudo --user root sh /opt/gate.sh --path /srv/old`: wrapper options are not audit options."""
     proc = _ancestor_proc(
         tmp_path,
         ["sudo", "--user", "root", "sh", "/opt/gate.sh", "--path", NEEDLE],
     )
 
-    assert audit.scan_processes(proc, NEEDLE) == []
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
 def test_a_wrapper_with_an_attached_short_option_is_still_reported(tmp_path):
@@ -87,8 +89,40 @@ def test_a_wrapper_with_an_attached_short_option_is_still_reported(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_a_wrapper_selected_cwd_resolves_the_relative_script(tmp_path):
+    """`sudo -D /srv sh old-checkout/supervisor.sh` runs inside `/srv`, not the ancestor cwd."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["sudo", "-D", "/srv", "sh", "old-checkout/supervisor.sh", "--path", NEEDLE],
+        cwd="/tmp",
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_an_env_selected_cwd_resolves_the_relative_script(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path,
+        ["env", "-C", "/srv", "sh", "old-checkout/supervisor.sh", "--path", NEEDLE],
+        cwd="/tmp",
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_a_wrapper_selected_cwd_with_forwarding_script_is_reported(tmp_path):
+    """`sudo -D` is a wrapper option, so the invocation is not unambiguously forwarding."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["sudo", "-D", "/srv", "sh", "/opt/gate.sh", "--path", NEEDLE],
+        cwd="/tmp",
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
 def test_an_inline_wrapper_invoking_the_audit_is_not_reported(tmp_path):
-    """`sh -c 'python3 scripts/audit_legacy_references.py "$@"' sh --path …`."""
+    """`sh -c 'python3 scripts/audit_legacy_references.py "$@"' sh --path …` names the audit."""
     proc = _ancestor_proc(
         tmp_path,
         [
@@ -124,15 +158,15 @@ def test_python_check_hash_based_pycs_option_before_the_script(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
-def test_an_empty_argument_does_not_shift_the_wrapper_parse(tmp_path):
-    """`python3 -W "" /opt/gate.py --path /srv/old`: the empty value keeps `/opt/gate.py` a script."""
+def test_a_wrapper_option_before_the_audit_flags_is_reported(tmp_path):
+    """`python3 -W "" /opt/gate.py --path /srv/old`: `-W` is a wrapper option, not an audit one."""
     proc = _ancestor_proc(
         tmp_path,
         ["python3", "-W", "", "/opt/gate.py", "--path", NEEDLE],
         cwd="/tmp",
     )
 
-    assert audit.scan_processes(proc, NEEDLE) == []
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
 def test_an_empty_argument_still_reports_a_script_inside_the_tree(tmp_path):
@@ -179,12 +213,12 @@ def test_a_shell_clustered_value_option_consumes_its_operand(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
-def test_a_shell_clustered_value_option_wrapper_stays_exempt(tmp_path):
+def test_a_shell_clustered_value_option_wrapper_is_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path, ["bash", "-eo", "pipefail", "/opt/gate.sh", "--path", NEEDLE]
     )
 
-    assert audit.scan_processes(proc, NEEDLE) == []
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
 def test_an_ancestor_executable_inside_the_tree_is_still_reported(tmp_path):
@@ -252,7 +286,7 @@ def test_attached_repeated_ruby_inline_code_is_still_reported(tmp_path):
 
 
 def test_an_argument_after_perl_inline_code_is_not_a_script(tmp_path):
-    """`perl -e code /srv/old` passes the path as @ARGV to an inline wrapper; it is not executed."""
+    """`perl -e` forwarding the path to the named audit is exempt by the existing audit-name rule."""
     proc = _ancestor_proc(
         tmp_path,
         [
@@ -311,12 +345,12 @@ def test_php_attached_script_with_configuration_option_is_still_reported(tmp_pat
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
-def test_php_positional_argument_after_the_script_is_not_a_second_script(tmp_path):
+def test_php_positional_argument_after_the_script_is_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path, ["php", "-f", "/opt/gate.php", NEEDLE]
     )
 
-    assert audit.scan_processes(proc, NEEDLE) == []
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
 def test_an_unrecognized_launcher_argument_is_still_reported(tmp_path):
@@ -386,7 +420,7 @@ def test_node_attached_openssl_config_option_is_still_reported(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
-def test_a_node_inline_wrapper_with_a_forwarded_path_argument_is_not_reported(tmp_path):
+def test_a_node_inline_wrapper_with_a_forwarded_path_argument_is_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path,
         [
@@ -398,14 +432,14 @@ def test_a_node_inline_wrapper_with_a_forwarded_path_argument_is_not_reported(tm
         ],
     )
 
-    assert audit.scan_processes(proc, NEEDLE) == []
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
-def test_a_stdin_shell_wrapper_argument_is_not_reported(tmp_path):
-    """`bash -s -- /srv/old` runs stdin; the path is `$1`, not a script filename."""
+def test_a_stdin_shell_wrapper_argument_is_reported(tmp_path):
+    """`bash -s -- /srv/old`: `-s` is a shell option, so the rule reports fail-safe."""
     proc = _ancestor_proc(tmp_path, ["bash", "-s", "--", NEEDLE])
 
-    assert audit.scan_processes(proc, NEEDLE) == []
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
 def test_a_shell_script_after_double_dash_is_still_reported(tmp_path):
@@ -447,6 +481,24 @@ def test_an_unrelated_wrapper_process_is_still_reported(tmp_path):
 def test_a_sibling_prefix_in_a_wrapper_argument_is_not_a_reference(tmp_path):
     proc = _ancestor_proc(
         tmp_path, ["sh", "/opt/gate.sh", "--path", f"{NEEDLE}-loop"]
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_wrapper_forwarding_multiple_audit_path_options_is_not_reported(tmp_path):
+    """Every needle occurrence is an audit path-option value; audit flags stay recognized."""
+    proc = _ancestor_proc(
+        tmp_path,
+        [
+            "sh",
+            "/opt/gate.sh",
+            "--path",
+            NEEDLE,
+            "--cron-dir",
+            f"{NEEDLE}/cron",
+            "--json",
+        ],
     )
 
     assert audit.scan_processes(proc, NEEDLE) == []
