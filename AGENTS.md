@@ -545,6 +545,15 @@ When touching an area, read its detail-skill:
   handler itself; tests need `TestClient(..., raise_server_exceptions=False)` to inspect that
   response. Evidence: PR #481, issue #480.
 
+- **Local ComfyUI core video nodes**: local ComfyUI 0.47 has no VideoHelperSuite, so local
+  video workflows must use core `LoadVideo`/`GetVideoComponents`/`CreateVideo`/`SaveVideo`
+  (with `UpscaleModelLoader`/`ImageUpscaleWithModel` for upscale). `SaveVideo` writes its mp4
+  under the history `images` key, so output trackers (job resolver and progress-monitor
+  auto-upload) must classify `images` entries by video extension; its V3 dynamic combo inputs
+  use dotted API-prompt keys (`format`, `format.codec`, `format.codec.encoding`,
+  `format.codec.encoding.crf`). Upscale model filenames in `UPSCALE_MODELS` must match the
+  installed `models/upscale_models` files. Evidence: issue #486.
+
 - **LoRA registry additions are YAML-only**: a new `docs/lora_registry.yaml` entry does not
   require regenerating `docs/model_catalog.yaml` / `docs/MODEL_CATALOG.md` —
   `tests/test_model_catalog.py` checks only worker/H3 checkpoint catalog coverage and never

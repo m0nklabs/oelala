@@ -74,6 +74,61 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+def _describe_queue_failure(resp: Any) -> str:
+    """Summarise a rejected /prompt response (missing nodes, bad input values).
+
+    ComfyUI returns validation failures as JSON: ``{"error": {"type": ...,
+    "message": ...}, "node_errors": {"<id>": {"class_type": ..., "errors":
+    [{"type", "message", "details"}]}}}``. Keep the node id and class type so
+    a missing custom-node failure is actionable; fall back to the raw response
+    text when the body is not JSON.
+    """
+    status = getattr(resp, "status_code", "unknown")
+    try:
+        body = resp.json()
+    except Exception:
+        body = None
+
+    parts: List[str] = []
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            error_type = str(error.get("type") or "").strip()
+            error_message = str(error.get("message") or "").strip()
+            head = ": ".join(part for part in (error_type, error_message) if part)
+            if head:
+                parts.append(head)
+        node_errors = body.get("node_errors")
+        if isinstance(node_errors, dict):
+            for node_id, node_error in list(node_errors.items())[:10]:
+                if not isinstance(node_error, dict):
+                    continue
+                class_type = str(node_error.get("class_type") or "").strip()
+                node_label = f"node #{node_id}"
+                if class_type:
+                    node_label += f" ({class_type})"
+                for entry in list(node_error.get("errors") or [])[:3]:
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_type = str(entry.get("type") or "").strip()
+                    message = str(entry.get("message") or "").strip()
+                    details = str(entry.get("details") or "").strip()
+                    if entry_type and message:
+                        text = f"{entry_type}: {message}"
+                    else:
+                        text = entry_type or message
+                    if text:
+                        suffix = f" [{details}]" if details else ""
+                        parts.append(f"{node_label}: {text}{suffix}")
+
+    detail = "; ".join(parts)
+    if not detail:
+        text = str(getattr(resp, "text", "") or "").strip()
+        detail = text[:300] if text else "empty response body"
+    return f"HTTP {status}: {detail}"
+
+
 # MiniMax-H3 turbo presets (ModelTC/Minimax-H3-Turbo, Comfy-Org mirrored files).
 # lora + steps + sigma shift must be set together to match the model table:
 #  - 4-step v1.0 768p is trained at 1344x768 with sigma shift 6/3 (the base
@@ -2157,12 +2212,19 @@ class ComfyUIClient:
             guide_image_name=guide_image_name,
         )
 
-    def queue_prompt(self, workflow: Dict[str, Any]) -> Optional[str]:
+    def queue_prompt(
+        self, workflow: Dict[str, Any], *, raise_on_error: bool = False
+    ) -> Optional[str]:
         """Queue workflow for execution, return prompt_id.
 
         Unloads the Guardian LLM from VRAM before queuing so ComfyUI has
         the full 28 GB available. Guardian auto-reloads on the next
         inference request.
+
+        When *raise_on_error* is true, a rejected or failed request raises
+        ``RuntimeError`` with ComfyUI's validation details (missing node type,
+        value_not_in_list, ...) instead of returning None. Callers that do not
+        pass the flag keep the historical None return.
         """
         # Free LLM VRAM before generation (non-fatal if Guardian is down)
         get_guardian().unload_sync()
@@ -2185,18 +2247,31 @@ class ComfyUIClient:
                 json=payload,
                 timeout=COMFYUI_QUEUE_TIMEOUT_SECONDS,
             )
-
-            if resp.status_code == 200:
-                result = resp.json()
-                prompt_id = result.get("prompt_id")
-                logger.info(f"📋 Workflow queued: {prompt_id}")
-                return prompt_id
-            else:
-                logger.error(f"Queue failed: {resp.status_code} - {resp.text}")
-                return None
         except Exception as e:
             logger.error(f"Queue error: {e}")
+            if raise_on_error:
+                raise RuntimeError(f"ComfyUI queue request failed: {e}") from e
             return None
+
+        if resp.status_code != 200:
+            logger.error(f"Queue failed: {resp.status_code} - {resp.text}")
+            if raise_on_error:
+                raise RuntimeError(
+                    f"ComfyUI rejected the workflow: {_describe_queue_failure(resp)}"
+                )
+            return None
+
+        try:
+            result = resp.json()
+            prompt_id = result.get("prompt_id")
+        except Exception as e:
+            logger.error(f"Queue error: {e}")
+            if raise_on_error:
+                raise RuntimeError(f"ComfyUI queue response was invalid: {e}") from e
+            return None
+
+        logger.info(f"📋 Workflow queued: {prompt_id}")
+        return prompt_id
 
     def _convert_to_api_format(self, workflow: Dict[str, Any]) -> Dict[str, Any]:
         """Convert node-based workflow to API format"""
