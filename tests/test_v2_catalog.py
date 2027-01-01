@@ -1075,3 +1075,65 @@ def test_lora_inventory_enrichment_uses_scanner_family_for_compatibility(
     assert enriched["quantization"] == "fp16"
     assert enriched["size_gb"] == pytest.approx(0.25)
     assert enriched["available_on"] == {"local_comfyui_ai_kvm2": True}
+
+
+def test_lora_basename_fallback_rejects_cross_family_collision(
+    catalog_env, monkeypatch
+):
+    client, _registry, catalog = catalog_env
+    registry = {
+        "sdxl/foo.safetensors": _make_registry_meta("SDXL Foo", base_model="sdxl"),
+    }
+    installed = _make_scanned_lora(
+        filename="foo.safetensors",
+        path="minimax-h3/foo.safetensors",
+        name="MiniMax Foo",
+        base_model="minimax_h3",
+        category="minimax-h3",
+        registry=None,
+    )
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_scanned_loras", lambda: [installed])
+
+    data = _catalog(client, role="loras")
+    assert data["counts"]["loras"] == 2
+    loras = {lora["path"]: lora for lora in data["loras"]}
+    assert set(loras) == {"sdxl/foo.safetensors", "minimax-h3/foo.safetensors"}
+    registry_lora = loras["sdxl/foo.safetensors"]
+    assert registry_lora["installed"] is False
+    assert registry_lora["has_registry"] is True
+    assert registry_lora["base_model"] == "sdxl"
+    assert registry_lora["display_name"] == "SDXL Foo"
+    scanned_lora = loras["minimax-h3/foo.safetensors"]
+    assert scanned_lora["installed"] is True
+    assert scanned_lora["has_registry"] is False
+    assert scanned_lora["base_model"] == "minimax_h3"
+    assert scanned_lora["display_name"] == "MiniMax Foo"
+
+
+def test_lora_basename_fallback_still_matches_compatible_family(
+    catalog_env, monkeypatch
+):
+    client, _registry, catalog = catalog_env
+    registry = {
+        "sdxl/flat.safetensors": _make_registry_meta("Flat SDXL", base_model="sdxl"),
+    }
+    installed = _make_scanned_lora(
+        filename="flat.safetensors",
+        path="flattened/flat.safetensors",
+        name="Flat SDXL",
+        base_model="SDXL",
+        category="flattened",
+        registry=None,
+    )
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_scanned_loras", lambda: [installed])
+
+    data = _catalog(client, role="loras")
+    assert data["counts"]["loras"] == 1
+    lora = data["loras"][0]
+    assert lora["path"] == "flattened/flat.safetensors"
+    assert lora["installed"] is True
+    assert lora["has_registry"] is True
+    assert lora["display_name"] == "Flat SDXL"
+    assert lora["base_model"] == "sdxl"

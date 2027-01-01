@@ -382,6 +382,15 @@ def _canonical_family(value: Optional[str]) -> str:
     return _FAMILY_ALIASES.get(normalized, normalized)
 
 
+def _families_conflict(first: Optional[str], second: Optional[str]) -> bool:
+    """True when both sides name a known, different model family."""
+    canonical_first = _canonical_family(first)
+    canonical_second = _canonical_family(second)
+    if canonical_first in ("", "unknown") or canonical_second in ("", "unknown"):
+        return False
+    return canonical_first != canonical_second
+
+
 def _retired_family_keys() -> set[str]:
     return {_canonical_family(key) for key in RETIRED_MODEL_FAMILIES}
 
@@ -827,11 +836,19 @@ def _build_loras(
         basename = registry_key.rsplit("/", 1)[-1]
         candidate = exact_matches.get(registry_key)
         if candidate is None:
+            registry_family = getattr(registry_entry, "base_model", "") or ""
             for maybe in scanned_by_basename.get(basename, []):
-                if id(maybe) not in matched_scan_ids and maybe.path not in registry:
-                    matched_scan_ids.add(id(maybe))
-                    candidate = maybe
-                    break
+                if id(maybe) in matched_scan_ids or maybe.path in registry:
+                    continue
+                # A flattened scanner path may lose its directory, but it must
+                # still describe the same model family as the registry entry.
+                if _families_conflict(
+                    registry_family, getattr(maybe, "base_model", "") or ""
+                ):
+                    continue
+                matched_scan_ids.add(id(maybe))
+                candidate = maybe
+                break
         lora = _entry(
             registry_key=registry_key,
             registry_entry=registry_entry,
