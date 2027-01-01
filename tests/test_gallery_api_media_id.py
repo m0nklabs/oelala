@@ -28,7 +28,7 @@ from auth import User, get_current_user  # noqa: E402
 from gallery_api import validate_media_id  # noqa: E402
 
 
-VALID_MEDIA_ID = "11111111-2222-4333-8444-555555555555"
+VALID_MEDIA_ID = "a1111111-2222-4333-8444-555555555555"
 VALID_USER_ID = "00000000-0000-4000-8000-000000000000"
 INVALID_MEDIA_IDS = ["publish", "not-a-uuid", "12345"]
 
@@ -157,6 +157,7 @@ def authenticated_user():
 
 
 def test_validate_media_id_accepts_and_canonicalizes_uuid():
+    assert VALID_MEDIA_ID.upper() != VALID_MEDIA_ID
     assert validate_media_id(VALID_MEDIA_ID.upper()) == VALID_MEDIA_ID
 
 
