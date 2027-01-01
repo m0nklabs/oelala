@@ -15,11 +15,13 @@ Setup:
     4. python discord_bot.py
 
 Notes:
-    V2 is bearer-token only today: oelala_ API keys (X-API-Key) authenticate
-    only GET /api/v1/credits and GET /api/v1/health, and API-key auth on V2 is
-    not available yet (epic #317 S3). There is no /v2/jobs resource, so the
-    generation commands report the V2 dispatch ack (prompt_id, status, adapter,
-    credits used) and do not poll or download results.
+    V2 generation (POST /v2/generate) is bearer-token only today: oelala_ API
+    keys (X-API-Key) authenticate only GET /api/v1/credits and
+    GET /api/v1/health, and API-key auth on V2 is not available yet (epic #317
+    S3). POST /v2/estimate and GET /v2/adapters are public. There is no
+    /v2/jobs resource, so the generation commands report the V2 dispatch ack
+    (prompt_id, status, adapter, credits used) and do not poll or download
+    results.
 
 Commands:
     /imagine <prompt>          - Dispatch a V2 text-to-image generation

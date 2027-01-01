@@ -2,7 +2,7 @@
 
 Official SDK for the [Oelala](https://oelala.xyz) AI generation API. Generate images and videos through the V2 generation surface with full TypeScript types.
 
-> **Status:** The real generation API is **V2** (`POST /v2/generate`, `POST /v2/estimate`, `GET /v2/adapters`), authenticated with a **Supabase JWT bearer token** (`Authorization: Bearer <token>`). API keys (`oelala_...`, sent as `X-API-Key`) currently authenticate only `GET /api/v1/credits` and `GET /api/v1/health`; API-key authentication on V2 is not available yet (epic #317 S3).
+> **Status:** The real generation API is **V2** (`POST /v2/generate`, `POST /v2/estimate`, `GET /v2/adapters`). `POST /v2/generate` requires a **Supabase JWT bearer token** (`Authorization: Bearer <token>`); `POST /v2/estimate` and `GET /v2/adapters` are public today and need no token. API keys (`oelala_...`, sent as `X-API-Key`) currently authenticate only `GET /api/v1/credits` and `GET /api/v1/health`; API-key authentication on V2 is not available yet (epic #317 S3).
 >
 > The legacy v1 generation methods (`generate`, `getJob`, `waitForJob`, `download`) still exist but target endpoints that return HTTP **501** and never charge credits. There is **no `/v2/jobs` resource**: `v2Generate` returns a dispatch ack (`prompt_id`, `status`, `compute_target`, `credits_used`), not a pollable job handle.
 
@@ -21,7 +21,7 @@ pnpm add @oelala/sdk
 ```typescript
 import { OelalaClient, type V2GenerationRequest } from "@oelala/sdk";
 
-// V2 authenticates with a Supabase JWT bearer token, not an oelala_ API key.
+// V2 generation authenticates with a Supabase JWT bearer token, not an oelala_ API key.
 const client = new OelalaClient({ accessToken: process.env.OELALA_ACCESS_TOKEN! });
 
 const request: V2GenerationRequest = {
@@ -123,11 +123,11 @@ These remain for compatibility with the existing SDK surface and are clearly stu
 | `getJob()` | `GET /api/v1/jobs/{job_id}` | ❌ 501 |
 | `waitForJob()` | polls `getJob()` | ❌ throws `ServerError` (501) |
 | `download()` | `GET /api/v1/jobs/{job_id}/download` | ❌ 501 |
-| `v2Generate()` | `POST /v2/generate` | ✅ Implemented — bearer token |
-| `v2Estimate()` | `POST /v2/estimate` | ✅ Implemented — bearer token |
-| `v2Adapters()` | `GET /v2/adapters` | ✅ Implemented — bearer token |
+| `v2Generate()` | `POST /v2/generate` | ✅ Implemented — requires bearer token |
+| `v2Estimate()` | `POST /v2/estimate` | ✅ Implemented — public (no token required) |
+| `v2Adapters()` | `GET /v2/adapters` | ✅ Implemented — public (no token required) |
 
-Every V2 method sends `Authorization: Bearer <accessToken>`. `POST /v2/generate` requires that bearer token server-side; `GET /v2/adapters` and `POST /v2/estimate` are currently unauthenticated server-side, but the SDK still requires `accessToken` for all V2 methods so an API key never silently substitutes for a bearer token. Calling a V2 method on a client built without `accessToken` throws `AuthenticationError` before any request is sent.
+`POST /v2/generate` requires `Authorization: Bearer <accessToken>` server-side; calling `v2Generate()` on a client built without `accessToken` throws `AuthenticationError` before any request is sent. `GET /v2/adapters` and `POST /v2/estimate` are public today, so `v2Adapters()` and `v2Estimate()` work without a bearer token. When `accessToken` is configured, the SDK sends it on those calls too (harmless). API keys are never sent on V2 requests.
 
 ## Credits
 

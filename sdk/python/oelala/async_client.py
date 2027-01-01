@@ -61,7 +61,8 @@ class AsyncOelalaClient:
     The legacy v1 methods (``generate``, ``get_job``, ``wait_for_job``,
     ``download``) target endpoints that currently return HTTP 501; only
     ``get_credits`` and ``health`` are implemented on the v1 surface, using an
-    ``oelala_`` API key via ``X-API-Key``. API keys do not authenticate V2.
+    ``oelala_`` API key via ``X-API-Key``. API keys do not authenticate
+    ``POST /v2/generate``.
     """
 
     def __init__(
@@ -239,6 +240,8 @@ class AsyncOelalaClient:
         """Dispatch a generation request to the V2 core.
 
         Calls ``POST /v2/generate`` with ``Authorization: Bearer <access_token>``.
+        ``POST /v2/generate`` is the V2 endpoint that requires a bearer token
+        today; the SDK refuses to call it without ``access_token``.
         The response is a dispatch ack (``prompt_id``, ``status``,
         ``compute_target``, ``credits_used``) — there is no ``/v2/jobs`` resource
         for polling or downloading the result.
@@ -257,14 +260,15 @@ class AsyncOelalaClient:
         data = await self._post(
             "/v2/generate",
             json=request.to_dict(),
-            headers=self._bearer_headers(),
+            headers=self._bearer_headers(required=True),
         )
         return V2GenerationResult.from_dict(data)
 
     async def v2_estimate(self, request: V2GenerationRequest) -> V2EstimateResponse:
         """Estimate the credit cost of a V2 request without executing it.
 
-        Calls ``POST /v2/estimate`` with ``Authorization: Bearer <access_token>``.
+        Calls ``POST /v2/estimate``, which is public today: it works without a
+        bearer token, and the configured bearer token (if any) is sent along.
 
         Args:
             request: The typed V2 generation request to price.
@@ -274,7 +278,6 @@ class AsyncOelalaClient:
             and adapter constraints.
 
         Raises:
-            AuthenticationError: No bearer token configured, or HTTP 401.
             ValidationError: Invalid request parameters (HTTP 422).
             OelalaError: Other API errors (e.g. HTTP 400 no adapter found).
         """
@@ -288,14 +291,15 @@ class AsyncOelalaClient:
     async def v2_adapters(self) -> V2AdaptersResponse:
         """List the registered V2 adapters and their constraints.
 
-        Calls ``GET /v2/adapters`` with ``Authorization: Bearer <access_token>``.
+        Calls ``GET /v2/adapters``, which is public today: it works without a
+        bearer token, and the configured bearer token (if any) is sent along.
 
         Returns:
             :class:`V2AdaptersResponse` with every adapter's metadata and
             constraints.
 
         Raises:
-            AuthenticationError: No bearer token configured, or HTTP 401.
+            OelalaError: API errors (e.g. HTTP 5xx when V2 is uninitialized).
         """
         data = await self._get("/v2/adapters", headers=self._bearer_headers())
         return V2AdaptersResponse.from_dict(data)
@@ -324,14 +328,17 @@ class AsyncOelalaClient:
             )
         return {"X-API-Key": self._api_key}
 
-    def _bearer_headers(self) -> Dict[str, str]:
-        if not self._access_token:
+    def _bearer_headers(self, *, required: bool = False) -> Dict[str, str]:
+        if self._access_token:
+            return {"Authorization": f"Bearer {self._access_token}"}
+        if required:
             raise AuthenticationError(
-                "V2 endpoints require a Supabase JWT bearer token. "
+                "V2 generation (POST /v2/generate) requires a Supabase JWT bearer token. "
                 "Pass access_token='<jwt>' to AsyncOelalaClient; oelala_ API keys "
-                "only authenticate /api/v1/credits and /api/v1/health."
+                "only authenticate /api/v1/credits and /api/v1/health. "
+                "GET /v2/adapters and POST /v2/estimate are public."
             )
-        return {"Authorization": f"Bearer {self._access_token}"}
+        return {}
 
     async def _get(
         self, path: str, headers: Optional[Dict[str, str]] = None

@@ -84,7 +84,7 @@ export interface WaitOptions {
 export interface OelalaClientConfig {
   /** Oelala API key (starts with `oelala_`) — authenticates `GET /api/v1/credits` and the v1 stubs; not used for V2 */
   apiKey?: string;
-  /** Supabase JWT bearer token — sent as `Authorization: Bearer <token>` on every V2 request */
+  /** Supabase JWT bearer token — required for `v2Generate`; also sent on the public V2 calls when set */
   accessToken?: string;
   /** API base URL (default: https://api.oelala.xyz) */
   baseUrl?: string;

@@ -41,7 +41,7 @@ function stripTrailingSlashes(value: string): string {
  * ```ts
  * import { OelalaClient } from "@oelala/sdk";
  *
- * // V2 endpoints authenticate with a Supabase JWT bearer token.
+ * // V2 generation authenticates with a Supabase JWT bearer token.
  * const client = new OelalaClient({ accessToken: process.env.OELALA_ACCESS_TOKEN });
  *
  * const estimate = await client.v2Estimate({
@@ -200,7 +200,8 @@ export class OelalaClient {
    * Dispatch a generation request to the V2 core.
    *
    * Calls `POST /v2/generate` with `Authorization: Bearer <accessToken>`. The
-   * response is a dispatch ack (`prompt_id`, `status`, `compute_target`,
+   * endpoint requires a bearer token today; the SDK refuses to call it without
+   * `accessToken`. The response is a dispatch ack (`prompt_id`, `status`, `compute_target`,
    * `credits_used`) — there is no `/v2/jobs` resource for polling or
    * downloading the result.
    *
@@ -209,13 +210,18 @@ export class OelalaClient {
    * @throws {AuthenticationError} If no bearer token is configured or HTTP 401
    */
   async v2Generate(request: V2GenerationRequest): Promise<V2GenerationResult> {
-    return this.post<V2GenerationResult>("/v2/generate", request, this.bearerHeaders());
+    return this.post<V2GenerationResult>(
+      "/v2/generate",
+      request,
+      this.bearerHeaders({ required: true })
+    );
   }
 
   /**
    * Estimate the credit cost of a V2 request without executing it.
    *
-   * Calls `POST /v2/estimate` with `Authorization: Bearer <accessToken>`.
+   * Calls `POST /v2/estimate`, which is public today: it works without a
+   * bearer token, and the configured token (if any) is sent along.
    *
    * @param request - The typed V2 generation request to price
    * @returns The resolved adapter, credit cost and constraints
@@ -227,7 +233,8 @@ export class OelalaClient {
   /**
    * List the registered V2 adapters and their constraints.
    *
-   * Calls `GET /v2/adapters` with `Authorization: Bearer <accessToken>`.
+   * Calls `GET /v2/adapters`, which is public today: it works without a bearer
+   * token, and the configured token (if any) is sent along.
    */
   async v2Adapters(): Promise<V2AdaptersResponse> {
     return this.get<V2AdaptersResponse>("/v2/adapters", this.bearerHeaders());
@@ -265,13 +272,16 @@ export class OelalaClient {
     return { "X-API-Key": this.apiKey };
   }
 
-  private bearerHeaders(): Record<string, string> {
-    if (!this.accessToken) {
+  private bearerHeaders(options: { required?: boolean } = {}): Record<string, string> {
+    if (this.accessToken) {
+      return { Authorization: `Bearer ${this.accessToken}` };
+    }
+    if (options.required) {
       throw new AuthenticationError(
-        "V2 endpoints require a Supabase JWT bearer token. Pass accessToken: '<jwt>' to OelalaClient; oelala_ API keys only authenticate /api/v1/credits and /api/v1/health."
+        "V2 generation (POST /v2/generate) requires a Supabase JWT bearer token. Pass accessToken: '<jwt>' to OelalaClient; oelala_ API keys only authenticate /api/v1/credits and /api/v1/health. GET /v2/adapters and POST /v2/estimate are public."
       );
     }
-    return { Authorization: `Bearer ${this.accessToken}` };
+    return {};
   }
 
   private async get<T>(path: string, headers?: Record<string, string>): Promise<T> {

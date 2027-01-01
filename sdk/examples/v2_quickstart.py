@@ -8,10 +8,13 @@ Environment variables:
     OELALA_BASE_URL      Optional API base URL (defaults to the SDK default)
 
 Notes:
-    ``oelala_`` API keys do not authenticate V2; they currently cover only
-    ``GET /api/v1/credits`` and ``GET /api/v1/health``. There is no ``/v2/jobs``
-    resource: ``v2_generate`` returns a dispatch ack (``prompt_id``, ``status``,
-    ``compute_target``, ``credits_used``) rather than a pollable job handle.
+    ``POST /v2/generate`` requires the bearer token; ``POST /v2/estimate`` and
+    ``GET /v2/adapters`` are public today (the SDK still sends the configured
+    token along, which is harmless). ``oelala_`` API keys do not authenticate
+    V2; they currently cover only ``GET /api/v1/credits`` and
+    ``GET /api/v1/health``. There is no ``/v2/jobs`` resource: ``v2_generate``
+    returns a dispatch ack (``prompt_id``, ``status``, ``compute_target``,
+    ``credits_used``) rather than a pollable job handle.
 """
 
 import os

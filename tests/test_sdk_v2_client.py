@@ -286,21 +286,38 @@ class TestSyncV2EstimateAndAdapters:
 
 
 class TestSyncAuthSeparation:
-    @pytest.mark.parametrize("method", ["v2_generate", "v2_estimate", "v2_adapters"])
-    def test_v2_methods_require_bearer_token(self, method):
+    def test_v2_generate_requires_bearer_token(self):
         calls, handler = _json_handler(GENERATE_RESULT)
         client = _sync_client(handler, api_key=API_KEY)
 
         with pytest.raises(AuthenticationError) as excinfo:
-            if method == "v2_generate":
-                client.v2_generate(_text_request())
-            elif method == "v2_estimate":
-                client.v2_estimate(_text_request())
-            else:
-                client.v2_adapters()
+            client.v2_generate(_text_request())
 
         assert "access_token" in str(excinfo.value)
         assert calls == []
+
+    def test_estimate_and_adapters_work_without_bearer_token(self):
+        calls: List[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            if request.url.path == "/v2/estimate":
+                return httpx.Response(200, json=ESTIMATE_RESPONSE)
+            return httpx.Response(200, json=ADAPTERS_RESPONSE)
+
+        # API key only: the public V2 calls must work without a bearer token
+        # and must not leak the API key.
+        client = _sync_client(handler, api_key=API_KEY)
+
+        estimate = client.v2_estimate(_text_request())
+        adapters = client.v2_adapters()
+
+        assert estimate.credits_required == 7
+        assert adapters.count == 2
+        assert [r.url.path for r in calls] == ["/v2/estimate", "/v2/adapters"]
+        for request in calls:
+            assert "authorization" not in request.headers
+            assert "x-api-key" not in request.headers
 
     def test_credits_uses_api_key_and_not_bearer(self):
         calls, handler = _json_handler(
@@ -472,22 +489,39 @@ class TestAsyncV2:
         assert "x-api-key" not in calls[0].headers
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("method", ["v2_generate", "v2_estimate", "v2_adapters"])
-    async def test_v2_methods_require_bearer_token(self, method):
+    async def test_v2_generate_requires_bearer_token(self):
         calls, handler = _json_handler(GENERATE_RESULT)
         client = _async_client(handler, api_key=API_KEY)
 
         async with client:
             with pytest.raises(AuthenticationError) as excinfo:
-                if method == "v2_generate":
-                    await client.v2_generate(_text_request())
-                elif method == "v2_estimate":
-                    await client.v2_estimate(_text_request())
-                else:
-                    await client.v2_adapters()
+                await client.v2_generate(_text_request())
 
         assert "access_token" in str(excinfo.value)
         assert calls == []
+
+    @pytest.mark.asyncio
+    async def test_estimate_and_adapters_work_without_bearer_token(self):
+        calls: List[httpx.Request] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            if request.url.path == "/v2/estimate":
+                return httpx.Response(200, json=ESTIMATE_RESPONSE)
+            return httpx.Response(200, json=ADAPTERS_RESPONSE)
+
+        client = _async_client(handler, api_key=API_KEY)
+
+        async with client:
+            estimate = await client.v2_estimate(_text_request())
+            adapters = await client.v2_adapters()
+
+        assert estimate.credits_required == 7
+        assert adapters.count == 2
+        assert [r.url.path for r in calls] == ["/v2/estimate", "/v2/adapters"]
+        for request in calls:
+            assert "authorization" not in request.headers
+            assert "x-api-key" not in request.headers
 
     @pytest.mark.asyncio
     async def test_credits_uses_api_key_and_not_bearer(self):
