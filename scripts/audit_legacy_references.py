@@ -294,7 +294,8 @@ def _looks_like_cron_schedule(fields: list[str]) -> bool:
 #: The exact script path, not the bare basename: `tail -f …/audit_legacy_references.py.log` is a
 #: real dependency on the tree and must not be exempted just because it mentions the name.
 SELF_EXCLUDE = str(Path(__file__).resolve())
-#: The bare filename, used only to recognise our own *ancestors* (see CMDLINE_EXEMPT_PIDS).
+#: The bare filename, used to recognise our own *ancestors* mentioning the audit on their command
+#: line (see CMDLINE_EXEMPT_PIDS); arbitrary processes mentioning it are still reported.
 SELF_NAME = Path(SELF_EXCLUDE).name
 #: Only this process is exempt from inspection. Its parent is NOT: a supervisor that launches the
 #: audit from inside the tree being deleted is a live dependency, and excluding the parent before
@@ -309,6 +310,11 @@ def _ancestor_pids(depth: int = 6) -> set[int]:
     Those are exempt from *command-line* matching only, because they name the needle by invoking the
     audit (`… audit_legacy_references.py --path /srv/old`). Their cwd is still inspected: a shell
     sitting inside the tree being deleted is a live dependency.
+
+    The exemption does not require the ancestor's command line to name this script: a gate wrapper
+    (`sh /opt/gate.sh --path /srv/old`) forwards the path without mentioning the audit. It applies
+    only when every needle occurrence is the value of the audit's own path options and no
+    other token or option can name the tree; see `_ancestor_forwards_audit_cli`.
 
     An earlier version excluded any process whose command line mentioned the script name at all,
     which also skipped `tail -f …/audit_legacy_references.py.log /srv/old/data` — a real reference.
@@ -5837,6 +5843,97 @@ def scan_cron(
     return hits
 
 
+#: The audit's own argparse path options (see `main`). In an ancestor's command line the audited
+#: path may appear only as the value of one of these options (or its `--opt=value` form); any
+#: other occurrence — a script, config, inline code or wrapper option — is a live dependency.
+_AUDIT_PATH_OPTIONS = (
+    "--path",
+    "--units-dir",
+    "--cron-dir",
+    "--proc-root",
+    "--repos-root",
+    "--home",
+)
+#: Audit CLI flags that take no value.
+_AUDIT_FLAG_OPTIONS = ("--json", "--no-crontab", "--version", "-h", "--help")
+
+
+def _cmdline_path(token: str, cwd: str) -> str:
+    """Resolve a command-line path token against the ancestor's cwd when it is relative."""
+    if token.startswith("/") or not cwd:
+        return token
+    return os.path.normpath(os.path.join(cwd, token))
+
+
+def _token_references_needle(token: str, cwd: str, needle) -> bool:
+    """True when the token names the audited path, with path boundaries preserved.
+
+    A plain substring test reports a sibling (`/srv/old-checkout-loop`); `_matches` supplies
+    the boundary check. Attached option values (`-f/srv/old/x`, `--config=/srv/old/x`) are
+    checked as their value suffix so the option letter before the slash does not hide a real
+    reference.
+    """
+    if _matches(token, needle):
+        return True
+    resolved = _cmdline_path(token, cwd)
+    if resolved != token and _matches(resolved, needle):
+        return True
+    values: list[str] = []
+    _flag, separator, attached = token.partition("=")
+    if separator and attached:
+        values.append(attached)
+    if token.startswith(("-", "+")) and not token.startswith("--") and "/" in token:
+        values.append(token[token.find("/") :])
+    for value in values:
+        if _matches(value, needle):
+            return True
+        value_resolved = _cmdline_path(value, cwd)
+        if value_resolved != value and _matches(value_resolved, needle):
+            return True
+    return False
+
+
+def _ancestor_forwards_audit_cli(argv: list[str], cwd: str, needle) -> bool:
+    """True only when the ancestor's argv is unambiguously an audit CLI invocation.
+
+    `sh /opt/gate.sh --path /srv/old` forwards the path as the value of the audit's own
+    `--path` option: every needle occurrence is such a value and every other token is a plain
+    program/script token or a recognized audit option. Any other option-like token
+    (`sudo -D /srv`, `bash -c`, `bash -eo`, `php -f … -c …`, `node -e`, `+O`) may execute or
+    configure something inside the tree, and any other token naming the tree is a dependency,
+    so the ancestor is reported instead (fail-safe). Relative script tokens are resolved against
+    the ancestor cwd (`sh old-checkout/gate.sh` from `/srv`).
+    """
+    value_positions: set[int] = set()
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        flag, separator, _attached = token.partition("=")
+        if token in _AUDIT_PATH_OPTIONS:
+            if index + 1 < len(argv):
+                value_positions.add(index + 1)
+                index += 2
+                continue
+            index += 1
+            continue
+        if token in _AUDIT_FLAG_OPTIONS:
+            index += 1
+            continue
+        if separator and flag in _AUDIT_PATH_OPTIONS:
+            value_positions.add(index)
+            index += 1
+            continue
+        if token.startswith(("-", "+")):
+            return False
+        index += 1
+    for index, token in enumerate(argv):
+        if index in value_positions:
+            continue
+        if _token_references_needle(token, cwd, needle):
+            return False
+    return True
+
+
 def scan_processes(proc_root: Path, needle: str) -> list[dict]:
     """Find running processes whose cwd or command line mentions the path.
 
@@ -5903,31 +6000,42 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
             # The bounded read cannot see the whole command line; report it rather than certify it.
             unreadable += 1
             continue
-        cmdline = raw.replace(b"\x00", b" ").decode(errors="ignore")
+        # Remove only the terminating NUL separator: an empty argument (`python3 -W "" …`)
+        # must stay in argv so the option/value pairing does not shift.
+        parts = raw.split(b"\x00")
+        if parts and parts[-1] == b"":
+            parts.pop()
+        argv = [part.decode(errors="ignore") for part in parts]
+        cmdline = " ".join(argv)
         # PID exclusion above says "this is us"; a substring test on the script name does not.
         # `tail -f …/audit_legacy_references.py.log /srv/old/data` is a real dependency and was
         # skipped merely for mentioning the script.
-        # Only skip an ancestor's command line when it actually contains our own invocation. A
-        # supervisor that happens to sit in the ancestry and runs `/srv/old/supervisor.py` from a
-        # different directory has an independent dependency, and skipping its command line
-        # discarded exactly that.
-        # For an ANCESTOR the script's name is enough: it is our own invoker by construction, so
-        # `python3 scripts/audit_legacy_references.py --path …` (relative, the documented invocation)
-        # must be exempt just like the absolute form. Matching the bare name was wrong for arbitrary
-        # processes — `tail -f …/audit_legacy_references.py.log` is a real dependency — which is why
-        # that removal stands; here the PID set already proves the process is in our own chain.
-        if int(entry.name) in CMDLINE_EXEMPT_PIDS and (
-            SELF_EXCLUDE in cmdline or SELF_NAME in cmdline
-        ):
+        # An ancestor's command line is exempt when it names this audit script, or when it is
+        # provably merely forwarding the audit CLI: every needle occurrence is the value of the
+        # audit's own path options (--path, --cron-dir, …). Requiring the audit script name missed
+        # wrappers (`sh /opt/gate.sh --path /srv/old`) that invoke the audit with `"$@"` (#355).
+        # Everything else — any other option-like token (`-D`, `-c`, `-e`, `+O`, `--user`, …), an
+        # executed program/script/config/inline code naming the tree — is reported fail-safe.
+        if int(entry.name) in CMDLINE_EXEMPT_PIDS:
+            if (
+                SELF_EXCLUDE in cmdline
+                or SELF_NAME in cmdline
+                or _ancestor_forwards_audit_cli(argv, cwd, needle)
+            ):
+                continue
+            if not any(
+                _token_references_needle(token, cwd, needle) for token in argv
+            ):
+                continue
+        elif not _matches(cmdline, needle):
             continue
-        if _matches(cmdline, needle):
-            hits.append(
-                {
-                    "file": f"{root}/{entry.name}/cmdline",
-                    "line": 0,
-                    "text": cmdline.strip()[:200],
-                }
-            )
+        hits.append(
+            {
+                "file": f"{root}/{entry.name}/cmdline",
+                "line": 0,
+                "text": cmdline.strip()[:200],
+            }
+        )
     if unreadable:
         hits.append(
             {
