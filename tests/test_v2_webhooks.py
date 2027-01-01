@@ -34,6 +34,12 @@ from generation.types import (  # noqa: E402
 USER_ID = "11111111-2222-3333-4444-555555555555"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_event_claims(monkeypatch):
+    """Each test starts with an empty process-local webhook claim map."""
+    monkeypatch.setattr(webhook_service, "_claimed_job_events", {})
+
+
 @pytest.fixture
 def webhook_calls(monkeypatch):
     """Patch the existing webhook trigger helpers at the webhook_service module."""
@@ -327,6 +333,40 @@ async def test_webhook_trigger_failure_does_not_break_terminal_resolution(
 
     assert result["status"] == "completed"
     completed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_claim_guard_survives_many_unrelated_claims(
+    monkeypatch, webhook_calls, tmp_path
+):
+    """A terminal claim must not be evicted by unrelated jobs (old 10k bound)."""
+    prompt_id = "v2-webhook-capacity-boundary-1"
+    _patch_resolver(monkeypatch, tmp_path, _history(prompt_id, success=True))
+    job_info = _v2_job_info(prompt_id)
+
+    await backend._resolve_local_job_result(prompt_id, job_info)
+    webhook_calls.completed.assert_awaited_once()
+
+    for index in range(10050):
+        assert webhook_service.claim_job_event(
+            f"capacity-filler-{index}", webhook_service.WebhookEvent.JOB_FAILED
+        )
+
+    backend._local_completed_cache.clear()
+    await backend._resolve_local_job_result(prompt_id, job_info)
+
+    webhook_calls.completed.assert_awaited_once()
+
+
+def test_release_job_event_claims_releases_only_the_finished_job():
+    assert webhook_service.claim_job_event("job-release-1", "job.completed") is True
+    assert webhook_service.claim_job_event("job-release-1", "job.completed") is False
+    assert webhook_service.claim_job_event("job-release-2", "job.completed") is True
+
+    webhook_service.release_job_event_claims("job-release-1")
+
+    assert webhook_service.claim_job_event("job-release-1", "job.completed") is True
+    assert webhook_service.claim_job_event("job-release-2", "job.completed") is False
 
 
 # ── Existing helpers build the payload and signing contract ─────────

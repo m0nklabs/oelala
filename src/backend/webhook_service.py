@@ -741,8 +741,9 @@ async def trigger_job_failed(
 
 
 # Process-local at-most-once guard for job lifecycle webhook emissions.
-_MAX_CLAIMED_JOB_EVENTS = 10000
-_claimed_job_events: Dict[tuple[str, str], None] = {}
+# Claims are keyed by job and retained while the job stays resolvable; the host
+# releases them when its job record/result cache is discarded.
+_claimed_job_events: Dict[str, set[str]] = {}
 
 
 def claim_job_event(job_id: str, event_type: str) -> bool:
@@ -750,13 +751,19 @@ def claim_job_event(job_id: str, event_type: str) -> bool:
 
     Callers that emit lifecycle events directly (local V2 jobs) claim first;
     repeated polls/resolutions or duplicate callers get ``False`` and must
-    skip the trigger. The claim map is bounded so a long-running backend
-    cannot grow it without limit.
+    skip the trigger. Claims are never evicted by count: only
+    ``release_job_event_claims`` removes a job's claims once the job is no
+    longer resolvable.
     """
-    key = (str(job_id), str(event_type))
-    if key in _claimed_job_events:
+    job_key = str(job_id)
+    event = str(event_type)
+    events = _claimed_job_events.setdefault(job_key, set())
+    if event in events:
         return False
-    _claimed_job_events[key] = None
-    while len(_claimed_job_events) > _MAX_CLAIMED_JOB_EVENTS:
-        _claimed_job_events.pop(next(iter(_claimed_job_events)))
+    events.add(event)
     return True
+
+
+def release_job_event_claims(job_id: str) -> None:
+    """Drop every claimed event for a job that is no longer resolvable."""
+    _claimed_job_events.pop(str(job_id), None)

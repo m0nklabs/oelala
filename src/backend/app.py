@@ -3185,6 +3185,18 @@ async def _emit_v2_terminal_webhook(
         )
 
 
+def _release_local_webhook_claims(prompt_ids: list[str]) -> None:
+    """Drop V2 webhook dedupe claims once local jobs are unresolvable."""
+    if not prompt_ids:
+        return
+    try:
+        from webhook_service import release_job_event_claims
+    except ImportError:  # pragma: no cover - deployment without webhooks
+        return
+    for prompt_id in prompt_ids:
+        release_job_event_claims(prompt_id)
+
+
 async def _resolve_local_job_result(prompt_id: str, job_info: dict) -> Optional[dict]:
     """Resolve a local ComfyUI job from history and trigger upload when ready."""
     import requests
@@ -3437,6 +3449,7 @@ async def _local_job_poller() -> None:
             ]
             for pid in stale_ids:
                 del _local_completed_cache[pid]
+            _release_local_webhook_claims(stale_ids)
 
         except asyncio.CancelledError:
             logger.info("🖼️ Local job poller stopping")
@@ -5092,6 +5105,8 @@ async def cancel_job(prompt_id: str):
 
         if prompt_id in active_jobs:
             del active_jobs[prompt_id]
+            if prompt_id not in _local_completed_cache:
+                _release_local_webhook_claims([prompt_id])
 
         return {"success": True, "prompt_id": prompt_id}
     except Exception as e:
