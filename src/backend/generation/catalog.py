@@ -733,6 +733,26 @@ def _build_loras(
             inventory_entry = inventory_by_basename.get(registry_key.rsplit("/", 1)[-1])
         if not base_model and scanned_lora is not None:
             base_model = scanned_lora.base_model or ""
+        if inventory_entry is not None and base_model:
+            # A matching filename is not enough: the inventory entry may
+            # describe a different model family (e.g. a MiniMax-H3 model that
+            # shares its basename with an installed SDXL LoRA). Only enrich
+            # when both known families agree; unknown families stay compatible.
+            inventory_families = {
+                _canonical_family(inventory_entry.get(key))
+                for key in ("base_model", "family")
+                if inventory_entry.get(key)
+            }
+            inventory_families.discard("")
+            inventory_families.discard("unknown")
+            canonical_base = _canonical_family(base_model)
+            if (
+                inventory_families
+                and canonical_base
+                and canonical_base != "unknown"
+                and canonical_base not in inventory_families
+            ):
+                inventory_entry = None
         if not base_model and inventory_entry is not None:
             inventory_base = str(inventory_entry.get("base_model") or "")
             if inventory_base and inventory_base != "unknown":

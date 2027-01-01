@@ -944,3 +944,134 @@ def test_private_ip_regex_covers_all_private_ranges():
         "11.0.0.1",
     ):
         assert not PRIVATE_IP_RE.search(address), address
+
+
+def test_lora_inventory_enrichment_rejects_cross_family_filename_collision(
+    catalog_env, monkeypatch
+):
+    client, _registry, catalog = catalog_env
+    meta = _make_registry_meta("SDXL Foo", base_model="sdxl")
+    registry = {"sdxl/foo.safetensors": meta}
+    installed = _make_scanned_lora(
+        filename="foo.safetensors",
+        path="sdxl/foo.safetensors",
+        name="SDXL Foo",
+        base_model="sdxl",
+        category="sdxl",
+        registry=meta,
+    )
+    inventory = {
+        "meta": {"counts": {"entries": 1}},
+        "entries": [
+            {
+                "filename": "foo.safetensors",
+                "role": "lora",
+                "target_dir": "loras",
+                "family": "minimax_h3",
+                "base_model": "minimax_h3",
+                "quantization": "int8",
+                "size_gb": 22.89,
+                "sources": {"hf_upstream": "https://example.invalid/model"},
+                "available_on": {"runpod_h3_worker": "on_demand_download"},
+                "used_by": [],
+                "notes": [],
+            }
+        ],
+    }
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_scanned_loras", lambda: [installed])
+    monkeypatch.setattr(catalog, "_load_model_catalog", lambda: inventory)
+
+    data = _catalog(client, role="loras", family="sdxl")
+    assert data["counts"] == {"adapters": 0, "loras": 1, "inventory": 0}
+    lora = data["loras"][0]
+    assert lora["path"] == "sdxl/foo.safetensors"
+    assert lora["base_model"] == "sdxl"
+    assert lora["installed"] is True
+    assert lora["quantization"] is None
+    assert lora["size_gb"] is None
+    assert lora["available_on"] == {}
+    assert lora["sources"] == {}
+
+
+def test_lora_inventory_enrichment_uses_scanner_family_for_compatibility(
+    catalog_env, monkeypatch
+):
+    client, _registry, catalog = catalog_env
+    registry = {
+        "custom/mismatch.safetensors": _make_registry_meta(
+            "Scanner Family Mismatch", base_model=""
+        ),
+        "custom/match.safetensors": _make_registry_meta(
+            "Scanner Family Match", base_model=""
+        ),
+    }
+    mismatch = _make_scanned_lora(
+        filename="mismatch.safetensors",
+        path="custom/mismatch.safetensors",
+        name="Scanner Family Mismatch",
+        base_model="sdxl",
+        category="custom",
+        registry=registry["custom/mismatch.safetensors"],
+    )
+    match = _make_scanned_lora(
+        id="match-id",
+        filename="match.safetensors",
+        path="custom/match.safetensors",
+        name="Scanner Family Match",
+        base_model="sdxl",
+        category="custom",
+        registry=registry["custom/match.safetensors"],
+    )
+    inventory = {
+        "meta": {"counts": {"entries": 2}},
+        "entries": [
+            {
+                "filename": "mismatch.safetensors",
+                "role": "lora",
+                "target_dir": "loras",
+                "family": "minimax_h3",
+                "base_model": "minimax_h3",
+                "quantization": "int8",
+                "size_gb": 22.89,
+                "sources": {"hf_upstream": "https://example.invalid/mismatch"},
+                "available_on": {"runpod_h3_worker": "on_demand_download"},
+                "used_by": [],
+                "notes": [],
+            },
+            {
+                "filename": "match.safetensors",
+                "role": "lora",
+                "target_dir": "loras",
+                "family": "SDXL",
+                "base_model": "SDXL",
+                "quantization": "fp16",
+                "size_gb": 0.25,
+                "sources": {"hf_upstream": "https://example.invalid/match"},
+                "available_on": {"local_comfyui_ai_kvm2": True},
+                "used_by": [],
+                "notes": [],
+            },
+        ],
+    }
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_scanned_loras", lambda: [mismatch, match])
+    monkeypatch.setattr(catalog, "_load_model_catalog", lambda: inventory)
+
+    data = _catalog(client, role="loras", family="sdxl")
+    loras = {lora["path"]: lora for lora in data["loras"]}
+    assert set(loras) == {
+        "custom/mismatch.safetensors",
+        "custom/match.safetensors",
+    }
+    rejected = loras["custom/mismatch.safetensors"]
+    assert rejected["base_model"] == "sdxl"
+    assert rejected["quantization"] is None
+    assert rejected["size_gb"] is None
+    assert rejected["available_on"] == {}
+    assert rejected["sources"] == {}
+    enriched = loras["custom/match.safetensors"]
+    assert enriched["base_model"] == "sdxl"
+    assert enriched["quantization"] == "fp16"
+    assert enriched["size_gb"] == pytest.approx(0.25)
+    assert enriched["available_on"] == {"local_comfyui_ai_kvm2": True}
