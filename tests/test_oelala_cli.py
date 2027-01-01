@@ -791,6 +791,10 @@ def test_primary_base_url_env_wins_over_mcp_alias(
         "https://user:pass@api.test.invalid",
         "https://api.test.invalid?x=1",
         "https://api.test.invalid#fragment",
+        "https://[broken",
+        "https://api.test.invalid:99999",
+        "https://api.test.invalid:abc",
+        "https://:8080",
     ],
 )
 def test_invalid_base_url_exits_2(value: str) -> None:
@@ -818,6 +822,44 @@ def test_invalid_timeout_env_exits_2(
     assert code == 2
     assert out == ""
     assert "OELALA_CLI_TIMEOUT_SECONDS" in err
+    assert requests == []
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--cfg", "nan"],
+        ["--cfg", "inf"],
+        ["--duration=-inf"],
+        ["--megapixels", "NaN"],
+        ["--param", "cfg=NaN"],
+        ["--param", "x=Infinity"],
+        ["--param", "x=-Infinity"],
+        ["--param", "x=1e999"],
+        ["--param", 'loras=[{"name": "detail", "strength": NaN}]'],
+        ["--param", 'nested={"values": [1, Infinity]}'],
+    ],
+)
+def test_estimate_rejects_nonfinite_parameters(
+    extra_args: List[str],
+) -> None:
+    code, out, err, requests = _run(
+        lambda request: _json(ESTIMATE_PAYLOAD),
+        [
+            "estimate",
+            "--operation",
+            "generate",
+            "--target-type",
+            "image",
+            *extra_args,
+            "--json",
+        ],
+    )
+
+    assert code == 2
+    assert out == ""
+    assert err.startswith("error:")
+    assert "finite" in err
     assert requests == []
 
 

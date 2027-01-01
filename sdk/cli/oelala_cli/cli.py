@@ -308,6 +308,12 @@ def _build_estimate_request(args: argparse.Namespace) -> Dict[str, Any]:
                 f"--param {key!r} duplicates a parameter already set by a flag"
             )
         payload[key] = value
+    try:
+        json.dumps(payload, allow_nan=False)
+    except ValueError as exc:
+        raise UsageError(
+            "estimate parameters must contain only finite JSON numbers"
+        ) from exc
     return payload
 
 

@@ -45,8 +45,20 @@ def normalize_base_url(value: str) -> str:
         raise InvalidBaseUrlError("API base URL is empty")
     if any(char.isspace() for char in candidate):
         raise InvalidBaseUrlError("API base URL must not contain whitespace")
-    parsed = urlsplit(candidate)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urlsplit(candidate)
+        parsed.port  # raises ValueError for non-numeric or out-of-range ports
+        parsed_url = httpx.URL(candidate)
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise InvalidBaseUrlError(
+            f"API base URL must be a valid http(s) URL, got: {value!r}"
+        ) from exc
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.netloc
+        or not parsed.hostname
+        or not parsed_url.host
+    ):
         raise InvalidBaseUrlError(
             f"API base URL must be an http(s) URL, got: {value!r}"
         )
