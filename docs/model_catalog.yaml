@@ -9,189 +9,34 @@ meta:
   - HF_LORA_TOKEN
   - LORA_HF_FLAT_MIRROR_REPO
   - LORA_HF_MIRROR_REPO
+  - LORA_HF_MIRROR_TOKEN
   windows_pc_probe: unreachable during generation (marked unverified)
   counts:
-    entries: 228
+    entries: 230
     by_role:
-      checkpoint: 7
+      checkpoint: 8
       diffusion_model: 20
-      lora: 132
-      other: 45
-      text_encoder: 14
+      lora: 151
+      other: 31
+      text_encoder: 10
       upscaler: 4
       vae: 6
     by_family:
       flux: 3
       flux2: 4
-      krea2: 1
-      ltx23: 18
-      minimax_h3: 22
+      illustrious: 10
+      krea2: 4
+      ltx: 2
+      ltx23: 19
+      minimax_h3: 29
+      nai: 1
+      noob: 1
       qwen_image_edit: 4
-      sdxl: 20
-      unknown: 117
+      sdxl: 19
+      unknown: 92
       wan22: 18
-      wan2_2: 21
+      wan2_2: 24
 entries:
-- filename: ToriiGate-v0.4-7B-Q6_K.gguf
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 10.8
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: llama-joycaption-beta-one-hf-llava.Q6_K.gguf
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 6.6
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: llama-joycaption-beta-one-llava-mmproj-model-f16.gguf
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 0.88
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: mmproj-Qwen2-VL-7B-Instruct-f16.gguf
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 1.35
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00001-of-00005.safetensors
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 3.9
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00002-of-00005.safetensors
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 3.86
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00003-of-00005.safetensors
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 3.86
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00004-of-00005.safetensors
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 3.86
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00005-of-00005.safetensors
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 1.09
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model.safetensors
-  role: other
-  target_dir: LLM
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 4.26
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
 - filename: ema_vae_fp16.safetensors
   role: other
   target_dir: SEEDVR2
@@ -411,6 +256,22 @@ entries:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: sd-turbo.safetensors
+  role: checkpoint
+  target_dir: checkpoints
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 5.21
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: clip_l.safetensors
   role: other
   target_dir: clip
@@ -427,6 +288,22 @@ entries:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: qwen3vl_4b_fp8_scaled.safetensors
+  role: other
+  target_dir: clip
+  family: unknown
+  base_model: unknown
+  quantization: fp8_scaled
+  size_gb: 5.24
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: t5xxl_fp8_e4m3fn.safetensors
   role: other
   target_dir: clip
@@ -434,38 +311,6 @@ entries:
   base_model: unknown
   quantization: fp8_e4m3fn
   size_gb: 4.89
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: clip-vit-large.safetensors
-  role: other
-  target_dir: clip_vision
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 1.71
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: pytorch_model.bin
-  role: other
-  target_dir: clip_vision
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 1.71
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -738,22 +583,6 @@ entries:
   - —
   notes:
   - —
-- filename: lynx_lite_resampler_fp32.safetensors
-  role: diffusion_model
-  target_dir: diffusion_models
-  family: unknown
-  base_model: unknown
-  quantization: fp32
-  size_gb: 0.33
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
 - filename: minimax_h3_fl2va_pruned_int8_convrot.safetensors
   role: diffusion_model
   target_dir: diffusion_models
@@ -863,6 +692,25 @@ entries:
   - 'minimax_h3 adapters: model_variant=sulphur_w4a8 (non-turbo)'
   notes:
   - Sulphur-3 uncensored MiniMax-H3 FL2VA finetune, t2v/i2v only (w4a8 lower-VRAM quant for 48 GB workers; model_variant='sulphur_w4a8')
+- filename: z_image_turbo_bf16.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: unknown
+  base_model: unknown
+  quantization: bf16
+  size_gb: 12.31
+  sources:
+    public_dump:
+      repo: Serenak/chilloutmix
+      path: z_image_turbo_bf16.safetensors
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+    hf_public_dump: true
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: CyberRealistic_Negative_PONY_V2-neg.safetensors
   role: other
   target_dir: embeddings
@@ -874,6 +722,23 @@ entries:
     none: local file only, upstream unknown
   available_on:
     local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: ohwx_lydia.safetensors
+  role: other
+  target_dir: face_loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.09
+  sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: face_loras/ohwx_lydia.safetensors
+  available_on:
     windows_pc_comfyui: unverified
   used_by:
   - —
@@ -895,22 +760,6 @@ entries:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
-- filename: ip-adapter-faceid-plusv2_sdxl.bin
-  role: other
-  target_dir: ipadapter
-  family: sdxl
-  base_model: SDXL
-  quantization: unknown
-  size_gb: 1.49
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - —
 - filename: ip-adapter-faceid-plusv2_sdxl_lora.safetensors
   role: other
   target_dir: ipadapter
@@ -927,54 +776,6 @@ entries:
   - —
   notes:
   - —
-- filename: Qwen2.5-VL-7B-NSFW-Caption-V3-Q6_K.gguf
-  role: other
-  target_dir: llm
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 6.25
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: ToriiGate-v0.4-7B-Q6_K.gguf
-  role: other
-  target_dir: llm
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 10.8
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: mmproj-Qwen2-VL-7B-Instruct-f16.gguf
-  role: other
-  target_dir: llm
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 1.35
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
 - filename: 23High noise-Cumshot Aesthetics.safetensors
   role: lora
   target_dir: loras
@@ -983,10 +784,21 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: 23High noise-Cumshot Aesthetics.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.5
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: &id001 []
+    usage_notes: Cumshot aesthetics. Use BOTH high (23) and low (56) noise variants.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -999,7 +811,9 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: 56Low noise-Cumshot Aesthetics.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
@@ -1015,10 +829,21 @@ entries:
   quantization: unknown
   size_gb: 0.01
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: Add_Details_v1.2(1).safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.7
+    strength_range:
+    - 0.3
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Detail enhancement slider for SDXL. Duplicate file.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1031,10 +856,21 @@ entries:
   quantization: unknown
   size_gb: 0.01
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: Add_Details_v1.2.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.7
+    strength_range:
+    - 0.3
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Detail enhancement slider for SDXL images.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1047,7 +883,9 @@ entries:
   quantization: unknown
   size_gb: 0.34
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: BUT_SDXL_SHS.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
@@ -1055,6 +893,38 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - —
+- filename: BlackedRaw_Doggy_v1.1.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.16
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: Blacked_Cowgirl_v0.1.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.16
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: BounceHighWan2_2.safetensors
   role: lora
   target_dir: loras
@@ -1063,6 +933,9 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: BounceHighWan2_2.safetensors
     public_dump:
       repo: Serenak/chilloutmix
       path: BounceHighWan2_2.safetensors
@@ -1074,6 +947,17 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words:
+    - her breasts are bouncing
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: Trigger phrase "her breasts are bouncing" should be in positive prompt. Use BOTH high and low noise variants.
+      I2V only for Wan 2.2.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1086,6 +970,9 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: BounceLowWan2_2.safetensors
     public_dump:
       repo: Serenak/chilloutmix
       path: BounceLowWan2_2.safetensors
@@ -1121,10 +1008,21 @@ entries:
   quantization: unknown
   size_gb: 0.11
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: Cumtube-000020.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: NSFW content LoRA for SDXL.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1137,7 +1035,9 @@ entries:
   quantization: unknown
   size_gb: 0.15
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: DR34M15H_T2V_HD_v1.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
@@ -1153,7 +1053,9 @@ entries:
   quantization: unknown
   size_gb: 0.18
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: DR34M1SH_I2V_V1.420.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
@@ -1169,6 +1071,9 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: DR34MJOB_I2V_14b_HighNoise.safetensors
     civitai:
       model_id: '1811313'
     civitai_page:
@@ -1176,6 +1081,20 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 1.2
+    trigger_words:
+    - bl0wj0b
+    - d0ubl3_bj
+    trigger_mode: required
+    trigger_examples:
+    - bl0wj0b, a woman performing oral on a man's erect penis
+    - d0ubl3_bj, two women performing a double blowjob
+    usage_notes: Blowjob-focused variant from DR34MSC4PE. Use trigger words "bl0wj0b" or "d0ubl3_bj". Use BOTH high and low
+      noise variants. I2V only.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1188,7 +1107,9 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: DR34MJOB_I2V_14b_LowNoise.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
@@ -1199,19 +1120,43 @@ entries:
 - filename: DR34ML4Y_I2V_14B_HIGH.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: wan2_2
+  base_model: wan2.2
   quantization: unknown
   size_gb: 0.31
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '1811313'
+    civitai_page:
+      url: https://civitai.com/models/1811313
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 1.2
+    trigger_words:
+    - m15510n4ry
+    - bl0wj0b
+    - d0ubl3_bj
+    - d0gg1e
+    - c0wg1rl
+    trigger_mode: required
+    trigger_examples:
+    - m15510n4ry, missionary sex, woman on her back
+    - bl0wj0b, close-up blowjob
+    - d0gg1e, doggy style from behind
+    - c0wg1rl, reverse cowgirl position
+    - d0ubl3_bj, two women double blowjob
+    usage_notes: 'All-In-One multi-concept NSFW LoRA v1.0. Handles missionary, blowjob, double blowjob, doggy, and cowgirl
+      — all via trigger words. Use BOTH high and low noise variants. V2 also available on CivitAI with improved training.
+      Note: also specify woman is on her back for missionary/cowgirl to avoid concept mix-ups.'
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: DR34ML4Y_I2V_14B_LOW.safetensors
   role: lora
   target_dir: loras
@@ -1231,24 +1176,49 @@ entries:
 - filename: DR34ML4Y_LTXXX_PREVIEW_RC1.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: ltx
+  base_model: ltx
   quantization: unknown
   size_gb: 1.23
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '1811313'
+    civitai_page:
+      url: https://civitai.com/models/1811313
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 1.2
+    trigger_words:
+    - m15510n4ry
+    - bl0wj0b
+    - d0ubl3_bj
+    - d0gg1e
+    - c0wg1rl
+    trigger_mode: required
+    trigger_examples:
+    - m15510n4ry, a woman on her back with legs spread
+    - bl0wj0b, a woman performing oral on a man
+    - d0gg1e, a woman bent over from behind
+    - c0wg1rl, a woman in the reverse cowgirl position
+    - d0ubl3_bj, two women performing a double blowjob
+    usage_notes: 'All-In-One multi-concept NSFW LoRA. Handles missionary, blowjob, double blowjob, doggy, and cowgirl — all
+      via trigger words. LTX 2.3 tech preview: trigger words work but prompts need to be more verbose (LTX style). May produce
+      more artifacts than base model. Doggy keyword may struggle on LTX — experiment with verbose prompting. Example workflows:
+      https://huggingface.co/RuneXX/LTX-2.3-Workflows/tree/main'
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: DildosoundV1.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: illustrious
+  base_model: illustrious
   quantization: unknown
   size_gb: 0.05
   sources:
@@ -1256,10 +1226,19 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding concept LoRA for Illustrious-based models.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: Dramatic Lighting Slider.safetensors
   role: lora
   target_dir: loras
@@ -1268,10 +1247,21 @@ entries:
   quantization: unknown
   size_gb: 0.01
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: Dramatic Lighting Slider.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.7
+    strength_range:
+    - 0.3
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Controls dramatic lighting intensity via slider weight.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1284,10 +1274,21 @@ entries:
   quantization: unknown
   size_gb: 0.23
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: Expressive_H-000001.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.5
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Expressive motion/expression enhancement for Wan 2.2 video.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1295,10 +1296,60 @@ entries:
 - filename: Femdom_Sounding_-_Urethral_Insertion.safetensors
   role: lora
   target_dir: loras
+  family: illustrious
+  base_model: illustrious
+  quantization: unknown
+  size_gb: 0.23
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding concept LoRA for Illustrious-based models.
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
+- filename: Furry_urethral_label_ver-000007.safetensors
+  role: lora
+  target_dir: loras
+  family: illustrious
+  base_model: illustrious
+  quantization: unknown
+  size_gb: 0.23
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding concept LoRA for Illustrious-based models.
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
+- filename: H3_DR34ML4Y_P1.safetensors
+  role: lora
+  target_dir: loras
   family: unknown
   base_model: unknown
   quantization: unknown
-  size_gb: 0.23
+  size_gb: 0.59
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -1308,13 +1359,29 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
-- filename: Furry_urethral_label_ver-000007.safetensors
+- filename: H3_Mis_Insrt_v07.safetensors
   role: lora
   target_dir: loras
   family: unknown
   base_model: unknown
   quantization: unknown
-  size_gb: 0.23
+  size_gb: 0.31
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: H3_VBVR_Pro_attn_only.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.07
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -1340,11 +1407,30 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
-- filename: Illustrious_Urethral_Fingering.safetensors
+- filename: HMNSFW-AIO-V2.5.safetensors
   role: lora
   target_dir: loras
   family: unknown
   base_model: unknown
+  quantization: unknown
+  size_gb: 0.09
+  sources:
+    public_dump:
+      repo: Serenak/chilloutmix
+      path: HMNSFW-AIO-V2.5.safetensors
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+    hf_public_dump: true
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: Illustrious_Urethral_Fingering.safetensors
+  role: lora
+  target_dir: loras
+  family: illustrious
+  base_model: illustrious
   quantization: unknown
   size_gb: 0.21
   sources:
@@ -1352,15 +1438,24 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding concept LoRA, explicitly for Illustrious base.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: JAV_GTJ130_IL_V1.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: illustrious
+  base_model: illustrious
   quantization: unknown
   size_gb: 0.23
   sources:
@@ -1368,10 +1463,19 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: JAV concept LoRA for Illustrious (IL suffix).
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: JAV_GTJ130_Pony_V1.safetensors
   role: lora
   target_dir: loras
@@ -1391,19 +1495,33 @@ entries:
 - filename: KNP_000003000.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: krea2
+  base_model: krea2
   quantization: unknown
   size_gb: 0.46
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '2725430'
+    civitai_page:
+      url: https://civitai.com/models/2725430
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 2.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: 'Realism-focused NSFW LoRA for Krea 2: better skin, face expressions and prompt adherence (creator guidance:
+      strength 0.8 → 1 → 1.2 → 2, higher values push the effect harder). Masturbation concept is incomplete per creator. Trained
+      on the full Krea 2 base; our runtime uses the Krea 2 Turbo INT8 distill, so treat the upper strength range as experimental.'
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: LTX-2.3 - Ahegao Face v1.safetensors
   role: lora
   target_dir: loras
@@ -1412,12 +1530,27 @@ entries:
   quantization: unknown
   size_gb: 0.62
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '2138899'
+    civitai_page:
+      url: https://civitai.com/models/2138899
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: natural_language
+    trigger_examples:
+    - She makes the ahegao face by sticking her tongue out and crossing her eyes.
+    - ahegao expression, tongue out, eyes rolling back
+    usage_notes: No specific trigger word needed. Use natural language describing the ahegao expression in the positive prompt.
+      Multi-platform model (also available for Wan 2.2 T2V, Pony, Illustrious, SDXL, Flux Klein).
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: LTX-2.3 - Dildo Ride.safetensors
@@ -1452,13 +1585,13 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - —
-- filename: LUT_slider_xxXL_V1.safetensors
+- filename: LTX2.3_reasoning_I2V_V3.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: ltx23
+  base_model: LTX-2.3
   quantization: unknown
-  size_gb: 0.0
+  size_gb: 0.49
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -1467,7 +1600,75 @@ entries:
   used_by:
   - generation API user loras (no usage metadata)
   notes:
+  - —
+- filename: LTX2.3_reasoning_Sulphur-2_I2V_V4.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: unknown
+  size_gb: 0.81
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - —
+- filename: LUT_slider_xxXL_V1.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.0
+  sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: LUT_slider_xxXL_V1.safetensors
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
   - family unverified (no registry source, no pattern match)
+- filename: MMH3_AllInOne-000004.comfy.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: minimax_h3
+  quantization: unknown
+  size_gb: 0.3
+  sources:
+    civitai:
+      model_id: '2023407'
+    civitai_page:
+      url: https://civitai.com/models/2023407
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: natural_language
+    trigger_examples:
+    - a woman is kneeling in front of a man, his penis is out, he is grabbing her head with his hand, she is looking up at
+      him, he is face fucking her, he thrusts his hips back and forth moving the penis inside her mouth, she reacts to each
+      thrust by frowning and closes her eyes, pov view, ultra close-up
+    usage_notes: 'MiniMax H3 v0.1 ("beta") variant of the Wan 2.2 deepthroat/face-fuck LoRA (model 2023407): the author reused
+      the Wan 2.2 I2V-14B dataset for MiniMax H3 training (audio not always great). Natural-language prompts, no trigger words;
+      works with or without a man present in the initial image; single-stage H3 LoRA. Installed 2026-12-31 from the public
+      HF mirror (SHA-256 verified identical to Civitai).'
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
 - filename: ManAndHisLivingCocksleeve_v1_5750H.safetensors
   role: lora
   target_dir: loras
@@ -1476,10 +1677,21 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: ManAndHisLivingCocksleeve_v1_5750H.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Use BOTH high (H) and low (L) noise variants. I2V only.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1492,7 +1704,9 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: ManAndHisLivingCocksleeve_v1_5750L.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
@@ -1500,6 +1714,22 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
+- filename: Minimax_H3_Unlocked_V2.1.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: unknown
+  size_gb: 0.3
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - —
 - filename: NSFW-22-H-e8.safetensors
   role: lora
   target_dir: loras
@@ -1508,10 +1738,21 @@ entries:
   quantization: unknown
   size_gb: 0.61
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: NSFW-22-H-e8.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: General NSFW enhancement LoRA for Wan 2.2 (high noise variant). Use with NSFW-22-L-e8 as the low noise pair.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1528,6 +1769,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: General NSFW enhancement LoRA for Wan 2.2 (low noise variant). Use with NSFW-22-H-e8 as the high noise pair.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1548,6 +1798,48 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - —
+- filename: PLORA_H3_V2-step00006300.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: minimax_h3
+  quantization: unknown
+  size_gb: 0.3
+  sources:
+    public_dump:
+      repo: Serenak/chilloutmix
+      path: PLORA_H3_V2-step00006300.safetensors
+    civitai:
+      model_id: '2895526'
+    civitai_page:
+      url: https://civitai.com/models/2895526
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+    hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.5
+    - 1.2
+    trigger_words:
+    - PENISLORA
+    trigger_mode: required
+    trigger_examples:
+    - Live action PENISLORA. The man is stroking his erect penis. The penis is visible from the side
+    - Live action PENISLORA. The woman is giving a deepthroat blow job to the man's erect penis. The penis is visible from
+      the front
+    - Live action PENISLORA. Cum shoots from the tip of the penis and lands on the woman's face
+    usage_notes: 'Penis anatomy/action LoRA for MiniMax-H3 FL2VA. Trigger word PENISLORA (author wording: "Live action PENISLORA.");
+      optional "Cinematic realism." (present in some captions only). Front and side views only — no POV in the dataset ("The
+      penis is visible from the side" / "The penis is visible from the front"; POV angles may render a backwards penis head).
+      Use "stroke" and "hand job" instead of "jerk"/"masturbate"; "Testicles" for balls. Also affects breasts; keeps face
+      likeness with minimal or no change. Trained on 153 images + 198 video clips, no audio. The author gives no strength
+      guidance: default 1.0 with a generic 0.5-1.2 range. Installed 2027-01-01 from Civitai (SHA-256 verified).'
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
 - filename: PenisV2_minimax-h3_epoch60.safetensors
   role: lora
   target_dir: loras
@@ -1556,15 +1848,21 @@ entries:
   quantization: unknown
   size_gb: 0.08
   sources:
-    public_dump:
-      repo: Serenak/chilloutmix
-      path: PenisV2_minimax-h3_epoch60.safetensors
+    none: local file only, upstream unknown
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
-    hf_public_dump: true
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.6
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Penis anatomy LoRA for MiniMax-H3 FL2VA, single-stage, 60 epochs.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: Penis_Pump (1).safetensors
@@ -1579,6 +1877,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: NSFW concept LoRA for SDXL.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1679,6 +1986,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.7
+    strength_range:
+    - 0.3
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Beauty/attractiveness enhancement LoRA for SDXL.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1695,6 +2011,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.7
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Enhances realism in SDXL generations.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1723,12 +2048,28 @@ entries:
   quantization: unknown
   size_gb: 1.23
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '2308157'
+    civitai_page:
+      url: https://civitai.com/models/2308157
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 1.2
+    trigger_words:
+    - LTXNUDES
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: Trigger word "LTXNUDES" is REQUIRED in positive prompt. Trained on 105 high-res nude female videos. Best
+      results with strong starting image (I2V). ~417 frames recommended (10-15s videos). Trained at 768+ pixel buckets. Use
+      undistilled base model (GGUF bf16 or Q_8) with detailer lora at 1.0. Use Kijai distil lora at 0.60 if using distilled
+      base.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: ShinySkinSlider3.0_800steps.safetensors
@@ -1743,6 +2084,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.6
+    strength_range:
+    - 0.3
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Slider to increase/decrease shiny skin appearance.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1759,6 +2109,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.5
+    strength_range:
+    - 0.2
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Skin color adjustment slider. Rank 4, no cross-attention.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1775,6 +2134,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.5
+    strength_range:
+    - 0.2
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Skin color adjustment slider (final checkpoint). Rank 4, no cross-attention.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1791,6 +2159,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.5
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Smooth animation for NSFW content. Use BOTH high and low noise variants. No trigger word needed.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1814,10 +2191,35 @@ entries:
 - filename: Sounding_Rod_Urethral_Insertion_Concept_LoRA.safetensors
   role: lora
   target_dir: loras
+  family: illustrious
+  base_model: illustrious
+  quantization: unknown
+  size_gb: 0.2
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding rod concept LoRA for Illustrious-based models.
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
+- filename: SynthPussy_H3_closeups_v1-step00008300.safetensors
+  role: lora
+  target_dir: loras
   family: unknown
   base_model: unknown
   quantization: unknown
-  size_gb: 0.2
+  size_gb: 0.18
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -1862,8 +2264,8 @@ entries:
 - filename: Urethral_sounding.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: illustrious
+  base_model: illustrious
   quantization: unknown
   size_gb: 0.02
   sources:
@@ -1871,10 +2273,19 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding concept LoRA for Illustrious-based models.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: Vagina_minimax-h3_epoch20.safetensors
   role: lora
   target_dir: loras
@@ -1883,15 +2294,21 @@ entries:
   quantization: unknown
   size_gb: 0.08
   sources:
-    public_dump:
-      repo: Serenak/chilloutmix
-      path: Vagina_minimax-h3_epoch20.safetensors
+    none: local file only, upstream unknown
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
-    hf_public_dump: true
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.6
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Vagina anatomy LoRA for MiniMax-H3 FL2VA, single-stage, 20 epochs.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: W22_POV_Cowgirl_Insertion_i2v_HN_v1A.safetensors
@@ -1906,6 +2323,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: POV cowgirl insertion variant A. Use BOTH high and low noise variants. I2V only. Also has v1B variant.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1954,6 +2380,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Breast play animation. Use BOTH high and low noise variants. I2V only.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -1986,6 +2421,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Combined handjob + blowjob model. Use BOTH high and low noise variants. I2V only.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2021,6 +2465,15 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: POV cowgirl position. Use BOTH high and low noise variants. I2V only.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2063,6 +2516,21 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words:
+    - titJob
+    - girlMove
+    - manMove
+    - gather
+    - fingersTogether
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: 'Trigger words control the action: "titJob" (general), "girlMove" (girl moves), "manMove" (man moves), "gather"
+      (squeeze together), "fingersTogether" (hands together). Use BOTH high and low noise variants.'
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2098,6 +2566,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: T2V cumshot LoRA. Use BOTH high and low noise variants.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2130,6 +2607,16 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Speed LoRA — enables 4-step inference instead of 20+. Use with appropriate sampler settings. I2V only. Use
+      BOTH high and low noise variants.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2165,6 +2652,15 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Cumshot effect LoRA. Use BOTH high and low noise variants.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2196,12 +2692,27 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '2023407'
+    civitai_page:
+      url: https://civitai.com/models/2023407
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: natural_language
+    trigger_examples:
+    - a woman is kneeling in front of a man, she is giving him a deepthroat blowjob
+    - he starts face fucking her, he thrusts his hips back and forth
+    usage_notes: Combined deepthroat + face fuck model. Use detailed scenario prompts rather than single trigger words. V3
+      is latest version. I2V only.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: Wan22_ThroatV3_Low.safetensors
@@ -2264,6 +2775,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Anal insertion motion. Use BOTH high and low noise variants. I2V only.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2299,6 +2819,16 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: BBC ride position. Use BOTH high and low noise variants. Also has T2V versions. Re-trained from Wan 2.1 for
+      Wan 2.2. I2V only.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2327,6 +2857,9 @@ entries:
   quantization: unknown
   size_gb: 0.15
   sources:
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: bfs_head_swap_v4.safetensors
     civitai:
       model_id: '2027766'
     civitai_page:
@@ -2334,6 +2867,17 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 1.2
+    trigger_words:
+    - 'h34d_sw4p:'
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: 'WARNING: This is a QWEN IMAGE EDIT LoRA, NOT a Wan 2.2 video LoRA! V4 is for Qwen2509 model. Do NOT use
+      with Wan 2.2 video pipelines.'
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2350,6 +2894,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.5
+    strength_range:
+    - 0.2
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Adjusts body weight/build via slider weight.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2357,8 +2910,8 @@ entries:
 - filename: bounceV07_fl2va-000230_Intense.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: minimax_h3
+  base_model: minimax_h3
   quantization: unknown
   size_gb: 0.6
   sources:
@@ -2366,10 +2919,20 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: natural_language
+    trigger_examples: *id001
+    usage_notes: Motion/bounce LoRA for MiniMax-H3 FL2VA. Single-stage; trained at step 000230 (Intense variant). Boosts bouncing/motion
+      behaviour — describe the action naturally in the prompt.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: bounceV2_LTX23_I2V.comfy.safetensors
   role: lora
   target_dir: loras
@@ -2378,12 +2941,27 @@ entries:
   quantization: unknown
   size_gb: 0.4
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '1343431'
+    civitai_page:
+      url: https://civitai.com/models/1343431
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words:
+    - her breast is bouncing up and down
+    - her breast is bouncing from left to right
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: Use one of the trigger phrases in positive prompt. First LTX 2.3 version, creator notes "room for improvement".
+      Also has Wan 2.2 I2V high/low noise versions.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: bounce_test_HighNoise-000005.safetensors
@@ -2398,6 +2976,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.5
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Bounce motion LoRA, high noise variant. Use with low noise pair.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2414,6 +3001,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.5
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Bounce motion LoRA, low noise variant. Use with high noise pair.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2421,8 +3017,8 @@ entries:
 - filename: checkpoint-e100_s1100.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: illustrious
+  base_model: illustrious
   quantization: unknown
   size_gb: 0.26
   sources:
@@ -2430,10 +3026,19 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding concept LoRA for Illustrious-based models.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: cum_through_XLP_v1.safetensors
   role: lora
   target_dir: loras
@@ -2450,13 +3055,107 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
-- filename: futanari_urethral_penetration.safetensors
+- filename: deepthroat_v02.safetensors
   role: lora
   target_dir: loras
   family: unknown
   base_model: unknown
   quantization: unknown
+  size_gb: 0.3
+  sources:
+    public_dump:
+      repo: Serenak/chilloutmix
+      path: deepthroat_v02.safetensors
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+    hf_public_dump: true
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: detailed_penis_H3_v1.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: minimax_h3
+  quantization: unknown
+  size_gb: 0.16
+  sources:
+    civitai:
+      model_id: '3054540'
+    civitai_page:
+      url: https://civitai.com/models/3054540
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: 'Male anatomy (penis) detail LoRA for MiniMax-H3 FL2VA; no trigger words — describe the anatomy in natural
+      language. Author strength guidance: 0.60 lighter influence while maintaining convincing anatomy (good start for stacking
+      with other LoRAs), 0.70-0.80 balanced detail, 0.90-1.00 maximum detail; recommended starting strength 1.00 (author:
+      "Strength 1.00 produced the best overall results during testing"; tested 0.50-1.00, usable range 0.60-1.00; lower when
+      combining LoRAs). Author sample settings: base minimax_h3_fl2va_pruned_int8_convrot + turbo LoRA minimax_h3_turbo_v4_step600_ema
+      at 1.00, 6 steps. Author tested H3 T2V only; i2v uses the same FL2VA base but is unverified by the author. Installed
+      2027-01-01 from Civitai (SHA-256 verified).'
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
+- filename: epic_cumshots-MiniMaxH3-ALPHA-CUMSH0T.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.16
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
+- filename: futanari_urethral_penetration.safetensors
+  role: lora
+  target_dir: loras
+  family: illustrious
+  base_model: illustrious
+  quantization: unknown
   size_gb: 0.11
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding concept LoRA for Illustrious-based models.
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
+- filename: h3_ref2va_furrycumshot_v1-5_5900.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.15
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -2469,19 +3168,34 @@ entries:
 - filename: head_swap_v3_rank_adaptive_fro_098.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: ltx
+  base_model: ltx
   quantization: unknown
   size_gb: 1.36
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '2027766'
+    civitai_page:
+      url: https://civitai.com/models/2027766
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 1.2
+    trigger_words:
+    - 'head_swap:'
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: 'V3 uses persistent-template conditioning — keeps new face visible throughout entire guide sequence (unlike
+      V1/V2 which relied on Frame 0 only). PROMPT FORMAT: "head_swap: FACE: [describe new face] ACTION: [describe action]"
+      No Wan 2.2 video version exists from this creator.'
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: high_noise_model.safetensors
   role: lora
   target_dir: loras
@@ -2506,7 +3220,9 @@ entries:
   quantization: unknown
   size_gb: 0.23
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: igbaddie-PN.safetensors
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
@@ -2533,19 +3249,33 @@ entries:
 - filename: jfj-deepthroat-W22-T2V-HN-v1.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: wan2_2
+  base_model: wan2.2
   quantization: unknown
   size_gb: 0.23
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '1497390'
+    civitai_page:
+      url: https://civitai.com/models/1497390
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words:
+    - blowjob
+    - deepthroat
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: JeeFJ's version — T2V only. Trigger words "blowjob" and/or "deepthroat" needed. Also has I2V variants.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: jfj-deepthroat-W22-T2V-LN-v1.safetensors
   role: lora
   target_dir: loras
@@ -2562,13 +3292,13 @@ entries:
   - generation API user loras (no usage metadata)
   notes:
   - family unverified (no registry source, no pattern match)
-- filename: lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank256_bf16.safetensors
+- filename: krea2_style_reference.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
-  quantization: bf16
-  size_gb: 2.5
+  family: krea2
+  base_model: Krea 2
+  quantization: unknown
+  size_gb: 0.46
   sources:
     none: local file only, upstream unknown
   available_on:
@@ -2577,7 +3307,34 @@ entries:
   used_by:
   - generation API user loras (no usage metadata)
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
+- filename: lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank256_bf16.safetensors
+  role: lora
+  target_dir: loras
+  family: wan2_2
+  base_model: wan2.2
+  quantization: bf16
+  size_gb: 2.5
+  sources:
+    civitai_page:
+      url: https://huggingface.co/ModelTC/lightx2v_loras
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.8
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Step distillation LoRA — allows fewer inference steps for faster generation. T2V only. Use with standard
+      Wan 2.2 T2V pipeline.
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
 - filename: low_noise_model.safetensors
   role: lora
   target_dir: loras
@@ -2602,12 +3359,26 @@ entries:
   quantization: unknown
   size_gb: 1.23
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '2310920'
+    civitai_page:
+      url: https://civitai.com/models/2310920
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.5
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: 'No trigger word needed. WARNING: may cause desaturation at full strength when using fp8 base model. Use
+      GGUF version of base model if desaturation occurs, or lower strength to 0.7-0.8. Retrained from scratch for LTX 2.3
+      with 5x lower learning rate. Also has merge versions available.'
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: ltxdeepthroat_v01.safetensors
@@ -2618,12 +3389,26 @@ entries:
   quantization: unknown
   size_gb: 1.16
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '2476698'
+    civitai_page:
+      url: https://civitai.com/models/2476698
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words:
+    - LTXdeepthroat
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: Trigger word "LTXdeepthroat" REQUIRED in positive prompt. Early release (v0.1), rank 64 (~1GB). Audio glottal
+      sounds need more work per creator. Same creator as sfbehind LTX.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: masturbation_cumshot_v1.1_e310.safetensors
@@ -2638,6 +3423,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Single-file LoRA (no dual noise pair). Combined masturbation + cumshot.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2714,6 +3508,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.6
+    strength_range:
+    - 0.3
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Adjusts breast rendering towards more natural appearance.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2737,8 +3540,8 @@ entries:
 - filename: penis_in_penis-NOOB-VPRED1.0-V1.0-loha-32-drop0.1-2025-03-06_17-25-51-save-4378-11-0.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: noob
+  base_model: noob
   quantization: unknown
   size_gb: 0.34
   sources:
@@ -2746,15 +3549,24 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Trained on NoobAI (NOOB-VPRED), LoHA rank 32.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: penis_in_penis_full-NAI-VPRED1.0-V1-loha-dim16conv8alpha1-drop0.1-SNR5-000025.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: nai
+  base_model: nai
   quantization: unknown
   size_gb: 0.24
   sources:
@@ -2762,10 +3574,19 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Trained on NAI (NAI-VPRED), LoHA dim16/conv8. SNR5 noise offset.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: realcumv5_final.safetensors
   role: lora
   target_dir: loras
@@ -2778,6 +3599,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: NSFW realism content LoRA for SDXL.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2794,10 +3624,35 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: NSFW realism content LoRA for SDXL. Updated version.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
+- filename: ref2VA_Motion_v2.safetensors
+  role: lora
+  target_dir: loras
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 0.16
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - generation API user loras (no usage metadata)
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: sfbehind_LTX2_3_v0_1.safetensors
   role: lora
   target_dir: loras
@@ -2806,12 +3661,25 @@ entries:
   quantization: unknown
   size_gb: 0.43
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '2298764'
+    civitai_page:
+      url: https://civitai.com/models/2298764
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: 'No specific trigger word. Positions: doggy style, prone, top-down bottom-up — all facing camera. Same creator
+      has separate Wan 2.2 I2V version.'
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: sfbehind_v2.1_high_noise.safetensors
@@ -2829,6 +3697,18 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words:
+    - sfb3hind
+    - sfbehind
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: 'Trigger word "sfb3hind" or "sfbehind" should be in positive prompt. Positions: doggy style, prone, top-down
+      bottom-up — all facing camera. Use BOTH high and low noise variants. Same creator as LTX sfbehind.'
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2861,6 +3741,15 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.6
+    strength_range:
+    - 0.3
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Adds skin indentation detail (pressure marks on skin).
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2868,19 +3757,70 @@ entries:
 - filename: snofs_krea_v1_4.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: krea2
+  base_model: krea2
   quantization: unknown
   size_gb: 1.56
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '1972981'
+    civitai_page:
+      url: https://civitai.com/models/1972981
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: 'NSFW concept LoRA (LoKr) for Krea 2: nudity and sex concepts, no trigger words needed. Trained on the full
+      Krea 2 base; our runtime uses the Krea 2 Turbo INT8 distill, so start at strength 1.0 and adjust (0.6-1.2). Large file
+      (~1.5 GB) — first load per ComfyUI start is slower.'
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
+- filename: stomach_bulge_Sulphur-3_i2v_v1.0.safetensors
+  role: lora
+  target_dir: loras
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: unknown
+  size_gb: 0.12
+  sources:
+    civitai:
+      model_id: '1445226'
+    civitai_page:
+      url: https://civitai.com/models/1445226
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words:
+    - sliding
+    - poking
+    - stomach bulge animation
+    - with penis
+    trigger_mode: required
+    trigger_examples:
+    - stomach bulge animation, sliding, a man pushes his penis deep inside her, poking against her stomach
+    - with penis, poking, the penis slides under her skin and creates a visible stomach bulge
+    usage_notes: 'MiniMax H3 Sulphur-3 i2v - 1.0 stomach-bulge animation LoRA, no audio. Trained on Sulphur-3 and also works
+      with 10Eros-Max; balanced dataset, mostly male on female with ~1/5 futa/male; based on 3D/AI clips to work with most
+      styles. Civitai trigger words: sliding, poking, stomach bulge animation, with penis. Use at strength 0.7-1.2. Installed
+      2027-01-01 from Civitai (SHA-256 verified).'
+  used_by:
+  - curated usage metadata in docs/lora_registry.yaml
+  notes:
+  - —
 - filename: tattoogirls-PN.safetensors
   role: lora
   target_dir: loras
@@ -2916,8 +3856,8 @@ entries:
 - filename: urethral insertion 2 epoch.safetensors
   role: lora
   target_dir: loras
-  family: unknown
-  base_model: unknown
+  family: illustrious
+  base_model: illustrious
   quantization: unknown
   size_gb: 0.15
   sources:
@@ -2925,10 +3865,19 @@ entries:
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 0.8
+    strength_range:
+    - 0.4
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Sounding concept LoRA, early checkpoint (2 epochs).
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
-  - family unverified (no registry source, no pattern match)
+  - —
 - filename: wan-nsfw-e14-fixed.safetensors
   role: lora
   target_dir: loras
@@ -2944,6 +3893,15 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.5
+    - 1.0
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: General NSFW enhancement, single-file (no dual noise). Fixed version.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -2967,6 +3925,16 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: POV missionary position. No trigger word needed. Also has T2V variants and older Wan 2.1 versions. Workflows
+      included in CivitAI download.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -3005,6 +3973,17 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words:
+    - f4c3spl4sh
+    trigger_mode: required
+    trigger_examples: *id001
+    usage_notes: Trigger word "f4c3spl4sh" should be in positive prompt. K3NK style encoded trigger words. Use BOTH high (100
+      epoch) and low (154 epoch) noise variants.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -3055,12 +4034,26 @@ entries:
   quantization: unknown
   size_gb: 0.31
   sources:
-    none: local file only, upstream unknown
+    civitai:
+      model_id: '1874811'
+    civitai_page:
+      url: https://civitai.com/models/1874811
   available_on:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words: []
+    trigger_mode: natural_language
+    trigger_examples:
+    - a woman in front of a penis, she engages in a deep throat blowjob, she swallows the penis all the way
+    - Her lips touches the man's groin. Her nose smashes against the man's hips.
+    usage_notes: K3NK's version — descriptive natural language prompts. Use detailed scenario descriptions. I2V only.
   used_by:
-  - generation API user loras (no usage metadata)
+  - curated usage metadata in docs/lora_registry.yaml
   notes:
   - —
 - filename: wan22.r3v3rs3_c0wg1rl-14b-High-i2v_e70.safetensors
@@ -3082,6 +4075,20 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.7
+    - 1.2
+    trigger_words:
+    - r3v3rs3_c0wg1rl
+    - c0wg1rl
+    trigger_mode: required
+    trigger_examples:
+    - r3v3rs3_c0wg1rl, straddling him in the reverse cowgirl position
+    - c0wg1rl, riding in cowgirl position
+    usage_notes: Trigger word "r3v3rs3_c0wg1rl" or "c0wg1rl" REQUIRED in positive prompt. Combined cowgirl + reverse cowgirl
+      model. Also has T2V versions.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -3120,6 +4127,15 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: Slap motion LoRA. Also has T2V variants. Use BOTH high and low noise variants.
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -3190,6 +4206,15 @@ entries:
     local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
     hf_public_dump: true
+  curated:
+    recommended_strength: 1.0
+    strength_range:
+    - 0.6
+    - 1.2
+    trigger_words: []
+    trigger_mode: none
+    trigger_examples: *id001
+    usage_notes: I2V cumshot LoRA, single file (no dual noise pair).
   used_by:
   - curated usage metadata in docs/lora_registry.yaml
   notes:
@@ -3410,33 +4435,35 @@ entries:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
-- filename: model.safetensors
+- filename: JAV_GTJ130_IL_V1.safetensors
   role: other
-  target_dir: smol
+  target_dir: sounding
   family: unknown
   base_model: unknown
   quantization: unknown
-  size_gb: 3.42
+  size_gb: 0.23
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: sounding/JAV_GTJ130_IL_V1.safetensors
   available_on:
-    local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
   used_by:
   - —
   notes:
   - family unverified (no registry source, no pattern match)
-- filename: training_args.bin
+- filename: JAV_GTJ130_Pony_V1.safetensors
   role: other
-  target_dir: smol
+  target_dir: sounding
   family: unknown
   base_model: unknown
   quantization: unknown
-  size_gb: 0.0
+  size_gb: 0.11
   sources:
-    none: local file only, upstream unknown
+    private_mirror:
+      repo: m0nk111/oelala-loras
+      path: sounding/JAV_GTJ130_Pony_V1.safetensors
   available_on:
-    local_comfyui_ai_kvm2: true
     windows_pc_comfyui: unverified
   used_by:
   - —
@@ -3508,86 +4535,6 @@ entries:
   - —
   notes:
   - —
-- filename: model-00001-of-00005.safetensors
-  role: text_encoder
-  target_dir: text_encoders
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 4.98
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00002-of-00005.safetensors
-  role: text_encoder
-  target_dir: text_encoders
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 4.93
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00003-of-00005.safetensors
-  role: text_encoder
-  target_dir: text_encoders
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 4.93
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00004-of-00005.safetensors
-  role: text_encoder
-  target_dir: text_encoders
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 4.93
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
-- filename: model-00005-of-00005.safetensors
-  role: text_encoder
-  target_dir: text_encoders
-  family: unknown
-  base_model: unknown
-  quantization: unknown
-  size_gb: 4.6
-  sources:
-    none: local file only, upstream unknown
-  available_on:
-    local_comfyui_ai_kvm2: true
-    windows_pc_comfyui: unverified
-  used_by:
-  - —
-  notes:
-  - family unverified (no registry source, no pattern match)
 - filename: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
   role: text_encoder
   target_dir: text_encoders
@@ -3645,6 +4592,25 @@ entries:
   - runpod_i2i_worker registry (deploy/runpod-i2i/handler.py)
   notes:
   - Qwen 2.5 VL 7B CLIP/text encoder (fp8 scaled)
+- filename: qwen_3_4b.safetensors
+  role: text_encoder
+  target_dir: text_encoders
+  family: unknown
+  base_model: unknown
+  quantization: unknown
+  size_gb: 8.04
+  sources:
+    public_dump:
+      repo: Serenak/chilloutmix
+      path: qwen_3_4b.safetensors
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+    hf_public_dump: true
+  used_by:
+  - —
+  notes:
+  - family unverified (no registry source, no pattern match)
 - filename: t5-v1_1-xxl-encoder-bf16.safetensors
   role: text_encoder
   target_dir: text_encoders

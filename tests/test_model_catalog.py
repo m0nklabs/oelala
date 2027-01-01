@@ -18,7 +18,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src", "backend
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CATALOG_PATH = PROJECT_ROOT / "docs" / "model_catalog.yaml"
+CATALOG_MD_PATH = PROJECT_ROOT / "docs" / "MODEL_CATALOG.md"
+LORA_REGISTRY_PATH = PROJECT_ROOT / "docs" / "lora_registry.yaml"
+GENERATOR_PATH = PROJECT_ROOT / "scripts" / "build_model_catalog.py"
 HANDLER_PATH = PROJECT_ROOT / "deploy" / "runpod-minimax-h3" / "handler.py"
+CURATED_KEYS = [
+    "recommended_strength",
+    "strength_range",
+    "trigger_words",
+    "trigger_mode",
+    "trigger_examples",
+    "usage_notes",
+]
 
 
 @pytest.fixture(scope="module")
@@ -45,6 +56,24 @@ def handler_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(scope="module")
+def catalog_module():
+    spec = importlib.util.spec_from_file_location(
+        "build_model_catalog_generator", GENERATOR_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def lora_registry():
+    assert LORA_REGISTRY_PATH.exists(), "docs/lora_registry.yaml is missing"
+    entries = yaml.safe_load(LORA_REGISTRY_PATH.read_text())
+    assert entries, "lora registry has no entries"
+    return {entry["filename"]: entry for entry in entries}
 
 
 def test_catalog_entries_are_well_formed(catalog):
@@ -209,3 +238,158 @@ def test_sulphur_checkpoints_are_cataloged_with_upstream_source(by_filename):
             "path": hf_path,
         }
         assert entry["available_on"]["runpod_h3_worker"] == "on_demand_download"
+
+
+def test_flat_private_mirror_loras_merge_by_basename(
+    catalog_module, monkeypatch, tmp_path
+):
+    """Root-level files in the private LoRA mirror must not crash classify().
+
+    The mirror has flat '.safetensors' files without a target subdirectory;
+    they merge into the matching local LoRA entry by basename and unmatched
+    files are skipped, while nested mirror-only files keep their own entry.
+    """
+    monkeypatch.setattr(catalog_module, "resolve_local_comfy_root", lambda: tmp_path)
+    monkeypatch.setattr(catalog_module, "load_env_token", lambda: None)
+    monkeypatch.setattr(catalog_module, "load_backends", lambda: [])
+    monkeypatch.setattr(
+        catalog_module,
+        "scan_local_models",
+        lambda comfy_root: {
+            "loras/Cumtube-000020.safetensors": {"size": 114436620},
+        },
+    )
+    monkeypatch.setattr(catalog_module, "scan_extra_model_roots", lambda root: {})
+    monkeypatch.setattr(catalog_module, "load_lora_usage_registry", lambda: {})
+
+    def fake_list_hf_repo(repo, token):
+        if repo == catalog_module.HF_PRIVATE_LORAS_REPO:
+            return {
+                "Cumtube-000020.safetensors": 114436620,
+                "mirror_only_flat.safetensors": 4096,
+                "ltx/DR34ML4Y_LTXXX_PREVIEW_RC1.safetensors": 1233512760,
+                ".gitattributes": 1519,
+            }
+        return {}
+
+    monkeypatch.setattr(
+        catalog_module,
+        "list_hf_repo",
+        fake_list_hf_repo,
+    )
+
+    catalog = catalog_module.build_catalog()
+    by_filename = {entry["filename"]: entry for entry in catalog["entries"]}
+
+    cumtube = by_filename["Cumtube-000020.safetensors"]
+    assert cumtube["role"] == "lora"
+    assert cumtube["sources"]["private_mirror"] == {
+        "repo": catalog_module.HF_PRIVATE_LORAS_REPO,
+        "path": "Cumtube-000020.safetensors",
+    }
+    assert "mirror_only_flat.safetensors" not in by_filename
+    nested = by_filename["DR34ML4Y_LTXXX_PREVIEW_RC1.safetensors"]
+    assert nested["target_dir"] == "ltx"
+    assert nested["sources"]["private_mirror"]["path"].startswith("ltx/")
+
+
+def test_curated_lora_facts_use_stable_defaults(catalog_module):
+    facts = catalog_module.curated_lora_facts(
+        {"trigger_mode": " required ", "usage_notes": "  do the thing \n"}
+    )
+    assert list(facts) == CURATED_KEYS
+    assert facts["recommended_strength"] == 1.0
+    assert facts["strength_range"] == [0.5, 1.2]
+    assert facts["trigger_words"] == []
+    assert facts["trigger_mode"] == "required"
+    assert facts["trigger_examples"] == []
+    assert facts["usage_notes"] == "do the thing"
+
+
+def test_registry_index_matches_path_and_basename(catalog_module):
+    registry = catalog_module.load_lora_usage_registry()
+    path_key = "minimax-h3/PLORA_H3_V2-step00006300.safetensors"
+    assert registry[path_key]["trigger_words"] == ["PENISLORA"]
+    assert registry["PLORA_H3_V2-step00006300.safetensors"] is registry[path_key]
+
+
+def test_issue_495_registry_entries(lora_registry):
+    detailed = lora_registry["minimax-h3/detailed_penis_H3_v1.safetensors"]
+    assert detailed["base_model"] == "minimax_h3"
+    assert detailed["creator"] == "jesse_i666"
+    assert detailed["version"] == "v1.0"
+    assert detailed["source_url"] == "https://civitai.com/models/3054540"
+    assert detailed["civitai_model_id"] == 3054540
+    assert detailed["trigger_words"] == []
+    assert detailed["trigger_mode"] == "none"
+    assert detailed["recommended_strength"] == 1.0
+    assert detailed["strength_range"] == [0.6, 1.0]
+    assert detailed["noise_type"] == "single"
+    assert detailed["paired_with"] is None
+    assert detailed["modes"] == ["t2v", "i2v"]
+    assert detailed["last_checked"] == "2027-01-01"
+    assert "T2V" in detailed["usage_notes"]
+    assert "0.60" in detailed["usage_notes"] and "0.90-1.00" in detailed["usage_notes"]
+
+    penis = lora_registry["minimax-h3/PLORA_H3_V2-step00006300.safetensors"]
+    assert penis["base_model"] == "minimax_h3"
+    assert penis["creator"] == "misterxrex"
+    assert penis["version"] == "v1.1"
+    assert penis["source_url"] == "https://civitai.com/models/2895526"
+    assert penis["civitai_model_id"] == 2895526
+    assert penis["trigger_words"] == ["PENISLORA"]
+    assert penis["trigger_mode"] == "required"
+    assert len(penis["trigger_examples"]) == 3
+    assert all("PENISLORA" in ex for ex in penis["trigger_examples"])
+    assert penis["recommended_strength"] == 1.0
+    assert penis["strength_range"] == [0.5, 1.2]
+    assert penis["noise_type"] == "single"
+    assert penis["paired_with"] is None
+    assert penis["modes"] == ["t2v", "i2v"]
+    assert penis["last_checked"] == "2027-01-01"
+    notes = penis["usage_notes"]
+    assert "POV" in notes and "no audio" in notes
+    assert "153 images" in notes and "198 video clips" in notes
+    assert "no strength guidance" in notes
+
+
+def test_catalog_carries_curated_lora_settings(by_filename):
+    curated_entries = [e for e in by_filename.values() if e.get("curated")]
+    assert curated_entries, "no LoRA entry carries curated registry metadata"
+    for entry in curated_entries:
+        assert entry["role"] == "lora"
+        assert list(entry["curated"]) == CURATED_KEYS
+
+    detailed = by_filename["detailed_penis_H3_v1.safetensors"]
+    assert detailed["family"] == "minimax_h3"
+    assert detailed["sources"]["civitai"] == {"model_id": "3054540"}
+    assert detailed["curated"]["recommended_strength"] == 1.0
+    assert detailed["curated"]["strength_range"] == [0.6, 1.0]
+    assert detailed["curated"]["trigger_words"] == []
+    assert detailed["curated"]["trigger_mode"] == "none"
+
+    penis = by_filename["PLORA_H3_V2-step00006300.safetensors"]
+    assert penis["family"] == "minimax_h3"
+    assert penis["sources"]["civitai"] == {"model_id": "2895526"}
+    assert penis["curated"]["trigger_words"] == ["PENISLORA"]
+    assert penis["curated"]["trigger_mode"] == "required"
+    assert len(penis["curated"]["trigger_examples"]) == 3
+    assert penis["curated"]["recommended_strength"] == 1.0
+    assert penis["curated"]["strength_range"] == [0.5, 1.2]
+
+    all_in_one = by_filename["MMH3_AllInOne-000004.comfy.safetensors"]
+    assert all_in_one["curated"]["trigger_mode"] == "natural_language"
+    assert all_in_one["curated"]["trigger_examples"]
+
+
+def test_markdown_surfaces_curated_lora_settings():
+    markdown = CATALOG_MD_PATH.read_text()
+    assert "## Curated LoRA settings" in markdown
+    assert (
+        "| detailed_penis_H3_v1.safetensors | minimax_h3 | — | none | 1.00 | 0.60-1.00 |"
+        in markdown
+    )
+    assert (
+        "| PLORA_H3_V2-step00006300.safetensors | minimax_h3 | PENISLORA | required | 1.00 | 0.50-1.20 |"
+        in markdown
+    )
