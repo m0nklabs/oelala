@@ -157,6 +157,13 @@ generation never creates jobs:
 
 Rate limits are applied per API key. Current limits TBD — design your integration with exponential backoff.
 
+## Read-only discovery CLI and agent skill
+
+For terminals and scripts that need no credentials, [`cli/`](cli/README.md) provides a
+read-only `oelala` CLI (`adapters`, `estimate`, `catalog`, `docs`, `--json`) and
+[`skills/oelala/SKILL.md`](skills/oelala/SKILL.md) packages the API-vs-CLI-vs-MCP
+guidance as an agent skill. Neither generates, uploads nor spends credits.
+
 ## Support
 
 - Issues: [GitHub](https://github.com/m0nklabs/oelala)
