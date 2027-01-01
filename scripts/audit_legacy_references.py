@@ -6144,7 +6144,7 @@ def _interpreter_executed_tokens(
                 continue
             return tokens, True
         flag, separator, attached = token.partition("=")
-        if separator and flag in inline_flags:
+        if separator and flag in inline_flags and family != "shell":
             tokens.append(attached)
             saw_inline = True
             if continue_after_inline:
@@ -6152,15 +6152,16 @@ def _interpreter_executed_tokens(
                 continue
             return tokens, True
         attached_inline = False
-        for inline_flag in inline_flags:
-            if (
-                not inline_flag.startswith("--")
-                and token.startswith(inline_flag)
-                and len(token) > len(inline_flag)
-            ):
-                tokens.append(token[len(inline_flag) :])
-                attached_inline = True
-                break
+        if family != "shell":
+            for inline_flag in inline_flags:
+                if (
+                    not inline_flag.startswith("--")
+                    and token.startswith(inline_flag)
+                    and len(token) > len(inline_flag)
+                ):
+                    tokens.append(token[len(inline_flag) :])
+                    attached_inline = True
+                    break
         if attached_inline:
             saw_inline = True
             if continue_after_inline:
@@ -6234,6 +6235,33 @@ def _interpreter_executed_tokens(
             short_inline = {
                 flag[1] for flag in inline_flags if not flag.startswith("--")
             }
+            if family == "shell":
+                value_chars = {
+                    value_flag[1]
+                    for value_flag in value_flags
+                    if not value_flag.startswith("--") and value_flag[0] == token[0]
+                }
+                has_inline = token[0] == "-" and any(
+                    ch in short_inline for ch in letters
+                )
+                if has_inline and any(ch in value_chars for ch in letters):
+                    _append_candidates(tokens, argv, i, cwd)
+                    return tokens, False
+                if has_inline:
+                    if i + 1 >= len(argv):
+                        return tokens, False
+                    tokens.append(argv[i + 1])
+                    return tokens, True
+                operand_count = sum(1 for ch in letters if ch in value_chars)
+                if i + operand_count >= len(argv):
+                    _append_candidates(tokens, argv, i, cwd)
+                    return tokens, False
+                for offset in range(1, operand_count + 1):
+                    tokens.append(_cmdline_path(argv[i + offset], cwd))
+                if token[0] == "-" and "s" in letters:
+                    stdin_mode = True
+                i += 1 + operand_count
+                continue
             if token[0] == "-" and any(ch in short_inline for ch in letters):
                 if i + 1 >= len(argv):
                     return tokens, False
@@ -6243,11 +6271,6 @@ def _interpreter_executed_tokens(
                     i += 2
                     continue
                 return tokens, True
-            if family == "shell":
-                if token[0] == "-" and "s" in letters:
-                    stdin_mode = True  # `bash -s` runs stdin; operands are positional args
-                i += 1
-                continue
             if all(ch in short_flags for ch in letters):
                 i += 1
                 continue

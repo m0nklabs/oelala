@@ -142,6 +142,30 @@ def test_bash_plus_shopt_option_before_the_script(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_a_shell_clustered_c_flag_takes_the_next_arg_as_code(tmp_path):
+    """`bash -ce 'exec /srv/old/bin/app'` runs the next argument as code."""
+    proc = _ancestor_proc(tmp_path, ["bash", "-ce", f"exec {NEEDLE}/bin/app"])
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_a_shell_clustered_value_option_consumes_its_operand(tmp_path):
+    """`bash -eo pipefail /srv/old/supervisor.sh` consumes `pipefail` for `-o`."""
+    proc = _ancestor_proc(
+        tmp_path, ["bash", "-eo", "pipefail", f"{NEEDLE}/supervisor.sh"]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_a_shell_clustered_value_option_wrapper_stays_exempt(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, ["bash", "-eo", "pipefail", "/opt/gate.sh", "--path", NEEDLE]
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
 def test_an_ancestor_executable_inside_the_tree_is_still_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path, [f"{NEEDLE}/bin/app", "--path", NEEDLE]
