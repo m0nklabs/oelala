@@ -571,6 +571,17 @@ When touching an area, read its detail-skill:
   MiniMax-H3 LoRA addition (commit `3047838`) also touched only the YAML. Evidence: issue #485,
   PR #489.
 
+- **Gallery media_id UUID guard**: every gallery route taking `{media_id}` (`GET /{media_id}`,
+  `/{media_id}/workflow`, `/{media_id}/file`, `POST /{media_id}/like`, `DELETE /{media_id}`)
+  validates the id through the shared `validate_media_id` dependency (`src/backend/gallery_api.py`)
+  before any Supabase call, returns `404 {"detail": "Media not found"}` for non-UUIDs and
+  canonicalizes valid UUIDs. Without the guard, malformed paths (e.g. external-scanner
+  `GET /api/gallery/publish`) reach PostgREST as `published_media.id = 'publish'` (a uuid column)
+  and log a 500 `22P02` traceback. FastAPI matches routes in definition order:
+  `/users/{user_id}` is declared before `/{media_id}/file`, so `/api/gallery/users/file` hits the
+  user endpoint, not `media_id="users"`; new `{media_id}` routes must reuse the dependency.
+  Evidence: issue #488.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
