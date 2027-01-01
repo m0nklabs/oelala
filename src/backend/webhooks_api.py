@@ -26,6 +26,8 @@ from auth import User, get_current_user
 from webhook_service import (
     WebhookEvent,
     WebhookPayload,
+    redact_webhook_url_for_log,
+    validate_webhook_url,
     webhook_service,
 )
 
@@ -71,15 +73,12 @@ class WebhookCreate(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url(cls, v: str) -> str:
-        """Validate webhook URL."""
-        if not v.startswith(("http://", "https://")):
-            raise ValueError("URL must start with http:// or https://")
-        if (
-            not v.startswith("https://")
-            and "localhost" not in v
-            and "127.0.0.1" not in v
-        ):
-            logger.warning(f"Non-HTTPS webhook URL configured: {v}")
+        """Validate webhook URL syntax/target (DNS is checked at delivery)."""
+        validate_webhook_url(v)
+        if not v.lower().startswith("https://"):
+            logger.warning(
+                f"⚠️ Non-HTTPS webhook URL configured: {redact_webhook_url_for_log(v)}"
+            )
         return v
 
     @field_validator("events")
@@ -111,11 +110,10 @@ class WebhookUpdate(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url(cls, v: Optional[str]) -> Optional[str]:
-        """Validate webhook URL."""
+        """Validate webhook URL syntax/target (DNS is checked at delivery)."""
         if v is None:
             return v
-        if not v.startswith(("http://", "https://")):
-            raise ValueError("URL must start with http:// or https://")
+        validate_webhook_url(v)
         return v
 
     @field_validator("events")
