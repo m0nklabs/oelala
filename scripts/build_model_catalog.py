@@ -115,6 +115,18 @@ WORKER_REGISTRIES = [
     ("deploy/runpod-minimax-h3/handler.py", "MINIMAX_H3_MODELS", "runpod_h3_worker"),
 ]
 
+# Curated LoRA usage facts carried from docs/lora_registry.yaml into the
+# catalog (fixed field order). Defaults mirror lora_scanner.LoRARegistry so the
+# catalog agrees with the runtime LoRA validation endpoint.
+CURATED_LORA_DEFAULTS: Dict[str, Any] = {
+    "recommended_strength": 1.0,
+    "strength_range": [0.5, 1.2],
+    "trigger_words": [],
+    "trigger_mode": "none",
+    "trigger_examples": [],
+    "usage_notes": "",
+}
+
 
 # ─── AST extraction (no imports of the parsed modules) ───────────────────────
 
@@ -335,7 +347,7 @@ def load_backends() -> List[Dict[str, Any]]:
 # ─── Catalog assembly ────────────────────────────────────────────────────────
 
 
-def classify(rel_key: str) -> Tuple[str, str, str]:
+def classify(rel_key: str) -> Tuple[str, str, str, str]:
     """(target_dir, role, (family, base_model)) from '<subdir>/<filename>'."""
     subdir, filename = rel_key.split("/", 1)
     role = ROLE_BY_DIR.get(subdir, "other")
@@ -358,7 +370,11 @@ def detect_quantization(filename: str, description: str) -> str:
 
 
 def load_lora_usage_registry() -> Dict[str, Dict[str, Any]]:
-    """Read docs/lora_registry.yaml (curated usage metadata) keyed by filename."""
+    """Read docs/lora_registry.yaml (curated usage metadata).
+
+    Keyed by the filename as written ('minimax-h3/foo.safetensors') and by its
+    bare basename, because the catalog scan flattens local LoRA subdirectories.
+    """
     path = REPO_ROOT / "docs" / "lora_registry.yaml"
     if not path.exists():
         return {}
@@ -370,7 +386,46 @@ def load_lora_usage_registry() -> Dict[str, Dict[str, Any]]:
     for item in doc:
         if isinstance(item, dict) and item.get("filename"):
             out[str(item["filename"])] = item
+    for key in list(out):
+        out.setdefault(key.split("/")[-1], out[key])
     return out
+
+
+def find_lora_registry_entry(
+    registry: Dict[str, Dict[str, Any]],
+    rel_key: str,
+    item: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Match a catalog LoRA to the registry the way lora_scanner does.
+
+    Registry filenames are either lora-root-relative paths
+    ('minimax-h3/foo.safetensors') or bare filenames; the scanner tries the
+    exact relative path first, then the filename.
+    """
+    candidates: List[str] = []
+    if rel_key.startswith("loras/"):
+        candidates.append(rel_key[len("loras/") :])
+    candidates.append(item["filename"])
+    for candidate in candidates:
+        entry = registry.get(candidate)
+        if entry:
+            return entry
+    return None
+
+
+def curated_lora_facts(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Curated LoRA settings/trigger facts in a stable field order."""
+    facts: Dict[str, Any] = {}
+    for field, default in CURATED_LORA_DEFAULTS.items():
+        value = entry.get(field)
+        if value is None:
+            value = default
+        elif isinstance(value, list):
+            value = list(value)
+        elif isinstance(value, str):
+            value = value.strip()
+        facts[field] = value
+    return facts
 
 
 def civitai_ids_from_url(url: str) -> Tuple[Optional[str], Optional[str]]:
@@ -543,10 +598,32 @@ def build_catalog() -> Dict[str, Any]:
         if item["size_gb"] is None and hf_private_models[rel_path]:
             item["size_gb"] = round(hf_private_models[rel_path] / 1e9, 2)
 
-    for rel_path, size in hf_private_loras.items():
+    # Flat (root-level) files in the private LoRA mirror carry no target
+    # subdirectory. Merge them by basename into an existing LoRA entry (the
+    # same way the public dump below is merged) and skip unmatched files
+    # instead of feeding a slash-less key to classify().
+    lora_key_by_filename: Dict[str, str] = {}
+    for rel_key in sorted(keys):
+        item = keys[rel_key]
+        if item["role"] != "lora":
+            continue
+        current = lora_key_by_filename.get(item["filename"])
+        if current is None or (
+            item["target_dir"] == "loras" and keys[current]["target_dir"] != "loras"
+        ):
+            lora_key_by_filename[item["filename"]] = rel_key
+
+    for rel_path in sorted(hf_private_loras):
+        size = hf_private_loras[rel_path]
         if not rel_path.endswith(".safetensors") or rel_path.count("/") > 1:
             continue
-        item = ensure(rel_path)
+        if "/" in rel_path:
+            item = ensure(rel_path)
+        else:
+            rel_key = lora_key_by_filename.get(rel_path)
+            if rel_key is None:
+                continue
+            item = keys[rel_key]
         item["sources"].setdefault(
             "private_mirror", {"repo": HF_PRIVATE_LORAS_REPO, "path": rel_path}
         )
@@ -575,7 +652,7 @@ def build_catalog() -> Dict[str, Any]:
         if item["role"] == "lora":
             if rel_key in lora_sources:
                 item["sources"].setdefault("hf_curated", lora_sources[rel_key])
-            curated = lora_usage.get(item["filename"])
+            curated = find_lora_registry_entry(lora_usage, rel_key, item)
             if curated:
                 if item["family"] == "unknown" and curated.get("base_model"):
                     item["family"] = str(curated["base_model"]).replace(".", "_")
@@ -588,6 +665,7 @@ def build_catalog() -> Dict[str, Any]:
                     item["sources"].setdefault(
                         "civitai_page", {"url": curated["source_url"]}
                     )
+                item["curated"] = curated_lora_facts(curated)
                 item["used_by"].append(
                     "curated usage metadata in docs/lora_registry.yaml"
                 )
@@ -666,7 +744,7 @@ def _count(entries: List[Dict[str, Any]], field: str) -> Dict[str, int]:
 
 def _slim(entry: Dict[str, Any]) -> Dict[str, Any]:
     """YAML-safe entry: drop internal keys, keep a stable field order."""
-    return {
+    slim = {
         "filename": entry["filename"],
         "role": entry["role"],
         "target_dir": entry["target_dir"],
@@ -676,9 +754,12 @@ def _slim(entry: Dict[str, Any]) -> Dict[str, Any]:
         "size_gb": entry["size_gb"],
         "sources": entry["sources"] or {"none": "local file only, upstream unknown"},
         "available_on": entry["available_on"],
-        "used_by": entry["used_by"] or ["—"],
-        "notes": entry["notes"],
     }
+    if entry.get("curated"):
+        slim["curated"] = entry["curated"]
+    slim["used_by"] = entry["used_by"] or ["—"]
+    slim["notes"] = entry["notes"]
+    return slim
 
 
 def render_marketing(catalog: Dict[str, Any]) -> str:
@@ -699,6 +780,38 @@ def render_marketing(catalog: Dict[str, Any]) -> str:
         f"Windows-PC probe during generation: {meta['windows_pc_probe']}.",
         "",
     ]
+    curated_entries = sorted(
+        (e for e in catalog["entries"] if e.get("curated")),
+        key=lambda x: (x["family"], x["filename"]),
+    )
+    if curated_entries:
+        lines += [
+            "## Curated LoRA settings",
+            "",
+            "> Curated usage metadata from `docs/lora_registry.yaml` for installed",
+            "> LoRAs whose filename matches a registry entry. Trigger examples and",
+            "> full usage notes live in the registry and `docs/model_catalog.yaml`.",
+            "",
+            "| filename | family | trigger words | trigger mode | strength | range |",
+            "|---|---|---|---|---|---|",
+        ]
+        for e in curated_entries:
+            c = e["curated"]
+            words = [str(w) for w in c.get("trigger_words") or []]
+            words_txt = ", ".join(words).replace("|", "\\|") if words else "—"
+            strength = c.get("recommended_strength")
+            strength_txt = f"{float(strength):.2f}" if strength is not None else "—"
+            rng = c.get("strength_range") or []
+            range_txt = (
+                f"{float(rng[0]):.2f}-{float(rng[1]):.2f}"
+                if isinstance(rng, list) and len(rng) == 2
+                else "—"
+            )
+            lines.append(
+                f"| {e['filename']} | {e['family']} | {words_txt} | "
+                f"{c.get('trigger_mode', '—')} | {strength_txt} | {range_txt} |"
+            )
+        lines.append("")
     by_family: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for e in catalog["entries"]:
         by_family[e["family"]].append(e)
@@ -725,7 +838,7 @@ def render_marketing(catalog: Dict[str, Any]) -> str:
                 f"| {e['filename']} | {e['role']} | {e['target_dir']} | {size} | {e['quantization']} | {cloud} | {local} | {win} | {mirror} |"
             )
         lines.append("")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def main() -> int:

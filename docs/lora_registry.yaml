@@ -1460,6 +1460,65 @@
     Civitai (SHA-256 verified).
   last_checked: "2027-01-01"
 
+- filename: "minimax-h3/detailed_penis_H3_v1.safetensors"
+  display_name: "Detailed Penis (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "jesse_i666"
+  version: "v1.0"
+  source_url: "https://civitai.com/models/3054540"
+  civitai_model_id: 3054540
+  trigger_words: []
+  trigger_mode: "none"
+  recommended_strength: 1.0
+  strength_range: [0.6, 1.0]
+  noise_type: "single"
+  paired_with: null
+  modes: ["t2v", "i2v"]
+  usage_notes: >
+    Male anatomy (penis) detail LoRA for MiniMax-H3 FL2VA; no trigger words —
+    describe the anatomy in natural language. Author strength guidance: 0.60
+    lighter influence while maintaining convincing anatomy (good start for
+    stacking with other LoRAs), 0.70-0.80 balanced detail, 0.90-1.00 maximum
+    detail; recommended starting strength 1.00 (author: "Strength 1.00
+    produced the best overall results during testing"; tested 0.50-1.00, usable
+    range 0.60-1.00; lower when combining LoRAs). Author sample settings: base
+    minimax_h3_fl2va_pruned_int8_convrot + turbo LoRA
+    minimax_h3_turbo_v4_step600_ema at 1.00, 6 steps. Author tested H3 T2V
+    only; i2v uses the same FL2VA base but is unverified by the author.
+    Installed 2027-01-01 from Civitai (SHA-256 verified).
+  last_checked: "2027-01-01"
+
+- filename: "minimax-h3/PLORA_H3_V2-step00006300.safetensors"
+  display_name: "Penis Lora V2 (MiniMax-H3)"
+  base_model: "minimax_h3"
+  creator: "misterxrex"
+  version: "v1.1"
+  source_url: "https://civitai.com/models/2895526"
+  civitai_model_id: 2895526
+  trigger_words: ["PENISLORA"]
+  trigger_mode: "required"
+  trigger_examples:
+    - "Live action PENISLORA. The man is stroking his erect penis. The penis is visible from the side"
+    - "Live action PENISLORA. The woman is giving a deepthroat blow job to the man's erect penis. The penis is visible from the front"
+    - "Live action PENISLORA. Cum shoots from the tip of the penis and lands on the woman's face"
+  recommended_strength: 1.0
+  strength_range: [0.5, 1.2]
+  noise_type: "single"
+  paired_with: null
+  modes: ["t2v", "i2v"]
+  usage_notes: >
+    Penis anatomy/action LoRA for MiniMax-H3 FL2VA. Trigger word PENISLORA
+    (author wording: "Live action PENISLORA."); optional "Cinematic realism."
+    (present in some captions only). Front and side views only — no POV in the
+    dataset ("The penis is visible from the side" / "The penis is visible from
+    the front"; POV angles may render a backwards penis head). Use "stroke"
+    and "hand job" instead of "jerk"/"masturbate"; "Testicles" for balls. Also
+    affects breasts; keeps face likeness with minimal or no change. Trained on
+    153 images + 198 video clips, no audio. The author gives no strength
+    guidance: default 1.0 with a generic 0.5-1.2 range. Installed 2027-01-01
+    from Civitai (SHA-256 verified).
+  last_checked: "2027-01-01"
+
 # ─── Krea 2 LoRAs ────────────────────────────────────────────────────────────
 
 - filename: "krea2/snofs_krea_v1_4.safetensors"

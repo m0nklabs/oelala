@@ -564,12 +564,18 @@ When touching an area, read its detail-skill:
   `quality`/SeedVR2 preset was removed (issue #490). Re-add it only after the models are visible
   to the core loaders and the graph has been verified against live ComfyUI. Evidence: issue #490.
 
-- **LoRA registry additions are YAML-only**: a new `docs/lora_registry.yaml` entry does not
-  require regenerating `docs/model_catalog.yaml` / `docs/MODEL_CATALOG.md` —
-  `tests/test_model_catalog.py` checks only worker/H3 checkpoint catalog coverage and never
-  reads the registry, no CI workflow runs `build_model_catalog.py --check`, and the previous
-  MiniMax-H3 LoRA addition (commit `3047838`) also touched only the YAML. Evidence: issue #485,
-  PR #489.
+- **LoRA registry additions and the model catalog**: a new `docs/lora_registry.yaml` entry is
+  YAML-only for the runtime (`/loras/registry` reads the registry directly; refresh with
+  `POST /api/loras/refresh` or wait out the 300 s `lora_cache` TTL). The catalog also carries
+  curated LoRA facts now: `scripts/build_model_catalog.py` matches installed LoRA entries to the
+  registry by lora-root-relative path, then bare basename (the local scan flattens LoRA
+  subdirectories), and writes a `curated` block (recommended strength/range, trigger
+  words/mode/examples, usage notes) plus a "Curated LoRA settings" table in
+  `docs/MODEL_CATALOG.md`. Regenerate the catalog when adding or changing registry entries for
+  installed LoRAs; no CI workflow runs `--check`. Root-level `.safetensors` files in the private
+  LoRA mirror (`m0nk111/oelala-loras`) have no target subdirectory: merge them by basename into
+  the existing LoRA entry and skip unmatched files — never pass a slash-less key to
+  `classify()`. Evidence: issues #485/#495, PR #489.
 
 - **Gallery UUID path-param guard**: every gallery route taking `{media_id}` (`GET /{media_id}`,
   `/{media_id}/workflow`, `/{media_id}/file`, `POST /{media_id}/like`, `DELETE /{media_id}`)
