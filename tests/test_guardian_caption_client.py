@@ -416,3 +416,51 @@ def test_caption_video_keeps_a_frame_for_a_sub_interval_clip(tmp_path, monkeypat
     blocks = transport.calls[0]["json"]["messages"][0]["content"]
     assert [block for block in blocks if block["type"] == "image_url"]
     assert len([block for block in blocks if block["type"] == "image_url"]) == 1
+
+
+def test_caption_video_accepts_a_large_frame_interval(tmp_path, monkeypatch):
+    imageio_ffmpeg = pytest.importorskip("imageio_ffmpeg")
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    monkeypatch.setenv("FFMPEG_BINARY", ffmpeg)
+    _configure_guardian_env(monkeypatch, tmp_path)
+    _patch_vram(monkeypatch)
+    transport = _GuardianHTTPTransport("A single frame.").install(monkeypatch)
+    source = tmp_path / "short-large-interval.mp4"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=0.2:size=64x64:rate=5",
+            "-pix_fmt",
+            "yuv420p",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    video_b64 = base64.b64encode(source.read_bytes()).decode("ascii")
+
+    assert guardian_caption._normalize_frame_interval(3_000_000) == 3_000_000.0
+    assert (
+        guardian_caption._normalize_frame_interval(10**12)
+        == guardian_caption.MAX_VIDEO_CAPTION_FRAME_INTERVAL
+    )
+
+    client = GuardianCaptionClient()
+    caption = asyncio.run(
+        client.caption_video(
+            video_data=video_b64, mode="brief", frame_interval=3_000_000, max_frames=8
+        )
+    )
+
+    assert caption == "A single frame."
+    blocks = transport.calls[0]["json"]["messages"][0]["content"]
+    assert len([block for block in blocks if block["type"] == "image_url"]) == 1

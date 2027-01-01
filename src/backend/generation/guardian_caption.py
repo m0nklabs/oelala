@@ -51,6 +51,8 @@ MISSING_VISION_MODEL_MESSAGE = (
 
 #: Sane upper bound so a bad ``max_frames`` cannot build an unbounded request.
 MAX_VIDEO_CAPTION_FRAMES = 16
+#: ffmpeg's fps filter timebase (1/fps) must stay below the signed 32-bit limit.
+MAX_VIDEO_CAPTION_FRAME_INTERVAL = 1_000_000_000.0
 _VIDEO_FRAME_EXTRACTION_TIMEOUT = 120.0
 
 # Detail-level modifiers, matching the /caption-image vision prompts.
@@ -261,6 +263,14 @@ def _normalize_frame_interval(value: Any) -> float:
     if not math.isfinite(interval) or interval <= 0:
         logger.warning("⚠️ Invalid video caption frame_interval=%r; using 1.0s", value)
         return 1.0
+    if interval > MAX_VIDEO_CAPTION_FRAME_INTERVAL:
+        logger.warning(
+            "⚠️ Video caption frame_interval=%r exceeds %s; clamping to %s",
+            value,
+            MAX_VIDEO_CAPTION_FRAME_INTERVAL,
+            MAX_VIDEO_CAPTION_FRAME_INTERVAL,
+        )
+        interval = MAX_VIDEO_CAPTION_FRAME_INTERVAL
     return interval
 
 
@@ -314,7 +324,7 @@ def _extract_video_frames_jpeg(
                     str(source),
                     "-vf",
                     (
-                        f"fps={frame_rate:.6f}:eof_action=pass,"
+                        f"fps={frame_rate:.12g}:eof_action=pass,"
                         "scale='min(768,iw)':-2,format=yuvj420p"
                     ),
                     "-frames:v",
