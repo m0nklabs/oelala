@@ -198,9 +198,7 @@ def _detect_image_mime(data: bytes) -> str:
 
 def _image_caption_prompt(mode: str | None, detail_level: Any) -> str:
     normalized = (mode or "brief").strip().lower()
-    prompt = _IMAGE_CAPTION_PROMPTS.get(
-        normalized, _IMAGE_CAPTION_PROMPTS["detailed"]
-    )
+    prompt = _IMAGE_CAPTION_PROMPTS.get(normalized, _IMAGE_CAPTION_PROMPTS["detailed"])
     try:
         level = int(detail_level) if detail_level is not None else 3
     except (TypeError, ValueError):
@@ -213,9 +211,7 @@ def _video_caption_prompt(
     mode: str | None, frame_count: int, frame_interval: float
 ) -> str:
     normalized = (mode or "brief").strip().lower()
-    prompt = _VIDEO_CAPTION_PROMPTS.get(
-        normalized, _VIDEO_CAPTION_PROMPTS["detailed"]
-    )
+    prompt = _VIDEO_CAPTION_PROMPTS.get(normalized, _VIDEO_CAPTION_PROMPTS["detailed"])
     timestamps = ", ".join(
         f"{index * frame_interval:.1f}s" for index in range(frame_count)
     )
@@ -287,10 +283,7 @@ def _extract_video_frames_jpeg(
                     "-i",
                     str(source),
                     "-vf",
-                    (
-                        f"fps={frame_rate:.6f},scale='min(768,iw)':-2,"
-                        "format=yuvj420p"
-                    ),
+                    (f"fps={frame_rate:.6f},scale='min(768,iw)':-2," "format=yuvj420p"),
                     "-frames:v",
                     str(max_frames),
                     "-q:v",
@@ -382,9 +375,7 @@ class GuardianCaptionClient:
         content: list[dict[str, Any]] = [
             {
                 "type": "image_url",
-                "image_url": {
-                    "url": f"data:{image_mime};base64,{_encode_base64(raw)}"
-                },
+                "image_url": {"url": f"data:{image_mime};base64,{_encode_base64(raw)}"},
             },
             {"type": "text", "text": _image_caption_prompt(mode, detail_level)},
         ]
@@ -414,9 +405,7 @@ class GuardianCaptionClient:
         content: list[dict[str, Any]] = [
             {
                 "type": "image_url",
-                "image_url": {
-                    "url": f"data:image/jpeg;base64,{_encode_base64(frame)}"
-                },
+                "image_url": {"url": f"data:image/jpeg;base64,{_encode_base64(frame)}"},
             }
             for frame in frames
         ]
