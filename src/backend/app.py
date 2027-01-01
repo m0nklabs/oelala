@@ -5291,8 +5291,8 @@ async def extract_metadata_from_url(request: ExtractMetadataURLRequest):
     return metadata
 
 
-def _positive_float_env(name: str, default: float) -> float:
-    """Read a positive float from the environment; bad/empty values use *default*."""
+def _non_negative_float_env(name: str, default: float) -> float:
+    """Read a non-negative float from the environment; bad/empty values use *default*."""
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
@@ -5300,7 +5300,13 @@ def _positive_float_env(name: str, default: float) -> float:
         value = float(raw)
     except ValueError:
         return default
-    return value if math.isfinite(value) and value > 0 else default
+    return value if math.isfinite(value) and value >= 0 else default
+
+
+def _positive_float_env(name: str, default: float) -> float:
+    """Read a positive float from the environment; bad/empty values use *default*."""
+    value = _non_negative_float_env(name, default)
+    return value if value > 0 else default
 
 
 HEALTH_COMFYUI_TIMEOUT_SECONDS = _positive_float_env("HEALTH_COMFYUI_TIMEOUT", 1.0)
@@ -5308,8 +5314,8 @@ HEALTH_RUNPOD_TIMEOUT_SECONDS = _positive_float_env("HEALTH_RUNPOD_TIMEOUT", 1.0
 # Sequential /health polls reuse a recent RunPod reachability result instead of
 # sending an authenticated RunPod request on every dashboard poll. Concurrent
 # polls still share the single-flight probe; the TTL bounds how stale the
-# component signal can be. Set it to a fraction of a second to disable reuse.
-HEALTH_RUNPOD_CACHE_SECONDS = _positive_float_env("HEALTH_RUNPOD_CACHE", 15.0)
+# component signal can be. Set HEALTH_RUNPOD_CACHE=0 to disable reuse.
+HEALTH_RUNPOD_CACHE_SECONDS = _non_negative_float_env("HEALTH_RUNPOD_CACHE", 15.0)
 # Scheduling headroom for the outer wait_for so a probe that finishes close to
 # the client timeout is not discarded while the worker thread is still returning.
 HEALTH_PROBE_GRACE_SECONDS = 0.1

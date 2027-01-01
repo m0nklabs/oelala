@@ -281,15 +281,24 @@ async def test_runpod_reachable_matches_real_client_health_route(monkeypatch):
 
     def _handler(request):
         requested["url"] = str(request.url)
+        requested["authorization"] = request.headers.get("authorization")
         return httpx.Response(200, json={"status": "healthy"})
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as async_http:
-        client._http = async_http
-        health = await client.get_endpoint_health()
+    real_async_client = httpx.AsyncClient
+
+    def _client_factory(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(_handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client_factory)
+    async_http = client.http
+    health = await client.get_endpoint_health()
+    await async_http.aclose()
 
     assert health == {"status": "healthy"}
     assert requested["url"] == seen["url"]
     assert seen["api_key"] == client.api_key
+    assert requested["authorization"] == f"Bearer {client.api_key}"
 
 
 @pytest.mark.parametrize(
@@ -356,6 +365,22 @@ async def test_health_reuses_cached_runpod_reachability_result(monkeypatch):
     assert first.json()["runpod_available"] is True
     assert second.json()["runpod_available"] is True
     assert len(calls) == 1
+
+
+def test_runpod_probe_cache_can_be_disabled(monkeypatch):
+    calls = []
+
+    def _fake_request(url, api_key, timeout):
+        calls.append(url)
+        return True
+
+    monkeypatch.setattr(app_module, "_runpod_health_request", _fake_request)
+    monkeypatch.setattr(app_module, "HEALTH_RUNPOD_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(app_module, "_runpod", _FakeRunpod())
+
+    assert app_module._runpod_probe_once() is True
+    assert app_module._runpod_probe_once() is True
+    assert len(calls) == 2
 
 
 def test_runpod_probe_cache_expires(monkeypatch):
@@ -440,3 +465,25 @@ async def test_health_bounds_hanging_runpod_reachability_request(monkeypatch):
         assert app_module._runpod_probe_state.cond.wait_for(
             lambda: not app_module._runpod_probe_state.inflight, timeout=1.0
         )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, 15.0),
+        ("", 15.0),
+        ("0", 0.0),
+        ("-1", 15.0),
+        ("bad", 15.0),
+        ("2.5", 2.5),
+        ("inf", 15.0),
+        ("nan", 15.0),
+        ("1e999", 15.0),
+    ],
+)
+def test_health_cache_env_parsing_accepts_zero(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("HEALTH_RUNPOD_CACHE", raising=False)
+    else:
+        monkeypatch.setenv("HEALTH_RUNPOD_CACHE", raw)
+    assert app_module._non_negative_float_env("HEALTH_RUNPOD_CACHE", 15.0) == expected
