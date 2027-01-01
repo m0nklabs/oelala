@@ -5869,8 +5869,9 @@ _INLINE_CODE_FLAGS = {
     "php": {"-r"},
     "lua": {"-e"},
 }
-#: Families that accept more than one inline-code option; later arguments stay argv.
-_REPEATABLE_INLINE_FAMILIES = frozenset({"perl", "ruby", "lua"})
+#: Families that keep parsing options after inline code: Perl/Ruby/Lua allow repeated code,
+#: Node accepts options such as `--require` after `-e`. Later operands stay argv, not a script.
+_CONTINUE_AFTER_INLINE_FAMILIES = frozenset({"perl", "ruby", "lua", "node"})
 #: Interpreter flags that take a separate value worth matching (include paths, options).
 _INTERPRETER_VALUE_FLAGS = {
     "shell": {"-o", "--rcfile", "--init-file"},
@@ -5947,7 +5948,7 @@ def _interpreter_executed_tokens(
     inline_flags = _INLINE_CODE_FLAGS[family]
     value_flags = _INTERPRETER_VALUE_FLAGS[family]
     script_flags = _SCRIPT_FLAGS.get(family, set())
-    repeatable_inline = family in _REPEATABLE_INLINE_FAMILIES
+    continue_after_inline = family in _CONTINUE_AFTER_INLINE_FAMILIES
     saw_inline = False
     i = index + 1
     while i < len(argv):
@@ -5961,7 +5962,7 @@ def _interpreter_executed_tokens(
             if i + 1 < len(argv):
                 tokens.append(argv[i + 1])
             saw_inline = True
-            if repeatable_inline:
+            if continue_after_inline:
                 i += 2
                 continue
             return tokens
@@ -5969,7 +5970,7 @@ def _interpreter_executed_tokens(
         if separator and flag in inline_flags:
             tokens.append(attached)
             saw_inline = True
-            if repeatable_inline:
+            if continue_after_inline:
                 i += 1
                 continue
             return tokens
@@ -5986,7 +5987,7 @@ def _interpreter_executed_tokens(
                 break
         if attached_inline:
             saw_inline = True
-            if repeatable_inline:
+            if continue_after_inline:
                 i += 1
                 continue
             return tokens
@@ -6049,6 +6050,11 @@ def _ancestor_executes_path(argv: list[str], cwd: str, needle) -> bool:
         family = _interpreter_family(program)
         if family is not None:
             tokens.extend(_interpreter_executed_tokens(argv, i, family, cwd))
+        else:
+            # An unrecognized program (`java -jar /srv/old/supervisor.jar`) gives no safe way to
+            # tell a forwarded path argument from an independent dependency. Keep matching its
+            # arguments instead of exempting it.
+            tokens.extend(_cmdline_path(arg, cwd) for arg in argv[i + 1 :])
         break
     return any(_matches(token, needle) for token in tokens)
 

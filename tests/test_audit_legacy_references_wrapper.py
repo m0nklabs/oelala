@@ -183,6 +183,46 @@ def test_attached_php_script_flag_is_still_reported(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_an_unrecognized_launcher_argument_is_still_reported(tmp_path):
+    """`java -jar /srv/old/supervisor.jar` is an independent dependency, not a forwarding wrapper."""
+    proc = _ancestor_proc(
+        tmp_path, ["java", "-jar", f"{NEEDLE}/supervisor.jar"]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_node_options_after_inline_code_are_still_reported(tmp_path):
+    """Node accepts `--require` after `-e`; the preload in the tree is a live dependency."""
+    proc = _ancestor_proc(
+        tmp_path,
+        [
+            "node",
+            "-e",
+            'require("child_process").spawnSync("/opt/gate.sh")',
+            "--require",
+            f"{NEEDLE}/preload.js",
+        ],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_a_node_inline_wrapper_with_a_forwarded_path_argument_is_not_reported(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path,
+        [
+            "node",
+            "-e",
+            'require("child_process").spawnSync("/opt/gate.sh", process.argv.slice(1))',
+            "--",
+            NEEDLE,
+        ],
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
 def test_a_script_execution_inside_the_tree_behind_timeout_is_still_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path, ["timeout", "600", "python3", f"{NEEDLE}/supervisor.py"]
