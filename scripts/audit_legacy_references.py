@@ -2472,7 +2472,7 @@ def _scan_object_subtrees(store: Path, needle: str) -> list[dict]:
 
 def _is_pointer_filename(name: str) -> bool:
     """True for editable-install/venv pointer files skipped by vendor pruning."""
-    return name in POINTER_FILE_NAMES or name.endswith(".pth")
+    return name in POINTER_FILE_NAMES or name.endswith((".pth", ".egg-link"))
 
 
 def _direct_url_path_values(text: str) -> tuple[list[str], str]:
@@ -2513,14 +2513,20 @@ def _direct_url_path_values(text: str) -> tuple[list[str], str]:
     return paths, ""
 
 
-def _pointer_path_values(pointer: Path, line: str) -> list[str]:
-    """Path-like values in one line of a .pth or pyvenv.cfg pointer file."""
+def _pointer_path_values(
+    pointer: Path, line: str, *, line_number: int = 1
+) -> list[str]:
+    """Path-like values in one line of a .pth, .egg-link or pyvenv.cfg pointer file."""
     if not line or line.startswith(("#", ";")):
         return []
     if pointer.name.endswith(".pth"):
         if line.startswith("import ") or line.startswith("import\t"):
             return []
         return [line]
+    if pointer.name.endswith(".egg-link"):
+        # Legacy `setup.py develop` writes the project path on the first line; later
+        # lines are normally a package directory and stay literal-scan only.
+        return [line] if line_number == 1 else []
     if pointer.name == "pyvenv.cfg":
         value = line.split("=", 1)[1].strip() if "=" in line else line
         if not value:
@@ -2678,7 +2684,7 @@ def _scan_pointer_file(
     include_literal: bool = True,
     home_root=None,
 ) -> list[dict]:
-    """Read one .pth/direct_url.json/pyvenv.cfg file and inspect its path values."""
+    """Read one .pth/.egg-link/direct_url.json/pyvenv.cfg file and inspect its path values."""
     hits: list[dict] = []
     if check_links:
         hits.extend(_link_hits(path, needle))
@@ -2750,7 +2756,7 @@ def _scan_pointer_file(
                     }
                 )
             continue
-        for value in _pointer_path_values(path, stripped):
+        for value in _pointer_path_values(path, stripped, line_number=number):
             hits.extend(
                 _pointer_value_hits(
                     path,
@@ -2758,7 +2764,11 @@ def _scan_pointer_file(
                     stripped,
                     value,
                     needle,
-                    base=path.parent if path.name.endswith(".pth") else None,
+                    base=(
+                        path.parent
+                        if path.name.endswith((".pth", ".egg-link"))
+                        else None
+                    ),
                     home_root=home_root,
                 )
             )
@@ -3069,6 +3079,7 @@ def _repo_pointer_paths(repo: Path) -> tuple[list[str] | None, list[dict]]:
     """
     patterns = [
         ":(glob)**/*.pth",
+        ":(glob)**/*.egg-link",
         ":(glob)**/pyvenv.cfg",
         ":(glob)**/direct_url.json",
         *(
