@@ -81,10 +81,13 @@ Register it with an MCP client (example; replace the placeholder with your check
 
 ## Error handling and protocol
 
-- MCP methods: `initialize` (protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`),
-  `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+- MCP methods: `initialize` (protocol version `2025-06-18`), `notifications/initialized`,
+  `ping`, `tools/list`, `tools/call`. Clients requesting an older revision such as
+  `2025-03-26` are negotiated down to `2025-06-18`; JSON-RPC batch arrays are rejected with
+  `-32600` because the older batching revisions are not advertised.
 - Unknown tools and invalid arguments return JSON-RPC `-32602`; unknown methods return
-  `-32601`; malformed JSON returns `-32700`.
+  `-32601`; malformed JSON returns `-32700`; request ids that are booleans, objects, arrays
+  or non-finite numbers are rejected with `-32600` and a null id.
 - Stdio input frames are capped at 1 MB and `Content-Length` headers at 64 KB. An oversized
   newline-delimited frame is drained through its newline and answered with a `-32700` parse
   error, so the next request is still served.

@@ -433,6 +433,31 @@ def test_initialize_protocol_negotiation_and_server_info(make_server, mcp):
     assert empty["result"]["protocolVersion"] == mcp.DEFAULT_PROTOCOL_VERSION
 
 
+def test_initialize_declines_batch_protocol_revisions(make_server, mcp):
+    # The older MCP revisions require JSON-RPC batching; advertising only the current
+    # non-batching revision keeps negotiation and dispatch behavior consistent.
+    assert mcp.SUPPORTED_PROTOCOL_VERSIONS == ("2025-06-18",)
+    assert mcp.DEFAULT_PROTOCOL_VERSION == "2025-06-18"
+    harness = make_server()
+    for legacy in ("2025-03-26", "2024-11-05"):
+        response = harness.server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": legacy},
+            }
+        )
+        assert response["result"]["protocolVersion"] == "2025-06-18"
+    batch = [
+        {"jsonrpc": "2.0", "id": "a", "method": "ping"},
+        {"jsonrpc": "2.0", "id": "b", "method": "ping"},
+    ]
+    response = harness.server.handle_message(batch)
+    assert response["id"] is None
+    assert response["error"]["code"] == -32600
+
+
 def test_protocol_errors_and_notifications(make_server):
     harness = make_server()
     server = harness.server
@@ -585,6 +610,41 @@ def test_protocol_errors_and_notifications(make_server):
             assert response["id"] == message["id"]
         else:
             assert response["id"] is None
+
+
+def test_invalid_jsonrpc_ids_are_rejected_before_dispatch(make_server):
+    harness = make_server()
+    invalid_ids = (
+        {},
+        {"nested": 1},
+        [],
+        [1],
+        True,
+        False,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+    )
+    for invalid_id in invalid_ids:
+        response = harness.server.handle_message(
+            {"jsonrpc": "2.0", "id": invalid_id, "method": "ping"}
+        )
+        assert response["jsonrpc"] == "2.0"
+        assert response["id"] is None, invalid_id
+        assert response["error"]["code"] == -32600, invalid_id
+        assert "id" in response["error"]["message"].lower()
+    # Validation happens before dispatch: an unknown method with an invalid id is still an
+    # Invalid Request rather than Method not found.
+    response = harness.server.handle_message(
+        {"jsonrpc": "2.0", "id": {"bad": True}, "method": "missing/method"}
+    )
+    assert response["id"] is None
+    assert response["error"]["code"] == -32600
+    for valid_id in ("text", 0, -1, 1.5, None):
+        response = harness.server.handle_message(
+            {"jsonrpc": "2.0", "id": valid_id, "method": "ping"}
+        )
+        assert response == {"jsonrpc": "2.0", "id": valid_id, "result": {}}
 
 
 def test_tool_handler_errors_are_tool_results_not_protocol_errors(make_server):
@@ -1447,7 +1507,7 @@ def test_serve_stdio_newline_framing_in_process(make_server, mcp):
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": {"protocolVersion": "2024-11-05", "clientInfo": {"name": "c"}},
+                "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "c"}},
             }
         ),
         json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -1460,7 +1520,7 @@ def test_serve_stdio_newline_framing_in_process(make_server, mcp):
     assert len(out_lines) == 2
     first = json.loads(out_lines[0])
     assert first["id"] == 1
-    assert first["result"]["protocolVersion"] == "2024-11-05"
+    assert first["result"]["protocolVersion"] == "2025-06-18"
     second = json.loads(out_lines[1])
     assert second["id"] == 2
     assert {tool["name"] for tool in second["result"]["tools"]} == EXPECTED_TOOL_NAMES
@@ -1564,6 +1624,40 @@ def test_serve_stdio_answers_invalid_requests_and_keeps_serving(make_server, mcp
     assert responses[3] == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
 
+def test_serve_stdio_negotiates_down_and_rejects_batches_and_invalid_ids(make_server, mcp):
+    harness = make_server()
+    frames = [
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "clientInfo": {"name": "c"}},
+            }
+        ).encode()
+        + b"\n",
+        b'[{"jsonrpc":"2.0","id":"a","method":"ping"},'
+        b'{"jsonrpc":"2.0","id":"b","method":"ping"}]\n',
+        b'{"jsonrpc":"2.0","id":{},"method":"ping"}\n',
+        b'{"jsonrpc":"2.0","id":[1],"method":"ping"}\n',
+        b'{"jsonrpc":"2.0","id":true,"method":"ping"}\n',
+        b'{"jsonrpc":"2.0","id":NaN,"method":"ping"}\n',
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}).encode() + b"\n",
+    ]
+    stdin = io.BytesIO(b"".join(frames))
+    stdout = io.BytesIO()
+    assert mcp.serve_stdio(harness.server, stdin=stdin, stdout=stdout) == 0
+    responses = [json.loads(line) for line in stdout.getvalue().decode("utf-8").splitlines()]
+    assert len(responses) == 7
+    assert responses[0]["id"] == 1
+    assert responses[0]["result"]["protocolVersion"] == "2025-06-18"
+    for response in responses[1:6]:
+        assert response["jsonrpc"] == "2.0"
+        assert response["id"] is None
+        assert response["error"]["code"] == -32600
+    assert responses[6] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
 def _run_stdio_server(docs_root, payload_text, env_overrides=None, extra_args=None, cwd=None):
     env = {
         "PATH": os.environ.get("PATH", ""),
@@ -1607,7 +1701,7 @@ def test_stdio_subprocess_serves_handshake_and_tools_list(docs_root):
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": {"protocolVersion": "2025-03-26", "clientInfo": {"name": "stdio-test", "version": "1"}},
+                "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "stdio-test", "version": "1"}},
             }
         ),
         json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -1623,7 +1717,7 @@ def test_stdio_subprocess_serves_handshake_and_tools_list(docs_root):
     responses = [json.loads(line) for line in stdout_lines]
     assert [response["id"] for response in responses] == [1, 2, 3]
     assert responses[0]["result"]["serverInfo"]["name"] == "oelala-mcp"
-    assert responses[0]["result"]["protocolVersion"] == "2025-03-26"
+    assert responses[0]["result"]["protocolVersion"] == "2025-06-18"
     assert {tool["name"] for tool in responses[1]["result"]["tools"]} == EXPECTED_TOOL_NAMES
     assert responses[2]["result"] == {}
 

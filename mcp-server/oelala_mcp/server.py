@@ -44,7 +44,10 @@ TIMEOUT_ENV = "OELALA_MCP_TIMEOUT_SECONDS"
 DOCS_ROOT_ENV = "OELALA_MCP_DOCS_ROOT"
 LOG_LEVEL_ENV = "OELALA_MCP_LOG_LEVEL"
 
-SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+# MCP removed JSON-RPC batching in the 2025-06-18 revision; 2025-03-26 and 2024-11-05
+# require batch support, which this server does not implement.  Advertise only the
+# current non-batching revision so a client cannot negotiate a behavior we do not serve.
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18",)
 DEFAULT_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 
 #: Fixed public read-only API paths.  User input never reaches this list.
@@ -1117,6 +1120,14 @@ class OelalaMcpServer:
             return _error_response(None, -32600, "Invalid Request: expected a JSON object")
         has_id = "id" in message
         message_id = message.get("id")
+        # JSON-RPC identifiers are strings, numbers or null.  bool is an int subclass in
+        # Python but not a JSON number, and NaN/Infinity are not valid JSON numbers.
+        if has_id and (
+            isinstance(message_id, bool)
+            or not isinstance(message_id, (str, int, float, type(None)))
+            or (isinstance(message_id, float) and not math.isfinite(message_id))
+        ):
+            return _error_response(None, -32600, "Invalid Request: invalid id")
         if message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
             # Not a valid Request object, so it is not a valid notification either:
             # JSON-RPC requires an Invalid Request error (null id when no id was sent).

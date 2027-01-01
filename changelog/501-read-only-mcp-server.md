@@ -11,3 +11,12 @@
 - Unit and stdio protocol tests in `tests/test_mcp_server.py` (mocked HTTP and static docs,
   no network), a usage README in `mcp-server/README.md`, and links from `/llms.txt` and
   `sdk/README.md`.
+
+### Fixed
+
+- Protocol negotiation advertises only MCP revision `2025-06-18`; the older
+  `2025-03-26`/`2024-11-05` revisions require JSON-RPC batching, which this server does not
+  implement. Older clients negotiate down to `2025-06-18` and batch arrays return `-32600`.
+- Requests with an invalid JSON-RPC `id` (boolean, object, array or non-finite number) are
+  rejected with `-32600` and a null id before dispatch instead of being echoed in a success
+  response.
