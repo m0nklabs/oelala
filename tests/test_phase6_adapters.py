@@ -162,23 +162,24 @@ class TestVideoUpscale(unittest.TestCase):
         )
         assert a.cost(req) == 2
 
-    def test_cost_seedvr2(self):
+    def test_cost_balanced(self):
         a = VideoUpscaleAdapter()
         req = _make_req(
             operation=Operation.UPSCALE,
             target_type=MediaType.VIDEO,
-            upscale_preset="quality",
+            upscale_preset="balanced",
         )
-        assert a.cost(req) == 10
+        assert a.cost(req) == 5
 
     def test_resolve_model_preset(self):
         a = VideoUpscaleAdapter()
         req = _make_req(upscale_preset="fast")
         assert a._resolve_model(req) == "lanczos"
-        req2 = _make_req(upscale_preset="quality")
-        assert a._resolve_model(req2) == "seedvr2"
-        req3 = _make_req(upscale_preset="balanced")
-        assert a._resolve_model(req3) == "realesrgan"
+        req2 = _make_req(upscale_preset="balanced")
+        assert a._resolve_model(req2) == "realesrgan"
+        # Removed quality preset falls back like any unknown preset.
+        req3 = _make_req(upscale_preset="quality")
+        assert a._resolve_model(req3) == "lanczos"
 
 
 # ── Interpolate ──────────────────────────────────────────────

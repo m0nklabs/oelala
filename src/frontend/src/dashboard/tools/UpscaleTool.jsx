@@ -18,8 +18,9 @@ const IMAGE_MODELS = [
 const VIDEO_PRESETS = [
   { value: 'fast', label: 'Fast', desc: 'Lanczos — instant, no GPU', credits: 5 },
   { value: 'balanced', label: 'Balanced', desc: 'RealESRGAN AI per-frame', credits: 15 },
-  { value: 'quality', label: 'Quality', desc: 'SeedVR2 3B — best quality', credits: 30 },
 ]
+const VIDEO_PRESET_VALUES = new Set(VIDEO_PRESETS.map(p => p.value))
+const DEFAULT_VIDEO_PRESET = 'balanced'
 
 // ─── Scale options ──────────────────────────────────────────────────────────
 const SCALE_OPTIONS = [2, 4]
@@ -28,7 +29,7 @@ const SCALE_OPTIONS = [2, 4]
  * Unified Upscale Tool — works for both images and videos.
  * Auto-detects media type from uploaded file.
  */
-const UPSCALE_DEFAULTS = { imageModel: IMAGE_MODELS[0].value, videoPreset: 'balanced', scale: 2, faceEnhance: false }
+const UPSCALE_DEFAULTS = { imageModel: IMAGE_MODELS[0].value, videoPreset: DEFAULT_VIDEO_PRESET, scale: 2, faceEnhance: false }
 
 export default function UpscaleTool({ onOutput, onJobSubmitted }) {
   const { user, requestLogin } = useAuth()
@@ -43,7 +44,9 @@ export default function UpscaleTool({ onOutput, onJobSubmitted }) {
 
   // Settings
   const [imageModel, setImageModel] = useState(initial.imageModel)
-  const [videoPreset, setVideoPreset] = useState(initial.videoPreset)
+  const [videoPreset, setVideoPreset] = useState(
+    VIDEO_PRESET_VALUES.has(initial.videoPreset) ? initial.videoPreset : DEFAULT_VIDEO_PRESET
+  )
   const [scale, setScale] = useState(initial.scale)
   const [faceEnhance, setFaceEnhance] = useState(initial.faceEnhance)
 
