@@ -89,6 +89,8 @@ MAX_RETRIEVE_LIMIT_CHARS = 8000
 MIN_RETRIEVE_CHARS = 200
 MAX_SNIPPET_CHARS = 220
 MAX_TITLE_CHARS = 140
+MAX_FRAME_BYTES = 1_000_000
+MAX_HEADER_BYTES = 65_536
 OPENAPI_CACHE_TTL_SECONDS = 300.0
 MAX_SEARCH_TOKENS = 12
 
@@ -1519,12 +1521,30 @@ def _discard(stream: BinaryIO, length: int) -> None:
         remaining -= len(chunk)
 
 
+def _read_line(stream: BinaryIO, limit: int) -> bytes | None:
+    """Read one bounded line; oversized lines are drained and returned as ``b"!"``.
+
+    ``b"!"`` is invalid JSON, so the caller answers with a parse error and the
+    stream stays aligned at the next newline for the following request.
+    """
+    line = stream.readline(limit + 1)
+    if not line:
+        return None
+    if len(line) > limit:
+        while line and not line.endswith(b"\n"):
+            line = stream.readline(65536)
+        return b"!"
+    return line
+
+
 def _read_frame(stream: BinaryIO) -> bytes | None:
-    """Read one JSON-RPC frame: newline-delimited JSON, Content-Length tolerated."""
+    """Read one bounded JSON-RPC frame: newline JSON, Content-Length tolerated."""
     while True:
-        line = stream.readline()
-        if not line:
+        line = _read_line(stream, MAX_FRAME_BYTES)
+        if line is None:
             return None
+        if line == b"!":
+            return line
         if line in (b"\n", b"\r\n"):
             continue
         break
@@ -1534,16 +1554,18 @@ def _read_frame(stream: BinaryIO) -> bytes | None:
         except (IndexError, ValueError):
             return line.strip()
         while True:
-            header = stream.readline()
-            if not header:
+            header = _read_line(stream, MAX_HEADER_BYTES)
+            if header is None:
                 return None
+            if header == b"!":
+                return b"!"
             if header in (b"\n", b"\r\n"):
                 break
         if length < 0:
-            return b""
-        if length > 20_000_000:
+            return b"!"
+        if length > MAX_FRAME_BYTES:
             _discard(stream, length)
-            return b""
+            return b"!"
         body = stream.read(length)
         return body if len(body) == length else None
     return line.strip()

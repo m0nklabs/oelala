@@ -1527,6 +1527,24 @@ def test_serve_stdio_survives_unpaired_surrogate_id_frame(make_server, mcp):
     assert responses[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
 
+def test_serve_stdio_discards_oversized_newline_frame_and_keeps_serving(make_server, mcp):
+    harness = make_server()
+    oversized = (
+        b'{"jsonrpc":"2.0","id":1,"method":"ping","x":"'
+        + b"a" * (mcp.MAX_FRAME_BYTES + 10)
+        + b'"}\n'
+    )
+    ping = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}).encode() + b"\n"
+    stdin = io.BytesIO(oversized + ping)
+    stdout = io.BytesIO()
+    assert mcp.serve_stdio(harness.server, stdin=stdin, stdout=stdout) == 0
+    responses = [json.loads(line) for line in stdout.getvalue().decode("utf-8").splitlines()]
+    assert len(responses) == 2
+    assert responses[0]["id"] is None
+    assert responses[0]["error"]["code"] == -32700
+    assert responses[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
 def _run_stdio_server(docs_root, payload_text, env_overrides=None, extra_args=None, cwd=None):
     env = {
         "PATH": os.environ.get("PATH", ""),

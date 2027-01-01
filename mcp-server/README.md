@@ -85,6 +85,9 @@ Register it with an MCP client (example; replace the placeholder with your check
   `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
 - Unknown tools and invalid arguments return JSON-RPC `-32602`; unknown methods return
   `-32601`; malformed JSON returns `-32700`.
+- Stdio input frames are capped at 1 MB and `Content-Length` headers at 64 KB. An oversized
+  newline-delimited frame is drained through its newline and answered with a `-32700` parse
+  error, so the next request is still served.
 - API failures (404, 422, 503, timeouts, unreachable host, invalid JSON, oversized
   responses) are mapped to concise tool results with `isError: true`.
 - Success responses are streamed and the stream is closed as soon as decoded bytes exceed
