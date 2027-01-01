@@ -5782,11 +5782,12 @@ def scan_cron(
                 }
             )
             continue
+        if excluded(path):
+            # The cron root itself is inside the tree being deleted: it disappears with the tree,
+            # so its content and any link under it (file or directory symlink) are not external
+            # dependencies.
+            continue
         if path_info is not None and stat.S_ISREG(path_info.st_mode):
-            if excluded(path):
-                # The cron root itself is inside the tree being deleted: it disappears with the
-                # tree, so its content and any link under it are not external dependencies.
-                continue
             resolved = path
             try:
                 resolved = path.resolve()

@@ -336,3 +336,67 @@ def test_an_external_cron_symlink_into_the_tree_is_reported(tmp_path):
     hits = audit.scan_cron([str(link)], [], str(repo), exclude=repo)
 
     assert any(hit["file"] == str(link) for hit in hits), hits
+
+
+def test_an_in_tree_cron_dir_symlink_is_not_reported(tmp_path):
+    """A directory link inside the tree that points into the same tree disappears with it."""
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (repo / "sub" / "crontab").write_text(f"0 4 * * * cd {repo} && run\n")
+    link = repo / "sub-link"
+    link.symlink_to(repo / "sub", target_is_directory=True)
+
+    hits = audit.scan_cron([str(link)], [], str(repo), exclude=repo)
+
+    assert hits == [], hits
+
+
+def test_an_external_cron_dir_symlink_into_the_tree_is_reported(tmp_path):
+    """A directory cron root outside the tree whose link points into it is a live dependency."""
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (repo / "sub" / "crontab").write_text("\n")
+    link = tmp_path / "cron-dir-link"
+    link.symlink_to(repo, target_is_directory=True)
+
+    hits = audit.scan_cron([str(link)], [], str(repo), exclude=repo)
+
+    assert any(hit["file"] == str(link) for hit in hits), hits
+
+
+def test_an_ancestor_cron_dir_with_tilde_paths_does_not_scan_the_tree(
+    tmp_path, monkeypatch, capsys
+):
+    """`--path ~/repo --cron-dir ~` must expand the audited tree before excluding it."""
+    home = tmp_path / "home"
+    repo = home / "repo"
+    repo.mkdir(parents=True)
+    (repo / ".env").write_text(f"APP_HOME={repo}\n")
+    empty = tmp_path / "empty-roots"
+    empty.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    code = audit.main(
+        [
+            "--path",
+            "~/repo",
+            "--cron-dir",
+            "~",
+            "--units-dir",
+            str(empty),
+            "--proc-root",
+            str(empty),
+            "--repos-root",
+            str(empty),
+            "--home",
+            str(home),
+            "--no-crontab",
+            "--json",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == 0, payload
+    assert payload["needle"] == str(repo), payload
+    assert payload["cron"] == [], payload
+    assert payload["notes"] == [], payload
