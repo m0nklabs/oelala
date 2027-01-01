@@ -26,7 +26,11 @@ LORA_REGISTRY_PATH = PROJECT_ROOT / "docs" / "lora_registry.yaml"
 MODEL_CATALOG_PATH = PROJECT_ROOT / "docs" / "model_catalog.yaml"
 
 PRIVATE_IP_RE = re.compile(
-    r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\.\d+\b"
+    r"\b(?:"
+    r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+    r"|192\.168\.\d{1,3}\.\d{1,3}"
+    r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
+    r")\b"
 )
 
 
@@ -612,6 +616,29 @@ def test_lora_empty_registry_base_model_keeps_inventory_family(
     assert lora["deprecated"] is False
 
 
+def test_lora_empty_registry_display_name_keeps_fallback(catalog_env, monkeypatch):
+    client, _registry, catalog = catalog_env
+    registry = {
+        "custom/pretty_name.safetensors": _make_registry_meta("", base_model="sdxl"),
+        "custom/scan_named.safetensors": _make_registry_meta("", base_model="sdxl"),
+    }
+    installed = _make_scanned_lora(
+        filename="scan_named.safetensors",
+        path="custom/scan_named.safetensors",
+        name="Scanner Name",
+        base_model="sdxl",
+        category="custom",
+        registry=registry["custom/scan_named.safetensors"],
+    )
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_scanned_loras", lambda: [installed])
+
+    data = _catalog(client, role="loras")
+    loras = {lora["path"]: lora for lora in data["loras"]}
+    assert loras["custom/pretty_name.safetensors"]["display_name"] == "pretty name"
+    assert loras["custom/scan_named.safetensors"]["display_name"] == "Scanner Name"
+
+
 def test_catalog_inventory_contract(catalog_env):
     client, _registry, _catalog_module = catalog_env
     import yaml
@@ -865,3 +892,22 @@ def test_catalog_exposes_no_private_addresses_or_host_paths(catalog_env):
     for url in urls:
         host = url.split("/", 3)[2]
         assert host in {"civitai.com", "huggingface.co"}, host
+
+
+def test_private_ip_regex_covers_all_private_ranges():
+    for address in (
+        "10.0.0.1",
+        "10.255.255.255",
+        "192.168.1.2",
+        "172.16.1.2",
+        "172.31.255.255",
+    ):
+        assert PRIVATE_IP_RE.search(address), address
+    for address in (
+        "192.168.1",
+        "172.15.0.1",
+        "172.32.0.1",
+        "8.8.8.8",
+        "11.0.0.1",
+    ):
+        assert not PRIVATE_IP_RE.search(address), address

@@ -784,8 +784,9 @@ def _build_loras(
             "sources": sources,
         }
         model_kwargs.update(fields)
-        # The inventory can enrich an empty registry base_model; keep it.
+        # The inventory/scanner can enrich empty registry fields; keep them.
         model_kwargs["base_model"] = base_model
+        model_kwargs["display_name"] = display_name
         if family is not None and _canonical_family(base_model) != family:
             return None
         return CatalogLora(**model_kwargs)

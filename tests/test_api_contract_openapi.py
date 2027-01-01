@@ -525,5 +525,8 @@ def test_llms_txt_is_public_and_documented(spec, runtime_paths):
 def test_llms_txt_makes_no_private_address_claims():
     text = (backend_dir / "llms_api.py").read_text(encoding="utf-8")
     assert not re.search(
-        r"\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\.\d+\b", text
+        r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+        r"|192\.168\.\d{1,3}\.\d{1,3}"
+        r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b",
+        text,
     ), "/llms.txt module contains a private IPv4 address"
