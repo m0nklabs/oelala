@@ -1,17 +1,20 @@
-"""Tests for local V2 webhook lifecycle emission (issue #462).
+"""Tests for V2 webhook lifecycle emission (issues #462 and #466).
 
-The V2 generation core already tracks local jobs via ``track_v2_local_job``
-and resolves them through ``_resolve_local_job_result``. These tests pin that
-queued/completed/failed events fire once for V2 local jobs, never for legacy
-non-V2 jobs or failed dispatches, and that existing webhook helpers still build
-and sign payloads. Delivery is mocked; no Supabase, ComfyUI or GPU is needed.
+The V2 generation core tracks local jobs via ``track_v2_local_job`` /
+``_resolve_local_job_result`` and cloud/RunPod jobs via ``_submit_to_runpod`` /
+``_handle_cloud_job_status``. These tests pin that queued/completed/failed
+events fire once for V2 local and cloud jobs, never for legacy non-V2 jobs or
+failed dispatches, and that existing webhook helpers still build and sign
+payloads. Delivery is mocked; no Supabase, ComfyUI, RunPod or GPU is needed.
 """
 
+import asyncio
+import base64
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import requests
@@ -82,6 +85,95 @@ def _local_result(prompt_id):
         compute_target=ComputeTarget.LOCAL,
         credits_used=0,
         adapter_name="fake-local-t2i",
+    )
+
+
+def _cloud_result(prompt_id):
+    return GenerationResult(
+        prompt_id=prompt_id,
+        status="queued_cloud",
+        compute_target=ComputeTarget.CLOUD,
+        credits_used=0,
+        runpod_job_id="rp-cloud-queued-1",
+        adapter_name="fake-cloud-t2v",
+    )
+
+
+def _cloud_job_info(prompt_id, *, source="v2", runpod_job_id="rp-cloud-1"):
+    info = {
+        "prompt_id": prompt_id,
+        "user_id": USER_ID,
+        "prompt": "a cloud clip",
+        "job_type": "ltx23_t2v",
+        "model": "ltx23",
+        "compute_target": "cloud",
+        "runpod_job_id": runpod_job_id,
+        "runpod_endpoint_id": "ep-cloud-test",
+        "credits_required": 0,
+        "_start_time": time.time() - 5.0,
+    }
+    if source is not None:
+        info["source"] = source
+    return info
+
+
+def _completed_cloud_rp_job():
+    video_bytes = b"\x00\x00\x00\x18ftypmp42" + b"x" * 32
+    return SimpleNamespace(
+        status="COMPLETED",
+        output={
+            "files": [
+                {
+                    "data": base64.b64encode(video_bytes).decode(),
+                    "filename": "cloud_out.mp4",
+                    "type": "video/mp4",
+                }
+            ],
+            "logs": "worker finished",
+        },
+        error=None,
+        execution_time_s=12.5,
+    )
+
+
+def _patch_cloud_status_env(monkeypatch, prompt_id, *, source="v2"):
+    """Isolate _handle_cloud_job_status from RunPod, storage and WS pushes."""
+    job_info = _cloud_job_info(prompt_id, source=source)
+    active_jobs = {prompt_id: job_info}
+    runpod = SimpleNamespace(get_job_status=AsyncMock())
+    ws_manager = SimpleNamespace(broadcast_to_user=AsyncMock())
+    storage = SimpleNamespace(put=MagicMock(), delete=MagicMock())
+    comfyui = SimpleNamespace(
+        register_job=MagicMock(),
+        on_job_complete_async=AsyncMock(
+            return_value=f"users/{USER_ID}/videos/cloud_out.mp4"
+        ),
+    )
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(backend, "_runpod", runpod)
+    monkeypatch.setattr(backend, "_cloud_completed_cache", {})
+    monkeypatch.setattr(backend, "ws_manager", ws_manager)
+    monkeypatch.setattr(backend, "_persist_cloud_jobs", lambda: None)
+    monkeypatch.setattr(backend, "record_generation_complete", lambda *a, **k: None)
+    monkeypatch.setattr(backend, "_save_cloud_logs", lambda *a, **k: None)
+    monkeypatch.setattr(
+        backend, "_refund_cloud_job_credits", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(backend, "get_storage_client", lambda: storage)
+    monkeypatch.setattr(backend, "get_comfyui_client", lambda: comfyui)
+    monkeypatch.setattr(
+        backend,
+        "get_signed_media_url",
+        lambda path, expires_in=0: f"https://signed.test/{path}",
+    )
+    return SimpleNamespace(
+        prompt_id=prompt_id,
+        job_info=job_info,
+        active_jobs=active_jobs,
+        runpod=runpod,
+        ws_manager=ws_manager,
+        storage=storage,
+        comfyui=comfyui,
     )
 
 
@@ -212,11 +304,12 @@ async def test_v2_generate_failed_dispatch_emits_no_queued_event(
 @pytest.mark.parametrize(
     ("status", "target"),
     [
-        ("queued_cloud", ComputeTarget.CLOUD),
         ("completed", ComputeTarget.LOCAL),
+        ("completed", ComputeTarget.CLOUD),
+        ("running", ComputeTarget.CLOUD),
     ],
 )
-async def test_v2_generate_skips_non_local_queued_results(
+async def test_v2_generate_skips_non_queued_results(
     monkeypatch, webhook_calls, status, target
 ):
     prompt_id = f"v2-webhook-skip-{status}-{target.value}"
@@ -235,6 +328,45 @@ async def test_v2_generate_skips_non_local_queued_results(
 
     assert returned is result
     webhook_calls.queued.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_v2_generate_emits_job_queued_after_cloud_dispatch(
+    monkeypatch, webhook_calls
+):
+    result = _cloud_result("v2-webhook-cloud-queued-ok-1")
+    router = _StubRouter(result=result)
+    monkeypatch.setattr(v2_api, "_router", router)
+
+    returned = await v2_api.v2_generate(
+        _image_request(), user=SimpleNamespace(id=USER_ID)
+    )
+
+    assert returned is result
+    assert router.calls == 1
+    webhook_calls.queued.assert_awaited_once()
+    kwargs = webhook_calls.queued.await_args.kwargs
+    assert kwargs["user_id"] == USER_ID
+    assert kwargs["job_id"] == "v2-webhook-cloud-queued-ok-1"
+    assert kwargs["job_type"] == "generate_image"
+    assert kwargs["queue_position"] == 1
+    assert kwargs["total_pending"] == 1
+    webhook_calls.completed.assert_not_awaited()
+    webhook_calls.failed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_v2_generate_cloud_queued_event_is_at_most_once_per_job(
+    monkeypatch, webhook_calls
+):
+    result = _cloud_result("v2-webhook-cloud-queued-dedupe-1")
+    monkeypatch.setattr(v2_api, "_router", _StubRouter(result=result))
+    user = SimpleNamespace(id=USER_ID)
+
+    await v2_api.v2_generate(_image_request(), user=user)
+    await v2_api.v2_generate(_image_request(), user=user)
+
+    webhook_calls.queued.assert_awaited_once()
 
 
 # ── Terminal emission from _resolve_local_job_result ────────────────
@@ -367,6 +499,280 @@ def test_release_job_event_claims_releases_only_the_finished_job():
 
     assert webhook_service.claim_job_event("job-release-1", "job.completed") is True
     assert webhook_service.claim_job_event("job-release-2", "job.completed") is False
+
+
+# ── Cloud/RunPod terminal emission (#466) ───────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_cloud_job_completed_emits_once_and_keeps_claim(
+    monkeypatch, webhook_calls
+):
+    prompt_id = "v2-webhook-cloud-completed-1"
+    env = _patch_cloud_status_env(monkeypatch, prompt_id)
+    env.runpod.get_job_status = AsyncMock(return_value=_completed_cloud_rp_job())
+
+    result = await backend._handle_cloud_job_status(prompt_id, env.job_info)
+
+    assert result["status"] == "completed"
+    assert result["url"] == "/user/media/videos/cloud_out.mp4"
+    webhook_calls.completed.assert_awaited_once()
+    kwargs = webhook_calls.completed.await_args.kwargs
+    assert kwargs["user_id"] == USER_ID
+    assert kwargs["job_id"] == prompt_id
+    assert kwargs["job_type"] == "ltx23_t2v"
+    assert kwargs["output_url"] == "/user/media/videos/cloud_out.mp4"
+    assert kwargs["processing_time_seconds"] >= 0
+    assert kwargs["metadata"] == {"compute_target": "cloud"}
+    webhook_calls.failed.assert_not_awaited()
+
+    # A cached status poll must not re-emit.
+    again = await backend._handle_cloud_job_status(prompt_id, env.job_info)
+    assert again["status"] == "completed"
+    webhook_calls.completed.assert_awaited_once()
+    assert (
+        webhook_service.WebhookEvent.JOB_COMPLETED
+        in webhook_service._claimed_job_events[prompt_id]
+    )
+
+    # Even after the completed cache is cleared the job-keyed claim holds.
+    backend._cloud_completed_cache.clear()
+    await backend._handle_cloud_job_status(prompt_id, env.job_info)
+    webhook_calls.completed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing_runpod_id",
+        "status_failed",
+        "status_cancelled",
+        "status_timed_out",
+        "purged_404",
+        "queue_timeout",
+        "empty_output",
+        "handler_error",
+        "no_files",
+    ],
+)
+async def test_cloud_job_failed_emits_once_and_keeps_claim(
+    monkeypatch, webhook_calls, case
+):
+    prompt_id = f"v2-webhook-cloud-failed-{case}"
+    env = _patch_cloud_status_env(monkeypatch, prompt_id)
+    if case == "missing_runpod_id":
+        env.job_info.pop("runpod_job_id")
+        expected_error = "Missing runpod_job_id"
+    elif case == "purged_404":
+        env.runpod.get_job_status = AsyncMock(side_effect=RuntimeError("404 Not Found"))
+        expected_error = (
+            f"RunPod job expired/purged (404): {env.job_info['runpod_job_id']}"
+        )
+    elif case == "queue_timeout":
+        env.job_info["_start_time"] = time.time() - 1000
+        monkeypatch.setattr(backend, "CLOUD_QUEUE_TIMEOUT_SECONDS", 10)
+        env.runpod.get_job_status = AsyncMock(
+            return_value=SimpleNamespace(status="IN_QUEUE", error=None, output=None)
+        )
+        expected_error = None
+    elif case == "empty_output":
+        env.runpod.get_job_status = AsyncMock(
+            return_value=SimpleNamespace(status="COMPLETED", error=None, output={})
+        )
+        expected_error = "RunPod returned empty output"
+    elif case == "handler_error":
+        env.runpod.get_job_status = AsyncMock(
+            return_value=SimpleNamespace(
+                status="COMPLETED", error=None, output={"error": "bad thing"}
+            )
+        )
+        expected_error = "bad thing"
+    elif case == "no_files":
+        env.runpod.get_job_status = AsyncMock(
+            return_value=SimpleNamespace(
+                status="COMPLETED", error=None, output={"logs": "x"}
+            )
+        )
+        expected_error = "No output files in RunPod response"
+    else:
+        rp_status = case.split("_", 1)[1].upper()
+        env.runpod.get_job_status = AsyncMock(
+            return_value=SimpleNamespace(
+                status=rp_status, error=f"RunPod job {rp_status}", output=None
+            )
+        )
+        expected_error = f"RunPod job {rp_status}"
+
+    result = await backend._handle_cloud_job_status(prompt_id, env.job_info)
+
+    assert result["status"] == "failed"
+    if expected_error is None:
+        assert result["error"].startswith("RunPod job stuck in queue for ")
+    else:
+        assert result["error"] == expected_error
+    webhook_calls.failed.assert_awaited_once()
+    kwargs = webhook_calls.failed.await_args.kwargs
+    assert kwargs["user_id"] == USER_ID
+    assert kwargs["job_id"] == prompt_id
+    assert kwargs["job_type"] == "ltx23_t2v"
+    assert kwargs["error"] == result["error"]
+    webhook_calls.completed.assert_not_awaited()
+
+    # Cached poll must not re-emit, and the claim survives cache eviction.
+    await backend._handle_cloud_job_status(prompt_id, env.job_info)
+    webhook_calls.failed.assert_awaited_once()
+    assert (
+        webhook_service.WebhookEvent.JOB_FAILED
+        in webhook_service._claimed_job_events[prompt_id]
+    )
+    backend._cloud_completed_cache.clear()
+    await backend._handle_cloud_job_status(prompt_id, env.job_info)
+    webhook_calls.failed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cloud_job_running_retry_emits_no_terminal_event(
+    monkeypatch, webhook_calls
+):
+    prompt_id = "v2-webhook-cloud-running-retry-1"
+    env = _patch_cloud_status_env(monkeypatch, prompt_id)
+    env.runpod.get_job_status = AsyncMock(return_value=_completed_cloud_rp_job())
+    env.comfyui.on_job_complete_async = AsyncMock(return_value=None)
+
+    result = await backend._handle_cloud_job_status(prompt_id, env.job_info)
+
+    assert result["status"] == "running"
+    webhook_calls.completed.assert_not_awaited()
+    webhook_calls.failed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["completed", "failed"])
+async def test_legacy_non_v2_cloud_job_emits_nothing(
+    monkeypatch, webhook_calls, terminal
+):
+    prompt_id = f"v2-webhook-cloud-legacy-{terminal}-1"
+    env = _patch_cloud_status_env(monkeypatch, prompt_id, source=None)
+    if terminal == "completed":
+        env.runpod.get_job_status = AsyncMock(return_value=_completed_cloud_rp_job())
+    else:
+        env.runpod.get_job_status = AsyncMock(
+            return_value=SimpleNamespace(
+                status="FAILED", error="worker crashed", output=None
+            )
+        )
+
+    result = await backend._handle_cloud_job_status(prompt_id, env.job_info)
+
+    assert result["status"] == terminal
+    webhook_calls.completed.assert_not_awaited()
+    webhook_calls.failed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cloud_webhook_trigger_failure_does_not_break_resolution(
+    monkeypatch,
+):
+    prompt_id = "v2-webhook-cloud-trigger-failure-1"
+    failed = AsyncMock(side_effect=RuntimeError("delivery exploded"))
+    monkeypatch.setattr(webhook_service, "trigger_job_failed", failed)
+    env = _patch_cloud_status_env(monkeypatch, prompt_id)
+    env.runpod.get_job_status = AsyncMock(
+        return_value=SimpleNamespace(
+            status="FAILED", error="worker crashed", output=None
+        )
+    )
+
+    result = await backend._handle_cloud_job_status(prompt_id, env.job_info)
+
+    assert result["status"] == "failed"
+    assert result["error"] == "worker crashed"
+    failed.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cloud_poller_expiry_emits_failed_once(monkeypatch, webhook_calls):
+    prompt_id = "v2-webhook-cloud-expiry-1"
+    env = _patch_cloud_status_env(monkeypatch, prompt_id)
+    env.job_info["_start_time"] = time.time() - 10000
+    monkeypatch.setattr(backend, "CLOUD_JOB_MAX_AGE", 10)
+    monkeypatch.setattr(
+        backend, "_reconcile_pending_cloud_refunds", AsyncMock(return_value=0)
+    )
+
+    sleeps = 0
+
+    async def _stop_after_first_cycle(_delay):
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(backend.asyncio, "sleep", _stop_after_first_cycle)
+
+    await backend._cloud_job_poller()
+
+    webhook_calls.failed.assert_awaited_once()
+    kwargs = webhook_calls.failed.await_args.kwargs
+    assert kwargs["job_id"] == prompt_id
+    assert kwargs["job_type"] == "ltx23_t2v"
+    assert kwargs["error"].startswith("Cloud job expired (age ")
+    assert (
+        webhook_service.WebhookEvent.JOB_FAILED
+        in webhook_service._claimed_job_events[prompt_id]
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancel_cloud_job_releases_claims_only_when_not_cached(monkeypatch):
+    for cached in (False, True):
+        prompt_id = f"v2-webhook-cloud-dismiss-{int(cached)}"
+        monkeypatch.setattr(
+            backend, "active_jobs", {prompt_id: _cloud_job_info(prompt_id)}
+        )
+        monkeypatch.setattr(
+            backend,
+            "_cloud_completed_cache",
+            {prompt_id: {"status": "failed"}} if cached else {},
+        )
+        monkeypatch.setattr(backend, "_persist_cloud_jobs", lambda: None)
+        assert webhook_service.claim_job_event(
+            prompt_id, webhook_service.WebhookEvent.JOB_QUEUED
+        )
+
+        result = await backend.cancel_job(prompt_id)
+
+        assert result["success"] is True
+        assert prompt_id not in backend.active_jobs
+        if cached:
+            assert prompt_id in webhook_service._claimed_job_events
+        else:
+            assert prompt_id not in webhook_service._claimed_job_events
+
+
+@pytest.mark.asyncio
+async def test_submit_to_runpod_marks_job_source_v2(monkeypatch, tmp_path):
+    prompt_id = "v2-webhook-cloud-submit-source-1"
+    active_jobs = {}
+    fake_job = SimpleNamespace(id="rp-submit-1", endpoint_id="ep-submit-1")
+    runpod = MagicMock()
+    runpod.submit_workflow = AsyncMock(return_value=fake_job)
+    monkeypatch.setattr(backend, "_runpod", runpod)
+    monkeypatch.setattr(backend, "active_jobs", active_jobs)
+    monkeypatch.setattr(backend, "CLOUD_JOBS_FILE", tmp_path / "cloud_jobs.json")
+    monkeypatch.setattr(backend, "save_gen_start_artifacts", MagicMock())
+
+    await backend._submit_to_runpod(
+        workflow={"1": {"class_type": "KSamplerAdvanced", "inputs": {}}},
+        user_id=USER_ID,
+        prompt_id=prompt_id,
+        job_info={"user_id": USER_ID, "prompt": "test", "job_type": "ltx23_t2v"},
+        endpoint_id="ep-submit-1",
+    )
+
+    assert active_jobs[prompt_id]["compute_target"] == "cloud"
+    assert active_jobs[prompt_id]["source"] == "v2"
 
 
 # ── Existing helpers build the payload and signing contract ─────────

@@ -3036,6 +3036,11 @@ async def _cloud_job_poller() -> None:
                                     prompt_id, job_info, error_msg
                                 )
                                 _persist_cloud_jobs()
+                                await _emit_v2_terminal_webhook(
+                                    prompt_id,
+                                    job_info,
+                                    _cloud_completed_cache[prompt_id],
+                                )
                                 continue
 
                             result = await _handle_cloud_job_status(prompt_id, job_info)
@@ -3119,11 +3124,21 @@ def _local_job_history_error(job_data: dict) -> Optional[str]:
 async def _emit_v2_terminal_webhook(
     prompt_id: str, job_info: dict, result: dict
 ) -> None:
-    """Emit job.completed/job.failed once for a terminal local V2 job.
+    """Emit job.completed/job.failed once for a terminal V2 job.
 
-    Only V2-tracked local jobs (``source == "v2"``) emit; legacy non-V2 jobs
-    and cloud/RunPod terminal paths (documented follow-up) are skipped.
-    Webhook failures are logged and never block status resolution.
+    Covers local V2 jobs (``_resolve_local_job_result``) and cloud/RunPod V2
+    jobs (``_handle_cloud_job_status``, queue timeout, purged/expired and
+    background-poller expiry paths). Only V2-tracked jobs (``source == "v2"``)
+    emit; legacy non-V2 entries and non-terminal results are skipped. The
+    job-keyed ``claim_job_event`` guard makes repeated status polls, poller
+    resolutions and cache-evicted re-resolutions at-most-once within this
+    process. Webhook failures are logged and never block status resolution.
+
+    Durability gap (known, out of scope for issue #466): claims are
+    process-local memory, so a backend restart forgets them. A cloud job
+    restored from ``cloud_jobs.json`` and re-resolved after a restart can
+    emit its terminal event again. Durable claims/persisted event state need
+    a separate persistence/migration decision.
     """
     if job_info.get("source") != "v2":
         return
@@ -3161,7 +3176,12 @@ async def _emit_v2_terminal_webhook(
                 if start_time
                 else None
             )
-            metadata = {"compute_target": "local"}
+            compute_target = str(
+                job_info.get("compute_target")
+                or result.get("compute_target")
+                or "local"
+            )
+            metadata = {"compute_target": compute_target}
             if job_info.get("adapter_name"):
                 metadata["adapter_name"] = job_info["adapter_name"]
             await trigger_job_completed(
@@ -3185,8 +3205,13 @@ async def _emit_v2_terminal_webhook(
         )
 
 
-def _release_local_webhook_claims(prompt_ids: list[str]) -> None:
-    """Drop V2 webhook dedupe claims once local jobs are unresolvable."""
+def _release_v2_webhook_claims(prompt_ids: list[str]) -> None:
+    """Drop V2 webhook dedupe claims once jobs are unresolvable.
+
+    Local jobs release when their result cache is discarded or they are
+    cancelled without a cached result; cloud jobs release when dismissed
+    before any completed result was cached.
+    """
     if not prompt_ids:
         return
     try:
@@ -3449,7 +3474,7 @@ async def _local_job_poller() -> None:
             ]
             for pid in stale_ids:
                 del _local_completed_cache[pid]
-            _release_local_webhook_claims(stale_ids)
+            _release_v2_webhook_claims(stale_ids)
 
         except asyncio.CancelledError:
             logger.info("🖼️ Local job poller stopping")
@@ -3937,12 +3962,14 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
 
     runpod_job_id = job_info.get("runpod_job_id")
     if not runpod_job_id:
-        return {
+        result = {
             "prompt_id": prompt_id,
             "status": "failed",
             "error": "Missing runpod_job_id",
             **job_info,
         }
+        await _emit_v2_terminal_webhook(prompt_id, job_info, result)
+        return result
 
     try:
         rp_job = await _runpod.get_job_status(
@@ -3970,6 +3997,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
             record_generation_complete(prompt_id, success=False, error=error_msg)
             await _refund_cloud_job_credits(prompt_id, job_info, error_msg)
             _persist_cloud_jobs()
+            await _emit_v2_terminal_webhook(prompt_id, job_info, result)
             return result
         logger.error(f"☁️ Failed to poll RunPod job {runpod_job_id}: {e}")
         return {
@@ -3996,6 +4024,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
                 "RunPod queue timeout — no worker provisioned, credits refunded",
             )
             _persist_cloud_jobs()
+            await _emit_v2_terminal_webhook(prompt_id, job_info, timed_out_result)
             return timed_out_result
         active_jobs[prompt_id]["_cloud_status"] = status_val
         return {
@@ -4047,6 +4076,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
             prompt_id, job_info, f"RunPod job {status_val} — credits refunded"
         )
         _persist_cloud_jobs()
+        await _emit_v2_terminal_webhook(prompt_id, job_info, result)
         # WS notification for failure
         if ws_manager:
             cloud_user_id = job_info.get("user_id")
@@ -4092,6 +4122,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
         _cloud_completed_cache[prompt_id] = result
         active_jobs[prompt_id]["_cloud_completed"] = True
         _persist_cloud_jobs()
+        await _emit_v2_terminal_webhook(prompt_id, job_info, result)
         return result
 
     # Check for handler-level errors
@@ -4111,6 +4142,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
         _cloud_completed_cache[prompt_id] = result
         active_jobs[prompt_id]["_cloud_completed"] = True
         _persist_cloud_jobs()
+        await _emit_v2_terminal_webhook(prompt_id, job_info, result)
         return result
 
     files = output.get("files", [])
@@ -4129,6 +4161,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
         _cloud_completed_cache[prompt_id] = result
         active_jobs[prompt_id]["_cloud_completed"] = True
         _persist_cloud_jobs()
+        await _emit_v2_terminal_webhook(prompt_id, job_info, result)
         return result
 
     # Decode and save all output files (usually 1 video)
@@ -4191,6 +4224,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
         _cloud_completed_cache[prompt_id] = result
         active_jobs[prompt_id]["_cloud_completed"] = True
         _persist_cloud_jobs()
+        await _emit_v2_terminal_webhook(prompt_id, job_info, result)
         return result
 
     # Upload to MinIO via MediaService
@@ -4298,6 +4332,7 @@ async def _handle_cloud_job_status(prompt_id: str, job_info: dict) -> dict:
     }
     _cloud_completed_cache[prompt_id] = result
     logger.info(f"☁️ Cloud job complete: {prompt_id} → {output_video or output_image}")
+    await _emit_v2_terminal_webhook(prompt_id, job_info, result)
 
     # WebSocket notification — push to user immediately
     if ws_manager:
@@ -5084,6 +5119,8 @@ async def cancel_job(prompt_id: str):
                     return {"success": True, "prompt_id": prompt_id}
             del active_jobs[prompt_id]
             _persist_cloud_jobs()
+            if prompt_id not in _cloud_completed_cache:
+                _release_v2_webhook_claims([prompt_id])
             logger.info(f"☁️ Dismissed cloud job: {prompt_id}")
             return {"success": True, "prompt_id": prompt_id}
 
@@ -5106,7 +5143,7 @@ async def cancel_job(prompt_id: str):
         if prompt_id in active_jobs:
             del active_jobs[prompt_id]
             if prompt_id not in _local_completed_cache:
-                _release_local_webhook_claims([prompt_id])
+                _release_v2_webhook_claims([prompt_id])
 
         return {"success": True, "prompt_id": prompt_id}
     except Exception as e:
@@ -7588,6 +7625,9 @@ async def _submit_to_runpod(
     job_info["compute_target"] = "cloud"
     job_info["runpod_job_id"] = job.id
     job_info["runpod_endpoint_id"] = job.endpoint_id
+    # Cloud adapters submit only through V2 dispatch; tag the tracked job so
+    # terminal webhook emission can skip legacy non-V2 active_jobs entries.
+    job_info.setdefault("source", "v2")
     active_jobs[prompt_id] = job_info
     record_generation_start(prompt_id, job_info)
     _persist_cloud_jobs()
