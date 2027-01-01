@@ -431,6 +431,15 @@ When touching an area, read its detail-skill:
   23:20:32Z → `bc7821e`). A merge gate that accepts only `APPROVED` is stricter than the rules and
   aborts valid merges.
 
+- **Pre-commit hook gate for new/changed files**: every new or changed file must end with a single
+  trailing newline and pass the repo's real pre-commit hooks before pushing — `end-of-file-fixer`,
+  `trailing-whitespace`, `ruff`/`ruff-format` (on `src/`) and `sync-agent-docs`. CI's required
+  `Pre-commit checks` job runs those hooks and fails when they modify files, so run
+  `pre-commit run --files <changed files>` (or `uvx --from pre-commit pre-commit run --files ...`)
+  locally before the push. Evidence: PR #453 head `e98dd71` failed run 53057417236 (missing EOF
+  newlines plus ruff-format), fixed at `ad8f7f5`; PR #451 changelog EOF failure 164295105925,
+  fixed at `5fa95e7` (2026-12-31/2027-01-01).
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
