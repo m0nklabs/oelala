@@ -9,6 +9,7 @@ probe timeout, and every failure is reported as unavailable.
 """
 
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -35,11 +36,13 @@ class _FakeRunpod:
         available: bool = True,
         has_endpoint: bool = True,
         endpoint_id: str | None = "ep-test",
+        endpoint_ids: list[str] | None = None,
         api_key: str | None = "test-key",
     ):
         self._available = available
         self._has_endpoint = has_endpoint
         self.default_endpoint_id = endpoint_id
+        self.endpoint_ids = list(endpoint_ids or [])
         self.api_key = api_key
 
     def is_available(self) -> bool:
@@ -237,6 +240,58 @@ def test_runpod_reachable_uses_configured_endpoint_and_timeout(monkeypatch):
     assert seen["timeout"] == 0.25
 
 
+def test_runpod_reachable_uses_configured_endpoint_list_without_default(monkeypatch):
+    seen = {}
+
+    def _fake_request(url, api_key, timeout):
+        seen["url"] = url
+        return True
+
+    monkeypatch.setattr(app_module, "_runpod_health_request", _fake_request)
+
+    client = _FakeRunpod(
+        endpoint_id=None,
+        endpoint_ids=["ep-fallback", "ep-second"],
+        has_endpoint=True,
+    )
+    assert app_module._runpod_reachable(client, 0.25) is True
+    assert seen["url"] == f"{RUNPOD_API_BASE}/ep-fallback/health"
+
+
+@pytest.mark.asyncio
+async def test_runpod_reachable_matches_real_client_health_route(monkeypatch):
+    from runpod_client import RunPodClient
+
+    monkeypatch.setenv("RUNPOD_API_KEY", "test-key-long-enough")
+    monkeypatch.setenv("RUNPOD_ENDPOINT_ID", "ep-test")
+    monkeypatch.delenv("RUNPOD_ENDPOINT_IDS", raising=False)
+    client = RunPodClient(api_key="test-key-long-enough")
+
+    seen = {}
+
+    def _fake_request(url, api_key, timeout):
+        seen["url"] = url
+        seen["api_key"] = api_key
+        return True
+
+    monkeypatch.setattr(app_module, "_runpod_health_request", _fake_request)
+    assert app_module._runpod_reachable(client, 0.5) is True
+
+    requested = {}
+
+    def _handler(request):
+        requested["url"] = str(request.url)
+        return httpx.Response(200, json={"status": "healthy"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as async_http:
+        client._http = async_http
+        health = await client.get_endpoint_health()
+
+    assert health == {"status": "healthy"}
+    assert requested["url"] == seen["url"]
+    assert seen["api_key"] == client.api_key
+
+
 @pytest.mark.parametrize(
     ("response", "expected"),
     [
@@ -246,6 +301,9 @@ def test_runpod_reachable_uses_configured_endpoint_and_timeout(monkeypatch):
         (_FakeResponse(200, {"status": "no_endpoint"}), False),
         (_FakeResponse(200, {"status": "unavailable"}), False),
         (_FakeResponse(200, {"error": "bad credentials"}), False),
+        (_FakeResponse(200, {"status": ["healthy"]}), False),
+        (_FakeResponse(200, {"status": {"state": "healthy"}}), False),
+        (_FakeResponse(200, {"status": 1}), False),
         (_FakeResponse(200, ["not", "a", "dict"]), False),
         (_FakeResponse(200, None), False),
         (_FakeResponse(200, json_error=ValueError("not json")), False),
@@ -279,6 +337,76 @@ def test_runpod_health_request_treats_transport_errors_as_unreachable(monkeypatc
         )
         is False
     )
+
+
+@pytest.mark.asyncio
+async def test_health_reuses_cached_runpod_reachability_result(monkeypatch):
+    calls = []
+
+    def _fake_get(url, *, headers, timeout):
+        calls.append(url)
+        return _FakeResponse(200, {"status": "healthy"})
+
+    monkeypatch.setattr(app_module.httpx, "get", _fake_get)
+    runpod = _FakeRunpod()
+
+    first = await _get_health(monkeypatch, runpod)
+    second = await _get_health(monkeypatch, runpod)
+
+    assert first.json()["runpod_available"] is True
+    assert second.json()["runpod_available"] is True
+    assert len(calls) == 1
+
+
+def test_runpod_probe_cache_expires(monkeypatch):
+    calls = []
+
+    def _fake_request(url, api_key, timeout):
+        calls.append(url)
+        return True
+
+    monkeypatch.setattr(app_module, "_runpod_health_request", _fake_request)
+    monkeypatch.setattr(app_module, "HEALTH_RUNPOD_CACHE_SECONDS", 0.05)
+    monkeypatch.setattr(app_module, "_runpod", _FakeRunpod())
+
+    assert app_module._runpod_probe_once() is True
+    assert app_module._runpod_probe_once() is True
+    assert len(calls) == 1
+
+    time.sleep(0.1)
+    assert app_module._runpod_probe_once() is True
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_health_probe_cache_does_not_leak_across_clients(monkeypatch):
+    monkeypatch.setattr(
+        app_module.httpx,
+        "get",
+        lambda url, *, headers, timeout: _FakeResponse(200, {"status": "healthy"}),
+    )
+    first = await _get_health(monkeypatch, _FakeRunpod())
+    assert first.json()["runpod_available"] is True
+
+    monkeypatch.setattr(
+        app_module.httpx,
+        "get",
+        lambda url, *, headers, timeout: _FakeResponse(401, {"error": "unauthorized"}),
+    )
+    second = await _get_health(monkeypatch, _FakeRunpod())
+    assert second.json()["runpod_available"] is False
+
+
+def test_runpod_probe_clears_state_after_probe_exception(monkeypatch):
+    class _BrokenRunpod:
+        def is_available(self) -> bool:
+            raise RuntimeError("RunPod probe exploded")
+
+    monkeypatch.setattr(app_module, "_runpod", _BrokenRunpod())
+
+    assert app_module._runpod_probe_once() is False
+    assert app_module._runpod_probe_state.inflight is False
+    assert app_module._runpod_probe_state.workers == 0
 
 
 @pytest.mark.asyncio
