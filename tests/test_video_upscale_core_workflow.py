@@ -150,6 +150,17 @@ def test_removed_quality_preset_falls_back_to_default_pipeline():
     )
 
 
+def test_upscale_models_endpoint_does_not_advertise_quality():
+    from fastapi.testclient import TestClient
+
+    from app import app
+
+    response = TestClient(app).get("/upscale/models")
+
+    assert response.status_code == 200
+    assert set(response.json()["presets"]) == {"fast", "balanced"}
+
+
 @pytest.mark.asyncio
 async def test_execute_queues_workflow_and_keeps_meta():
     client = MagicMock()
