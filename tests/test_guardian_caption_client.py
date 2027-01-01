@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 import guardian_client
@@ -246,6 +247,23 @@ def test_caption_never_logs_guardian_api_key(monkeypatch, tmp_path, caplog):
     assert "HTTP 500" in str(raised.value)
     assert _SECRET not in str(raised.value)
     assert _SECRET not in caplog.text
+
+
+def test_caption_client_wraps_other_httpx_transport_errors(monkeypatch, tmp_path, caplog):
+    _configure_guardian_env(monkeypatch, tmp_path)
+    _patch_vram(monkeypatch)
+    caplog.set_level(logging.DEBUG)
+    transport = _GuardianHTTPTransport().install(monkeypatch)
+    request = httpx.Request("POST", f"{_GUARDIAN_BASE}/v1/chat/completions")
+    transport.queued.append(httpx.RemoteProtocolError("connection reset", request=request))
+
+    client = GuardianCaptionClient()
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(client.caption_image(image_data=_PNG_B64, mode="brief"))
+    assert "Guardian vision request failed" in str(raised.value)
+    assert isinstance(raised.value.__cause__, httpx.HTTPError)
+    assert _SECRET not in caplog.text
+    assert _SECRET not in str(raised.value)
 
 
 def test_caption_client_retries_guardian_loading_gateway(monkeypatch, tmp_path):

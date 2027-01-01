@@ -479,6 +479,11 @@ class GuardianCaptionClient:
                 raise RuntimeError("Guardian is not reachable") from error
             except httpx.TimeoutException as error:
                 raise RuntimeError("Guardian vision request timed out") from error
+            except httpx.HTTPError as error:
+                logger.warning(
+                    "⚠️ Guardian vision request failed: %s", type(error).__name__
+                )
+                raise RuntimeError("Guardian vision request failed") from error
 
             if response.status_code in (502, 503, 504) and attempt < (
                 self.max_retries - 1
