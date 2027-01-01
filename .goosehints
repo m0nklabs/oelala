@@ -516,6 +516,18 @@ When touching an area, read its detail-skill:
   Note the truthful auth split: only `POST /v2/generate` requires JWT Bearer; `GET /v2/adapters`
   and `POST /v2/estimate` are public. Evidence: issue #474, PR #475.
 
+- **V2 module identity for test patching**: the app imports the V2 router as
+  `src.backend.generation.v2_api`, while tests often import `generation.v2_api`; these are
+  distinct module objects with separate globals. App-level V2 tests must patch `_router`/
+  `_registry` on `src.backend.generation.v2_api`, or the endpoints still see the uninitialized
+  globals and return 503. Evidence: PR #481, issue #480.
+
+- **Starlette unhandled-500 request-ID header**: Starlette 1.10 `ServerErrorMiddleware`
+  (outermost; same in 1.11.2) runs the `Exception` handler outside the user middleware stack,
+  so unhandled 500 responses bypass the `X-Request-ID` middleware. Set the header inside the
+  handler itself; tests need `TestClient(..., raise_server_exceptions=False)` to inspect that
+  response. Evidence: PR #481, issue #480.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
