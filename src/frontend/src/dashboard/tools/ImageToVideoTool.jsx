@@ -705,6 +705,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
 
   // Select an image from My Creations (called by MyMediaTool in output panel)
   const selectCreation = useCallback(async (item) => {
+    if (!item) return
     setSelectedCreation(item)
     setError('')
 
@@ -713,6 +714,7 @@ export default function ImageToVideoTool({ onOutput, onRefreshHistory: _onRefres
       // Use getMediaUrl to handle both signed URLs and relative paths
       const imageUrl = getMediaUrl(item.url, item.signed_url)
       const response = await apiFetch(imageUrl)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const blob = await response.blob()
       const filename = sanitizeFilename(item.filename || item.url.split('/').pop())
       const fileObj = new File([blob], filename, { type: blob.type || 'image/png' })
