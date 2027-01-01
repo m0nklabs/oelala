@@ -545,6 +545,15 @@ When touching an area, read its detail-skill:
   handler itself; tests need `TestClient(..., raise_server_exceptions=False)` to inspect that
   response. Evidence: PR #481, issue #480.
 
+- **Local ComfyUI core video nodes**: local ComfyUI 0.47 has no VideoHelperSuite, so local
+  video workflows must use core `LoadVideo`/`GetVideoComponents`/`CreateVideo`/`SaveVideo`
+  (with `UpscaleModelLoader`/`ImageUpscaleWithModel` for upscale). `SaveVideo` writes its mp4
+  under the history `images` key, so output trackers (job resolver and progress-monitor
+  auto-upload) must classify `images` entries by video extension; its V3 dynamic combo inputs
+  use dotted API-prompt keys (`format`, `format.codec`, `format.codec.encoding`,
+  `format.codec.encoding.crf`). Upscale model filenames in `UPSCALE_MODELS` must match the
+  installed `models/upscale_models` files. Evidence: issue #486.
+
 - **LoRA registry additions and the model catalog**: a new `docs/lora_registry.yaml` entry is
   YAML-only for the runtime (`/loras/registry` reads the registry directly; refresh with
   `POST /api/loras/refresh` or wait out the 300 s `lora_cache` TTL). The catalog also carries
@@ -557,6 +566,17 @@ When touching an area, read its detail-skill:
   LoRA mirror (`m0nk111/oelala-loras`) have no target subdirectory: merge them by basename into
   the existing LoRA entry and skip unmatched files — never pass a slash-less key to
   `classify()`. Evidence: issues #485/#495, PR #489.
+
+- **Gallery media_id UUID guard**: every gallery route taking `{media_id}` (`GET /{media_id}`,
+  `/{media_id}/workflow`, `/{media_id}/file`, `POST /{media_id}/like`, `DELETE /{media_id}`)
+  validates the id through the shared `validate_media_id` dependency (`src/backend/gallery_api.py`)
+  before any Supabase call, returns `404 {"detail": "Media not found"}` for non-UUIDs and
+  canonicalizes valid UUIDs. Without the guard, malformed paths (e.g. external-scanner
+  `GET /api/gallery/publish`) reach PostgREST as `published_media.id = 'publish'` (a uuid column)
+  and log a 500 `22P02` traceback. FastAPI matches routes in definition order:
+  `/users/{user_id}` is declared before `/{media_id}/file`, so `/api/gallery/users/file` hits the
+  user endpoint, not `media_id="users"`; new `{media_id}` routes must reuse the dependency.
+  Evidence: issue #488.
 
 ## Maintenance
 

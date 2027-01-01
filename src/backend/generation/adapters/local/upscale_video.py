@@ -1,7 +1,8 @@
 """
-Video Upscale adapter — SeedVR2, RealESRGAN, or Lanczos via ComfyUI.
+Video Upscale adapter — Lanczos, RealESRGAN, or SeedVR2 via ComfyUI.
 
-Multiple preset modes: fast (lanczos), balanced (RealESRGAN), quality (SeedVR2).
+Multiple preset modes: fast (lanczos fallback), balanced (RealESRGAN),
+quality (SeedVR2 — graph not wired to the core SeedVR2 nodes yet, see #490).
 """
 
 from __future__ import annotations
@@ -32,11 +33,21 @@ UPSCALE_CREDITS = {
     "bicubic": 2,
 }
 
-# Model file mapping for UpscaleModelLoader
+# Model file mapping for UpscaleModelLoader. These names must match files in
+# ComfyUI/models/upscale_models on the local server.
 UPSCALE_MODELS = {
-    "realesrgan": "realesrgan-x4plus.pth",
+    "realesrgan": "RealESRGAN_x4plus.pth",
     "seedvr2": "seedvr2.pth",
 }
+DEFAULT_UPSCALE_MODEL = "RealESRGAN_x4plus.pth"
+
+# SeedVR2 has its own core graph (comfy_extras/nodes_seedvr.py); the quality
+# preset is not wired to it yet, so fail fast instead of queueing a prompt that
+# ComfyUI would reject (tracked in issue #490).
+SEEDVR2_UNAVAILABLE_MESSAGE = (
+    "The quality/SeedVR2 video upscale preset is not available yet; "
+    "use the fast or balanced preset."
+)
 
 
 class VideoUpscaleAdapter(GenerationAdapter):
@@ -46,7 +57,7 @@ class VideoUpscaleAdapter(GenerationAdapter):
     Presets override model selection:
     - fast: Lanczos (2 credits)
     - balanced: RealESRGAN (5 credits)
-    - quality: SeedVR2 with tiled VAE + BlockSwap (10 credits)
+    - quality: SeedVR2 (10 credits) — not wired yet, fails before queueing
     """
 
     name = "local-upscale-video"
@@ -81,12 +92,21 @@ class VideoUpscaleAdapter(GenerationAdapter):
 
     def build_workflow(self, req: GenerationRequest) -> dict:
         """
-        Build a real ComfyUI video upscale workflow.
+        Build a ComfyUI video upscale workflow from core nodes only.
 
-        Pipeline: VHS_LoadVideo → UpscaleModelLoader → ImageUpscaleWithModel → VHS_VideoCombine
+        Pipeline:
+        LoadVideo → GetVideoComponents → ImageUpscaleWithModel
+        (after UpscaleModelLoader) → CreateVideo → SaveVideo.
+
+        Local ComfyUI 0.47 has no VideoHelperSuite custom nodes, so the graph
+        must not use VHS_LoadVideo/VHS_VideoCombine. GetVideoComponents output
+        2 (fps) and output 1 (audio) are wired into CreateVideo so the output
+        keeps the source pacing and soundtrack; SaveVideo re-encodes the mp4
+        as h264 at CRF 19 (ComfyUI V3 dotted dynamic-input keys), preserving
+        the old mp4/h264 semantics.
         """
         model = self._resolve_model(req)
-        model_file = UPSCALE_MODELS.get(model, "realesrgan-x4plus.pth")
+        model_file = UPSCALE_MODELS.get(model, DEFAULT_UPSCALE_MODEL)
 
         # video_name should already be a ComfyUI filename (uploaded by router)
         video_name = req.input_video or ""
@@ -95,44 +115,42 @@ class VideoUpscaleAdapter(GenerationAdapter):
 
         return {
             "1": {
-                "inputs": {
-                    "video": video_name,
-                    "force_rate": 0,
-                    "force_size": "Disabled",
-                    "custom_width": 0,
-                    "custom_height": 0,
-                    "frame_load_cap": 0,
-                    "skip_first_frames": 0,
-                    "select_every_nth": 1,
-                },
-                "class_type": "VHS_LoadVideo",
+                "inputs": {"file": video_name},
+                "class_type": "LoadVideo",
             },
             "2": {
-                "inputs": {
-                    "model_name": model_file,
-                },
-                "class_type": "UpscaleModelLoader",
+                "inputs": {"video": ["1", 0]},
+                "class_type": "GetVideoComponents",
             },
             "3": {
-                "inputs": {
-                    "upscale_model": ["2", 0],
-                    "image": ["1", 0],
-                },
-                "class_type": "ImageUpscaleWithModel",
+                "inputs": {"model_name": model_file},
+                "class_type": "UpscaleModelLoader",
             },
             "4": {
                 "inputs": {
-                    "frame_rate": ["1", 2],
-                    "loop_count": 0,
-                    "filename_prefix": prefix,
-                    "format": "video/h264-mp4",
-                    "pix_fmt": "yuv420p",
-                    "crf": 19,
-                    "save_metadata": True,
-                    "images": ["3", 0],
-                    "audio": ["1", 1],
+                    "upscale_model": ["3", 0],
+                    "image": ["2", 0],
                 },
-                "class_type": "VHS_VideoCombine",
+                "class_type": "ImageUpscaleWithModel",
+            },
+            "5": {
+                "inputs": {
+                    "images": ["4", 0],
+                    "fps": ["2", 2],
+                    "audio": ["2", 1],
+                },
+                "class_type": "CreateVideo",
+            },
+            "6": {
+                "inputs": {
+                    "video": ["5", 0],
+                    "filename_prefix": prefix,
+                    "format": "mp4",
+                    "format.codec": "h264",
+                    "format.codec.encoding": "re-encode",
+                    "format.codec.encoding.crf": 19,
+                },
+                "class_type": "SaveVideo",
             },
         }
 
@@ -153,9 +171,18 @@ class VideoUpscaleAdapter(GenerationAdapter):
 
         client = self._get_comfyui()
         model = self._resolve_model(req)
+        if model == "seedvr2":
+            raise ValueError(SEEDVR2_UNAVAILABLE_MESSAGE)
 
         workflow = self.build_workflow(req)
-        prompt_id = await asyncio.to_thread(client.queue_prompt, workflow)
+        try:
+            prompt_id = await asyncio.to_thread(
+                client.queue_prompt, workflow, raise_on_error=True
+            )
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"Failed to queue video upscale workflow: {exc}"
+            ) from exc
         if not prompt_id:
             raise RuntimeError("Failed to queue video upscale workflow")
 
