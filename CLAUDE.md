@@ -599,6 +599,15 @@ When touching an area, read its detail-skill:
   on 3.14: stdio framing regressions should assert the server survives and keeps serving rather
   than one version-specific error code. Evidence: issue #501, PR #502 (`tests/test_mcp_server.py`).
 
+- **MCP protocol advertisement and JSON-RPC ids (PR #502, issue #501):** advertise only protocol
+  revisions whose required JSON-RPC features are implemented — 2025-06-18 removed JSON-RPC
+  batching, so do not advertise 2025-03-26 / 2024-11-05 unless batch dispatch is implemented (an
+  advertised older revision that receives a batch array must otherwise answer `-32600`). Validate
+  the JSON-RPC `id` before dispatch: string, number and null are allowed; boolean (an `int`
+  subclass in Python), object, array and non-finite float (`NaN`/`Infinity`) must return `-32600`
+  with `id: null`. Evidence: issue #501, PR #502 (`mcp-server/oelala_mcp/server.py`, tests in
+  `tests/test_mcp_server.py`).
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
