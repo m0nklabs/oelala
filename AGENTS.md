@@ -440,6 +440,22 @@ When touching an area, read its detail-skill:
   newlines plus ruff-format), fixed at `ad8f7f5`; PR #451 changelog EOF failure 164295105925,
   fixed at `5fa95e7` (2026-12-31/2027-01-01).
 
+- **Health tunables must resolve at call time**: env-derived tunables must not be bound into
+  function default arguments or frozen constants. Resolve inside the call with
+  parse/validate/clamp (`_bounded_positive_int_env`), fall back to the module constant for
+  empty/non-int/non-positive values, keep an explicit override (`max_workers`), and pin
+  call-time + env-change behaviour with a pre-fix-failing test. Evidence: issue #362, PR #461
+  (`da3df2df`); `HEALTH_PROBE_MAX_WORKERS` was bound as a `_ProbeState.run()` default at import,
+  so changing the env between calls had no effect.
+
+- **V2 local-job webhook claims live for the job's resolvable lifetime**: local V2 jobs are
+  tracked by `track_v2_local_job` and terminalized in `_resolve_local_job_result`;
+  `ws_manager.register_job` is only called by the inpaint endpoint, so webhook emission cannot
+  depend on `ws_manager`. At-most-once claims must be keyed by job and retained while the job's
+  result remains resolvable — released when the local result cache entry is discarded or a
+  cancelled job has no cached result, never count-evicted (10k other claims could evict a key and
+  allow a duplicate terminal event). Evidence: issue #462, PR #463 (`12d2c3d`).
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
