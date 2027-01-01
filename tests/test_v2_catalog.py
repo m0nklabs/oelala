@@ -616,6 +616,30 @@ def test_lora_empty_registry_base_model_keeps_inventory_family(
     assert lora["deprecated"] is False
 
 
+def test_lora_scanner_family_kept_without_inventory(catalog_env, monkeypatch):
+    client, _registry, catalog = catalog_env
+    meta = _make_registry_meta("Scan Family LoRA", base_model="")
+    registry = {"custom/scan_only.safetensors": meta}
+    installed = _make_scanned_lora(
+        filename="scan_only.safetensors",
+        path="custom/scan_only.safetensors",
+        name="Scan Family LoRA",
+        base_model="sdxl",
+        category="custom",
+        registry=meta,
+    )
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_scanned_loras", lambda: [installed])
+
+    data = _catalog(client, role="loras", family="sdxl")
+    assert data["counts"] == {"adapters": 0, "loras": 1, "inventory": 0}
+    lora = data["loras"][0]
+    assert lora["path"] == "custom/scan_only.safetensors"
+    assert lora["base_model"] == "sdxl"
+    assert lora["installed"] is True
+    assert lora["has_registry"] is True
+
+
 def test_lora_empty_registry_display_name_keeps_fallback(catalog_env, monkeypatch):
     client, _registry, catalog = catalog_env
     registry = {

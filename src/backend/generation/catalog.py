@@ -731,6 +731,8 @@ def _build_loras(
         inventory_entry = inventory_by_basename.get(filename)
         if inventory_entry is None and registry_key:
             inventory_entry = inventory_by_basename.get(registry_key.rsplit("/", 1)[-1])
+        if not base_model and scanned_lora is not None:
+            base_model = scanned_lora.base_model or ""
         if not base_model and inventory_entry is not None:
             inventory_base = str(inventory_entry.get("base_model") or "")
             if inventory_base and inventory_base != "unknown":
