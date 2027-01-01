@@ -895,8 +895,8 @@ def test_request_streams_and_stops_once_budget_is_exceeded(make_server, mcp):
 
     chunks = [
         b'{"adapters": [',
-        b'{"name": "stream-adapter", "model_family": "x", "supported_ops": ["generate"], '
-        b'"input_types": ["text"], "output_type": "image", "compute": "local", '
+        b'{"name": "stream-adapter", "model_family": "x", "supported_ops": ["generate"], ',
+        b'"input_types": ["text"], "output_type": "image", "compute": "local", ',
         b'"lora_format": "none"}',
         b'], "count": 1}',
     ]
@@ -1466,6 +1466,49 @@ def test_serve_stdio_newline_framing_in_process(make_server, mcp):
     assert {tool["name"] for tool in second["result"]["tools"]} == EXPECTED_TOOL_NAMES
 
 
+def test_serve_stdio_survives_deep_json_and_long_integer_frames(make_server, mcp):
+    harness = make_server()
+    deep_nesting = ("[" * 5000 + "]" * 5000).encode("utf-8") + b"\n"
+    long_integer = (
+        b'{"jsonrpc":"2.0","id":1,"method":"ping","x":' + b"9" * 5000 + b"}\n"
+    )
+    ping = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}).encode() + b"\n"
+    stdin = io.BytesIO(deep_nesting + long_integer + ping)
+    stdout = io.BytesIO()
+    assert mcp.serve_stdio(harness.server, stdin=stdin, stdout=stdout) == 0
+    responses = [json.loads(line) for line in stdout.getvalue().decode("utf-8").splitlines()]
+    assert len(responses) == 3
+    assert responses[0]["id"] is None
+    # Deep nesting raises RecursionError on some CPython versions (CI 3.12) and parses
+    # into a JSON list on others (3.14); either way it must not kill the loop.
+    assert responses[0]["jsonrpc"] == "2.0"
+    assert responses[0]["error"]["code"] in (-32700, -32600)
+    assert responses[1]["id"] is None
+    assert responses[1]["error"]["code"] == -32700
+    assert responses[2] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+def test_serve_stdio_turns_recursion_error_into_parse_error(make_server, mcp, monkeypatch):
+    harness = make_server()
+    real_loads = json.loads
+
+    def guarded_loads(raw, *args, **kwargs):
+        if raw == '"TRIGGER_RECURSION"':
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(raw, *args, **kwargs)
+
+    monkeypatch.setattr(mcp.json, "loads", guarded_loads)
+    ping = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}).encode() + b"\n"
+    stdin = io.BytesIO(b'"TRIGGER_RECURSION"\n' + ping)
+    stdout = io.BytesIO()
+    assert mcp.serve_stdio(harness.server, stdin=stdin, stdout=stdout) == 0
+    responses = [json.loads(line) for line in stdout.getvalue().decode("utf-8").splitlines()]
+    assert len(responses) == 2
+    assert responses[0]["id"] is None
+    assert responses[0]["error"]["code"] == -32700
+    assert responses[1] == {"jsonrpc": "2.0", "id": 7, "result": {}}
+
+
 def _run_stdio_server(docs_root, payload_text, env_overrides=None, extra_args=None, cwd=None):
     env = {
         "PATH": os.environ.get("PATH", ""),
@@ -1474,6 +1517,21 @@ def _run_stdio_server(docs_root, payload_text, env_overrides=None, extra_args=No
         "OELALA_MCP_LOG_LEVEL": "WARNING",
         "PYTHONIOENCODING": "utf-8",
     }
+    # Keep the runtime library paths: setup-python on CI finds libpython only via
+    # LD_LIBRARY_PATH, so a stripped env makes sys.executable fail to start there.
+    for key in (
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "PYTHONHOME",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ):
+        if key in os.environ:
+            env[key] = os.environ[key]
     if env_overrides:
         env.update(env_overrides)
     args = extra_args or [str(SERVER_PATH)]

@@ -1581,7 +1581,9 @@ def serve_stdio(
             continue
         try:
             message = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            # JSONDecodeError is a ValueError; Python 3.11+ also raises ValueError for
+            # integer literals above the digit limit and RecursionError for deep nesting.
             _write_response(
                 output_stream, _error_response(None, -32700, "Parse error: invalid JSON")
             )
