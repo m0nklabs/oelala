@@ -5869,6 +5869,8 @@ _INLINE_CODE_FLAGS = {
     "php": {"-r"},
     "lua": {"-e"},
 }
+#: Families that accept more than one inline-code option; later arguments stay argv.
+_REPEATABLE_INLINE_FAMILIES = frozenset({"perl", "ruby", "lua"})
 #: Interpreter flags that take a separate value worth matching (include paths, options).
 _INTERPRETER_VALUE_FLAGS = {
     "shell": {"-o", "--rcfile", "--init-file"},
@@ -5945,6 +5947,8 @@ def _interpreter_executed_tokens(
     inline_flags = _INLINE_CODE_FLAGS[family]
     value_flags = _INTERPRETER_VALUE_FLAGS[family]
     script_flags = _SCRIPT_FLAGS.get(family, set())
+    repeatable_inline = family in _REPEATABLE_INLINE_FAMILIES
+    saw_inline = False
     i = index + 1
     while i < len(argv):
         token = argv[i]
@@ -5956,12 +5960,21 @@ def _interpreter_executed_tokens(
         if token in inline_flags:
             if i + 1 < len(argv):
                 tokens.append(argv[i + 1])
+            saw_inline = True
+            if repeatable_inline:
+                i += 2
+                continue
             return tokens
         flag, separator, attached = token.partition("=")
         if separator and flag in inline_flags:
             tokens.append(attached)
+            saw_inline = True
+            if repeatable_inline:
+                i += 1
+                continue
             return tokens
         # Short inline flags accept attached code (`python3 -cexec(...)`, `perl -e'...'`).
+        attached_inline = False
         for inline_flag in inline_flags:
             if (
                 not inline_flag.startswith("--")
@@ -5969,13 +5982,29 @@ def _interpreter_executed_tokens(
                 and len(token) > len(inline_flag)
             ):
                 tokens.append(token[len(inline_flag) :])
-                return tokens
+                attached_inline = True
+                break
+        if attached_inline:
+            saw_inline = True
+            if repeatable_inline:
+                i += 1
+                continue
+            return tokens
         if flag in script_flags:
             if separator:
                 tokens.append(_cmdline_path(attached, cwd))
             elif i + 1 < len(argv):
                 tokens.append(_cmdline_path(argv[i + 1], cwd))
             return tokens
+        # Short script flags accept an attached filename (`php -f/srv/old/script.php`).
+        for script_flag in script_flags:
+            if (
+                not script_flag.startswith("--")
+                and token.startswith(script_flag)
+                and len(token) > len(script_flag)
+            ):
+                tokens.append(_cmdline_path(token[len(script_flag) :], cwd))
+                return tokens
         if family == "python" and flag == "-m":
             return tokens  # a module name is not a filesystem path
         if flag in value_flags:
@@ -5997,7 +6026,7 @@ def _interpreter_executed_tokens(
                 tokens.append(_cmdline_path(token[len(value_flag) :], cwd))
                 break
         i += 1
-    if i < len(argv):
+    if i < len(argv) and not saw_inline:
         tokens.append(_cmdline_path(argv[i], cwd))
     return tokens
 
@@ -6102,18 +6131,21 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
         # audit with `"$@"`. What the ancestor *executes* — its program, the script an interpreter
         # runs, or inline code — is still checked: a supervisor running `/srv/old/supervisor.py`
         # from another directory is an independent dependency (#355).
-        if int(entry.name) in CMDLINE_EXEMPT_PIDS and not _ancestor_executes_path(
-            argv, cwd, needle
-        ):
+        # For an ancestor that executes the path through an attached option token
+        # (`php -f/srv/old/script.php`) the cmdline boundary check sees no path separator, so the
+        # execution detection is authoritative there.
+        if int(entry.name) in CMDLINE_EXEMPT_PIDS:
+            if not _ancestor_executes_path(argv, cwd, needle):
+                continue
+        elif not _matches(cmdline, needle):
             continue
-        if _matches(cmdline, needle):
-            hits.append(
-                {
-                    "file": f"{root}/{entry.name}/cmdline",
-                    "line": 0,
-                    "text": cmdline.strip()[:200],
-                }
-            )
+        hits.append(
+            {
+                "file": f"{root}/{entry.name}/cmdline",
+                "line": 0,
+                "text": cmdline.strip()[:200],
+            }
+        )
     if unreadable:
         hits.append(
             {

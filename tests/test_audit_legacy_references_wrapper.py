@@ -139,6 +139,50 @@ def test_attached_python_inline_code_is_still_reported(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_repeated_perl_inline_code_is_still_reported(tmp_path):
+    """Perl accepts several `-e` options; the second one is not an argument to ignore."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["perl", "-e", "1;", "-e", f"do '{NEEDLE}/supervisor.pl';"],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_attached_repeated_ruby_inline_code_is_still_reported(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path,
+        ["ruby", "-e'1;'", f"-e'load \"{NEEDLE}/supervisor.rb\"'"],
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
+def test_an_argument_after_perl_inline_code_is_not_a_script(tmp_path):
+    """`perl -e code /srv/old` passes the path as @ARGV to an inline wrapper; it is not executed."""
+    proc = _ancestor_proc(
+        tmp_path,
+        [
+            "perl",
+            "-e",
+            'system("python3 scripts/audit_legacy_references.py", @ARGV)',
+            "--",
+            NEEDLE,
+        ],
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_attached_php_script_flag_is_still_reported(tmp_path):
+    """PHP accepts the script filename glued to `-f`: `php -f/srv/old/supervisor.php`."""
+    proc = _ancestor_proc(
+        tmp_path, ["php", f"-f{NEEDLE}/supervisor.php"]
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
 def test_a_script_execution_inside_the_tree_behind_timeout_is_still_reported(tmp_path):
     proc = _ancestor_proc(
         tmp_path, ["timeout", "600", "python3", f"{NEEDLE}/supervisor.py"]
