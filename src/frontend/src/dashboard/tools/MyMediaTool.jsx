@@ -290,6 +290,9 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
   const [selectedItems, setSelectedItems] = useState(new Set())
   const [selectedKeys, setSelectedKeys] = useState(new Set())
   const multiPick = selectionMode && multiSelect && typeof onSelectItems === 'function'
+  // Single-select picker mode: the host wants one item via onSelectItem, never
+  // the internal browsing multi-selection.
+  const singlePick = selectionMode && !multiPick && !!onSelectItem
   const [lastClickedIndex, setLastClickedIndex] = useState(null)
   const [deleting, setDeleting] = useState(false)
   const [showMetadata, setShowMetadata] = useState(false)
@@ -309,10 +312,22 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
     return saved && ['all', 'video', 'image', 'audio', 'prompts'].includes(saved) ? saved : 'all'
   }) // 'all', 'video', 'image', 'audio', 'prompts' — internal state from dropdown
 
-  // Keep a picker pinned to its prop when the parent switches the requested kind.
+  // Keep a picker pinned to its prop when the parent switches the requested kind;
+  // remember the browsing filter so leaving picker mode restores it.
+  const browsingFilterRef = useRef(null)
   useEffect(() => {
-    if (selectionMode && filterProp !== undefined) setFilter(filterProp)
-  }, [selectionMode, filterProp])
+    if (selectionMode) {
+      if (filterProp === undefined) return
+      if (browsingFilterRef.current === null) browsingFilterRef.current = filter
+      setFilter(filterProp)
+      return
+    }
+    if (browsingFilterRef.current !== null) {
+      const previous = browsingFilterRef.current
+      browsingFilterRef.current = null
+      setFilter(previous)
+    }
+  }, [selectionMode, filterProp, filter])
 
   const [currentFolder, setCurrentFolder] = useState('/')
   const [showMoveModal, setShowMoveModal] = useState(false)
@@ -775,6 +790,11 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
     // If clicking checkbox area, toggle selection
     if (e.target.closest('.select-checkbox')) {
       e.stopPropagation()
+      if (singlePick) {
+        const item = sortedMediaList[idx]
+        if (item) onSelectItem(item)
+        return
+      }
       toggleSelection(idx, e)
       return
     }
@@ -1726,7 +1746,7 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
               className="sort-select"
               value={filter}
               aria-label="Media type"
-              disabled={multiPick}
+              disabled={selectionMode}
               onChange={(e) => {
                 setFilter(e.target.value)
                 localStorage.setItem('oelala_media_type_filter', e.target.value)
@@ -2488,6 +2508,10 @@ export default function MyMediaTool({ filter: filterProp, selectionMode = false,
                 className="select-checkbox"
                 onClick={(e) => {
                   if (multiPick) toggleKeySelection(item, e)
+                  else if (singlePick) {
+                    e.stopPropagation()
+                    onSelectItem(item)
+                  }
                   else toggleSelection(idx, e)
                 }}
               >

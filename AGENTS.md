@@ -377,6 +377,18 @@ When touching an area, read its detail-skill:
     60,000-line/5.1 MB scan went from 717,360 `re.search`/359,280 `re.escape` to 0/6 with
     12 `re.compile`, min 3.196 s → 0.614 s (plain needle; 2.914 s → 0.557 s for a symlink alias).
     Evidence: issues #334, #351, PRs #433, #471, 2026-12-31/2027-01-01.
+  - **MyMedia single-select picker click targets**: every click target on a media card —
+    the card body and the hover `.select-checkbox` overlay — must select through the
+    picker callback (`onSelectItem`) when in single-select picker mode (`selectionMode` +
+    `onSelectItem`, without `multiPick`); the checkbox must never fall back to the
+    internal browsing `toggleSelection`, which marked the card visually and swallowed
+    the click. Picker mode locks the media-type dropdown to the `filter` prop and
+    restores the browsing filter when the picker closes. In Dashboard, the output panel
+    must keep the I2V creations picker visible while `i2vCreationsMode` is active (an
+    active `output` used to replace MyMediaTool), pass `filter="image"` while picking,
+    and keep `onCreationsModeChange` a stable `useCallback` because ImageToVideoTool's
+    effect re-runs on identity changes. `selectCreation` must check `response.ok` before
+    using the fetched blob. Evidence: issue #487.
   - **Shared-inode reclaim attribution**: `report_model_usage.classify` exposes `nlink` and
     `shared_with` on hard-linked entries and gives `reclaimable == allocated` only to a
     lone-link unreferenced inode; shared links stay `reclaimable: 0` (deleting one frees
