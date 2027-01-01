@@ -82,10 +82,186 @@ export interface WaitOptions {
 
 /** Client configuration */
 export interface OelalaClientConfig {
-  /** Your Oelala API key (starts with oelala_) */
-  apiKey: string;
+  /** Oelala API key (starts with `oelala_`) — authenticates `GET /api/v1/credits` and the v1 stubs; not used for V2 */
+  apiKey?: string;
+  /** Supabase JWT bearer token — sent as `Authorization: Bearer <token>` on every V2 request */
+  accessToken?: string;
   /** API base URL (default: https://api.oelala.xyz) */
   baseUrl?: string;
   /** Request timeout in ms (default: 30000) */
   timeout?: number;
+}
+
+// ── V2 Generation API Types ───────────────────────────────────────
+
+/** V2 operation (what the adapter does to the input) */
+export type V2Operation =
+  | "generate"
+  | "transform"
+  | "edit"
+  | "upscale"
+  | "interpolate"
+  | "swap"
+  | "caption"
+  | "lipsync"
+  | "inpaint";
+
+/** V2 media type */
+export type V2MediaType = "image" | "video" | "audio" | "text";
+
+/** Where a V2 adapter runs */
+export type V2ComputeTarget = "local" | "cloud" | "auto";
+
+/** LoRA weight format a V2 adapter expects */
+export type V2LoraFormat = "none" | "single" | "dual";
+
+/** A single LoRA in a V2 generation request stack */
+export interface V2LoraStackItem {
+  name: string;
+  strength?: number;
+  /** High-noise variant name for dual-stage stacks */
+  high?: string;
+  /** Low-noise variant name for dual-stage stacks */
+  low?: string;
+}
+
+/**
+ * Request body for `POST /v2/generate` and `POST /v2/estimate`.
+ *
+ * Mirrors the runtime `GenerationRequest`: `operation` and `target_type` are
+ * required, every other field falls back to the backend default when omitted.
+ * `user_id` is absent on purpose — the backend sets it from the bearer token.
+ */
+export interface V2GenerationRequest {
+  operation: V2Operation;
+  target_type: V2MediaType;
+  prompt?: string;
+  negative_prompt?: string;
+  seed?: number;
+  steps?: number;
+  cfg?: number;
+  width?: number;
+  height?: number;
+  frames?: number;
+  fps?: number;
+  resolution?: string;
+  aspect_ratio?: string;
+  megapixels?: number;
+  sampler?: string;
+  scheduler?: string;
+  loras?: V2LoraStackItem[];
+  lightning?: boolean;
+  quality_mode?: string;
+  model_variant?: string;
+  denoise?: number;
+  strength?: number;
+  /** Base64 or data-URI encoded input images */
+  input_images?: string[];
+  input_video?: string;
+  input_videos?: string[];
+  input_audio?: string;
+  input_audios?: string[];
+  guide_image?: string;
+  adapter_hint?: string;
+  instruction?: string;
+  checkpoint?: string;
+  edit_model?: string;
+  audio_prompt?: string;
+  face_id?: boolean;
+  face_detailer?: boolean;
+  face_restore?: boolean;
+  face_id_weight?: number;
+  input_mask?: string;
+  feathering?: number;
+  face_indices?: string;
+  audio_mode?: string;
+  voice?: string;
+  audio_style?: string;
+  duration?: number;
+  speed?: number;
+  pitch?: number;
+  voice_sample_path?: string;
+  lips_expression?: number;
+  inference_steps?: number;
+  v2v_mode?: string;
+  preserve_motion?: boolean;
+  upscale_model?: string;
+  upscale_scale?: number;
+  face_enhance?: boolean;
+  upscale_preset?: string;
+  interpolation_mode?: string;
+  target_fps?: number;
+  multiplier?: number;
+  caption_mode?: string;
+  detail_level?: number;
+  include_negative?: boolean;
+  include_motion?: boolean;
+  frame_interval?: number;
+  max_frames?: number;
+}
+
+/** Result of `POST /v2/generate` (mirrors runtime `GenerationResult`) */
+export interface V2GenerationResult {
+  prompt_id: string;
+  status: string;
+  compute_target: V2ComputeTarget;
+  credits_used: number;
+  runpod_job_id?: string | null;
+  adapter_name: string;
+  meta: Record<string, unknown>;
+}
+
+/** Constraints advertised by a V2 adapter (mirrors runtime `AdapterConstraints`) */
+export interface V2AdapterConstraints {
+  max_width: number;
+  max_height: number;
+  min_width: number;
+  min_height: number;
+  max_frames: number | null;
+  resolution_step: number;
+  resolution_presets: string[];
+  aspect_ratios: string[];
+  min_steps: number;
+  max_steps: number;
+  default_steps: number;
+  default_cfg: number;
+  supported_samplers: string[];
+  supported_schedulers: string[];
+  max_loras: number;
+  supports_lightning: boolean;
+  supports_negative_prompt: boolean;
+  max_input_images: number;
+  max_input_videos: number;
+  max_input_audios: number;
+  max_total_inputs: number | null;
+  max_total_input_bytes: number | null;
+  supports_reference_lists: boolean;
+  requires_visual_reference: boolean;
+  allowed_fps: number[];
+  max_duration_seconds: number | null;
+}
+
+/** Metadata for one registered V2 adapter */
+export interface V2AdapterInfo {
+  name: string;
+  model_family: string;
+  supported_ops: V2Operation[];
+  input_types: V2MediaType[];
+  output_type: V2MediaType;
+  compute: V2ComputeTarget;
+  lora_format: V2LoraFormat;
+  constraints: V2AdapterConstraints;
+}
+
+/** Response from `GET /v2/adapters` */
+export interface V2AdaptersResponse {
+  adapters: V2AdapterInfo[];
+  count: number;
+}
+
+/** Response from `POST /v2/estimate` */
+export interface V2EstimateResponse {
+  adapter: string;
+  credits_required: number;
+  constraints: V2AdapterConstraints;
 }

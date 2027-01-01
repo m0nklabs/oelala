@@ -26,6 +26,10 @@ from oelala.models import (
     GenerateResponse,
     HealthResponse,
     JobStatus,
+    V2AdaptersResponse,
+    V2EstimateResponse,
+    V2GenerationRequest,
+    V2GenerationResult,
 )
 
 
@@ -35,38 +39,52 @@ class AsyncOelalaClient:
     Usage::
 
         import asyncio
-        from oelala import AsyncOelalaClient
+        import os
+        from oelala import AsyncOelalaClient, V2GenerationRequest
 
         async def main():
-            async with AsyncOelalaClient(api_key="oelala_your_key") as client:
-                job = await client.generate(
-                    type="text-to-video",
-                    prompt="a timelapse of flowers blooming",
-                    duration_seconds=10,
+            async with AsyncOelalaClient(
+                access_token=os.environ["OELALA_ACCESS_TOKEN"]
+            ) as client:
+                result = await client.v2_generate(
+                    V2GenerationRequest(
+                        operation="generate",
+                        target_type="video",
+                        prompt="a timelapse of flowers blooming",
+                        duration=10,
+                    )
                 )
-                result = await client.wait_for_job(job.job_id)
-                if result.succeeded:
-                    await client.download(job.job_id, "flowers.mp4")
+                print(result.prompt_id, result.status)
 
         asyncio.run(main())
+
+    The legacy v1 methods (``generate``, ``get_job``, ``wait_for_job``,
+    ``download``) target endpoints that currently return HTTP 501; only
+    ``get_credits`` and ``health`` are implemented on the v1 surface, using an
+    ``oelala_`` API key via ``X-API-Key``. API keys do not authenticate V2.
     """
 
     def __init__(
         self,
-        api_key: str,
+        api_key: Optional[str] = None,
         *,
+        access_token: Optional[str] = None,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = DEFAULT_TIMEOUT,
     ):
-        if not api_key or not api_key.startswith("oelala_"):
+        if api_key is not None and not api_key.startswith("oelala_"):
             raise ValueError("API key must start with 'oelala_'")
+        if access_token is not None and not access_token.strip():
+            raise ValueError("access_token must not be empty")
+        if not api_key and not access_token:
+            raise ValueError("Provide an api_key and/or access_token")
 
         self._api_key = api_key
+        self._access_token = access_token
         self._base_url = base_url.rstrip("/")
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
             headers={
-                "X-API-Key": api_key,
                 "User-Agent": f"oelala-python/{SDK_VERSION}",
                 "Accept": "application/json",
             },
@@ -99,7 +117,12 @@ class AsyncOelalaClient:
         duration_seconds: Optional[int] = None,
         image_url: Optional[str] = None,
     ) -> GenerateResponse:
-        """Submit a generation job (async version)."""
+        """Submit a generation job to the legacy v1 stub endpoint.
+
+        **Not implemented server-side:** ``POST /api/v1/generate`` currently
+        returns HTTP 501 for authenticated requests and never charges credits.
+        Use :meth:`v2_generate` for the real V2 generation endpoint.
+        """
         req = GenerateRequest(
             type=type,
             prompt=prompt,
@@ -112,12 +135,19 @@ class AsyncOelalaClient:
             duration_seconds=duration_seconds,
             image_url=image_url,
         )
-        data = await self._post("/api/v1/generate", json=req.to_dict())
+        data = await self._post(
+            "/api/v1/generate", json=req.to_dict(), headers=self._api_key_headers()
+        )
         return GenerateResponse(**data)
 
     async def get_job(self, job_id: str) -> JobStatus:
-        """Get the current status of a generation job (async version)."""
-        data = await self._get(f"/api/v1/jobs/{job_id}")
+        """Get the status of a v1 generation job (stub endpoint).
+
+        **Not implemented server-side:** ``GET /api/v1/jobs/{job_id}`` returns
+        HTTP 501. There is no ``/v2/jobs`` resource either; V2 dispatch returns
+        a ``prompt_id`` and has no polling or download endpoint.
+        """
+        data = await self._get(f"/api/v1/jobs/{job_id}", headers=self._api_key_headers())
         return JobStatus(**data)
 
     async def wait_for_job(
@@ -128,7 +158,11 @@ class AsyncOelalaClient:
         timeout: float = 600.0,
         on_progress: Optional[Any] = None,
     ) -> JobStatus:
-        """Poll a job until it reaches a terminal state (async version).
+        """Poll a v1 job until it reaches a terminal state (stub endpoint).
+
+        This polls ``GET /api/v1/jobs/{job_id}``, which currently returns
+        HTTP 501, so it raises :class:`ServerError` immediately. It is kept for
+        parity with the v1 stub surface and is not a working V2 workflow.
 
         Args:
             job_id: The job ID to monitor.
@@ -159,8 +193,14 @@ class AsyncOelalaClient:
             elapsed += poll_interval
 
     async def download(self, job_id: str, dest: Union[str, Path, BinaryIO]) -> Path:
-        """Download the result of a completed job (async version)."""
-        response = await self._client.get(f"/api/v1/jobs/{job_id}/download")
+        """Download the result of a completed v1 job (stub endpoint).
+
+        **Not implemented server-side:** ``GET /api/v1/jobs/{job_id}/download``
+        returns HTTP 501.
+        """
+        response = await self._client.get(
+            f"/api/v1/jobs/{job_id}/download", headers=self._api_key_headers()
+        )
         self._raise_for_status(response)
 
         if isinstance(dest, (str, Path)):
@@ -173,8 +213,12 @@ class AsyncOelalaClient:
             return Path("<stream>")
 
     async def get_credits(self) -> CreditsResponse:
-        """Get current credit balance (async version)."""
-        data = await self._get("/api/v1/credits")
+        """Get current credit balance.
+
+        Implemented on v1 and authenticated with the ``oelala_`` API key via
+        ``X-API-Key`` (not the V2 bearer token).
+        """
+        data = await self._get("/api/v1/credits", headers=self._api_key_headers())
         return CreditsResponse(**data)
 
     async def health(self) -> HealthResponse:
@@ -189,29 +233,120 @@ class AsyncOelalaClient:
         self._raise_for_status(resp)
         return DeepHealthResponse(**resp.json())
 
+    # ── V2 Generation API Methods ────────────────────────────────
+
+    async def v2_generate(self, request: V2GenerationRequest) -> V2GenerationResult:
+        """Dispatch a generation request to the V2 core.
+
+        Calls ``POST /v2/generate`` with ``Authorization: Bearer <access_token>``.
+        The response is a dispatch ack (``prompt_id``, ``status``,
+        ``compute_target``, ``credits_used``) — there is no ``/v2/jobs`` resource
+        for polling or downloading the result.
+
+        Args:
+            request: The typed V2 generation request.
+
+        Returns:
+            :class:`V2GenerationResult` describing the dispatched job.
+
+        Raises:
+            AuthenticationError: No bearer token configured, or HTTP 401.
+            ValidationError: Invalid request parameters (HTTP 422).
+            OelalaError: Other API errors (e.g. HTTP 400 no adapter found).
+        """
+        data = await self._post(
+            "/v2/generate",
+            json=request.to_dict(),
+            headers=self._bearer_headers(),
+        )
+        return V2GenerationResult.from_dict(data)
+
+    async def v2_estimate(self, request: V2GenerationRequest) -> V2EstimateResponse:
+        """Estimate the credit cost of a V2 request without executing it.
+
+        Calls ``POST /v2/estimate`` with ``Authorization: Bearer <access_token>``.
+
+        Args:
+            request: The typed V2 generation request to price.
+
+        Returns:
+            :class:`V2EstimateResponse` with the resolved adapter, credit cost
+            and adapter constraints.
+
+        Raises:
+            AuthenticationError: No bearer token configured, or HTTP 401.
+            ValidationError: Invalid request parameters (HTTP 422).
+            OelalaError: Other API errors (e.g. HTTP 400 no adapter found).
+        """
+        data = await self._post(
+            "/v2/estimate",
+            json=request.to_dict(),
+            headers=self._bearer_headers(),
+        )
+        return V2EstimateResponse.from_dict(data)
+
+    async def v2_adapters(self) -> V2AdaptersResponse:
+        """List the registered V2 adapters and their constraints.
+
+        Calls ``GET /v2/adapters`` with ``Authorization: Bearer <access_token>``.
+
+        Returns:
+            :class:`V2AdaptersResponse` with every adapter's metadata and
+            constraints.
+
+        Raises:
+            AuthenticationError: No bearer token configured, or HTTP 401.
+        """
+        data = await self._get("/v2/adapters", headers=self._bearer_headers())
+        return V2AdaptersResponse.from_dict(data)
+
     # ── Convenience Methods ──────────────────────────────────────
 
     async def text_to_image(self, prompt: str, **kwargs: Any) -> GenerateResponse:
-        """Shortcut for text-to-image generation."""
+        """Shortcut for the v1 ``/api/v1/generate`` stub (returns HTTP 501)."""
         return await self.generate(type="text-to-image", prompt=prompt, **kwargs)
 
     async def text_to_video(self, prompt: str, **kwargs: Any) -> GenerateResponse:
-        """Shortcut for text-to-video generation."""
+        """Shortcut for the v1 ``/api/v1/generate`` stub (returns HTTP 501)."""
         return await self.generate(type="text-to-video", prompt=prompt, **kwargs)
 
     async def image_to_video(self, prompt: str, *, image_url: str, **kwargs: Any) -> GenerateResponse:
-        """Shortcut for image-to-video generation."""
+        """Shortcut for the v1 ``/api/v1/generate`` stub (returns HTTP 501)."""
         return await self.generate(type="image-to-video", prompt=prompt, image_url=image_url, **kwargs)
 
     # ── Internal ─────────────────────────────────────────────────
 
-    async def _get(self, path: str) -> Dict[str, Any]:
-        resp = await self._client.get(path)
+    def _api_key_headers(self) -> Dict[str, str]:
+        if not self._api_key:
+            raise AuthenticationError(
+                "This v1 API request requires an API key. "
+                "Pass api_key='oelala_...' to AsyncOelalaClient."
+            )
+        return {"X-API-Key": self._api_key}
+
+    def _bearer_headers(self) -> Dict[str, str]:
+        if not self._access_token:
+            raise AuthenticationError(
+                "V2 endpoints require a Supabase JWT bearer token. "
+                "Pass access_token='<jwt>' to AsyncOelalaClient; oelala_ API keys "
+                "only authenticate /api/v1/credits and /api/v1/health."
+            )
+        return {"Authorization": f"Bearer {self._access_token}"}
+
+    async def _get(
+        self, path: str, headers: Optional[Dict[str, str]] = None
+    ) -> Dict[str, Any]:
+        resp = await self._client.get(path, headers=headers)
         self._raise_for_status(resp)
         return resp.json()
 
-    async def _post(self, path: str, json: Any = None) -> Dict[str, Any]:
-        resp = await self._client.post(path, json=json)
+    async def _post(
+        self,
+        path: str,
+        json: Any = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        resp = await self._client.post(path, json=json, headers=headers)
         self._raise_for_status(resp)
         return resp.json()
 

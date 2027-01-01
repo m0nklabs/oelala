@@ -1,6 +1,10 @@
 # Oelala Python SDK
 
-Official Python SDK for the [Oelala](https://oelala.xyz) AI generation API. Generate stunning images and videos with text prompts or source images.
+Official Python SDK for the [Oelala](https://oelala.xyz) AI generation API, with synchronous and asynchronous clients for the V2 generation surface.
+
+> **Status:** The real generation API is **V2** (`POST /v2/generate`, `POST /v2/estimate`, `GET /v2/adapters`), authenticated with a **Supabase JWT bearer token** (`Authorization: Bearer <token>`). API keys (`oelala_...`, sent as `X-API-Key`) currently authenticate only `GET /api/v1/credits` and `GET /api/v1/health`; API-key authentication on V2 is not available yet (epic #317 S3).
+>
+> The legacy v1 generation methods (`generate`, `get_job`, `wait_for_job`, `download`) still exist but target endpoints that return HTTP **501** and never charge credits. There is **no `/v2/jobs` resource**: `v2_generate` returns a dispatch ack (`prompt_id`, `status`, `compute_target`, `credits_used`), not a pollable job handle.
 
 ## Installation
 
@@ -8,72 +12,129 @@ Official Python SDK for the [Oelala](https://oelala.xyz) AI generation API. Gene
 pip install oelala
 ```
 
-## Quick Start
+## Quick Start (V2)
 
 ```python
-from oelala import OelalaClient
+import os
+from oelala import OelalaClient, V2GenerationRequest
 
-client = OelalaClient(api_key="oelala_your_key_here")
+# V2 authenticates with a Supabase JWT bearer token, not an oelala_ API key.
+client = OelalaClient(access_token=os.environ["OELALA_ACCESS_TOKEN"])
 
-# Generate an image
-job = client.text_to_image("a cat riding a unicorn through space")
-print(f"Job {job.job_id} started!")
+request = V2GenerationRequest(
+    operation="generate",
+    target_type="image",
+    prompt="a cat riding a unicorn through space",
+    width=1024,
+    height=1024,
+)
 
-# Wait for completion and download
-result = client.wait_for_job(job.job_id)
-if result.succeeded:
-    client.download(job.job_id, "space_cat.png")
-    print(f"Saved to space_cat.png")
+# Price the request without executing it
+estimate = client.v2_estimate(request)
+print(f"{estimate.adapter}: {estimate.credits_required} credits")
+
+# Dispatch it
+result = client.v2_generate(request)
+print(
+    f"Dispatched {result.prompt_id} ({result.status}) via {result.adapter_name}; "
+    f"credits used: {result.credits_used}"
+)
+
+# Discover adapters and their constraints
+adapters = client.v2_adapters()
+for adapter in adapters.adapters:
+    print(adapter.name, adapter.supported_ops, adapter.constraints.max_width)
 ```
 
 ## Async Usage
 
 ```python
 import asyncio
-from oelala import AsyncOelalaClient
+import os
+from oelala import AsyncOelalaClient, V2GenerationRequest
 
 async def main():
-    async with AsyncOelalaClient(api_key="oelala_your_key") as client:
-        # Generate a video
-        job = await client.text_to_video(
-            "a timelapse of flowers blooming in a garden",
-            duration_seconds=10,
-            width=848,
-            height=480,
+    async with AsyncOelalaClient(access_token=os.environ["OELALA_ACCESS_TOKEN"]) as client:
+        request = V2GenerationRequest(
+            operation="generate",
+            target_type="video",
+            prompt="a timelapse of flowers blooming in a garden",
+            aspect_ratio="16:9",
         )
+        estimate = await client.v2_estimate(request)
+        print(f"{estimate.adapter}: {estimate.credits_required} credits")
 
-        # Poll with progress callback
-        async def on_progress(status):
-            print(f"  Status: {status.status}, Progress: {status.progress}%")
-
-        result = await client.wait_for_job(job.job_id, on_progress=on_progress)
-        if result.succeeded:
-            await client.download(job.job_id, "flowers.mp4")
+        result = await client.v2_generate(request)
+        print(result.prompt_id, result.status)
 
 asyncio.run(main())
 ```
 
-## Generation Types
+## V2 Generation Requests
 
-| Type | Method | Description |
-|------|--------|-------------|
-| Text-to-Image | `client.text_to_image(prompt)` | Generate image from text |
-| Text-to-Video | `client.text_to_video(prompt)` | Generate video from text |
-| Image-to-Video | `client.image_to_video(prompt, image_url=url)` | Animate an image |
+`V2GenerationRequest` mirrors the runtime `GenerationRequest`, so its field names and defaults match the backend. Only `operation` and `target_type` are required; fields left at their defaults are omitted from the JSON body.
 
-### Parameters
+| Field | Type | Description |
+|-------|------|-------------|
+| `operation` | str | `generate`, `transform`, `edit`, `upscale`, `interpolate`, `swap`, `caption`, `lipsync`, `inpaint` |
+| `target_type` | str | `image`, `video`, `audio`, `text` |
+| `prompt` | str | Text prompt |
+| `negative_prompt` | str | What to avoid |
+| `adapter_hint` | str | Force a specific adapter name (see `v2_adapters`) |
+| `width` / `height` | int | Output size in pixels |
+| `steps` / `cfg` | int / float | Sampling controls |
+| `seed` | int | Random seed (`-1` for random) |
+| `frames` / `fps` | int | Video frame count and frame rate |
+| `loras` | list[`V2LoraStackItem`] | LoRA stack (`name`, `strength`, optional `high`/`low`) |
+| `lightning` | bool | Low-step/lightning mode where the adapter supports it |
+| `input_images` | list[str] | Base64 or data-URI input images |
+| `input_video` / `input_videos` | str / list[str] | Base64 input video(s) |
+| `input_audio` / `input_audios` | str / list[str] | Base64 or URL input audio |
+| `instruction` | str | Edit instruction (`operation="edit"`) |
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `prompt` | str | required | Text description of desired output |
-| `negative_prompt` | str | None | What to avoid |
-| `width` | int | 1024 | Output width (256-2048) |
-| `height` | int | 1024 | Output height (256-2048) |
-| `steps` | int | 20 | Diffusion steps (1-100) |
-| `cfg` | float | 7.5 | Guidance scale (1.0-20.0) |
-| `seed` | int | -1 | Random seed (-1 = random) |
-| `duration_seconds` | int | None | Video duration (1-30, video only) |
-| `image_url` | str | None | Source image (required for image-to-video) |
+The dataclass exposes the remaining runtime fields too (audio/TTS, upscale, interpolation, captioning, face swap, inpainting). `user_id` is not part of the request model: the backend sets it from the bearer token.
+
+### V2 Request and Response Types
+
+- `V2GenerationRequest` — request body for `v2_generate` and `v2_estimate`.
+- `V2LoraStackItem` — one LoRA entry (`name`, `strength`, optional `high`, `low`).
+- `V2GenerationResult` — `prompt_id`, `status`, `compute_target` (`local`/`cloud`/`auto`), `credits_used`, `adapter_name`, optional `runpod_job_id`, `meta`.
+- `V2EstimateResponse` — `adapter`, `credits_required`, `constraints` (`V2AdapterConstraints`).
+- `V2AdaptersResponse` — `adapters` (list of `V2AdapterInfo`: name, model family, supported ops, input/output types, compute target, LoRA format, constraints) and `count`.
+- `V2AdapterConstraints` — adapter limits such as width/height bounds, steps, LoRA count, input limits and allowed FPS.
+
+## API Keys and v1 Endpoints
+
+`oelala_` API keys sent as `X-API-Key` currently cover only:
+
+| Method | Endpoint | Status |
+|--------|----------|--------|
+| `get_credits()` | `GET /api/v1/credits` | Implemented (API key) |
+| `health()` | `GET /api/v1/health` | Implemented (no auth) |
+
+API keys do **not** authenticate V2. Pass `access_token` when constructing the client for V2; both credentials may be supplied to one client.
+
+```python
+client = OelalaClient(api_key=os.environ["OELALA_API_KEY"])
+credits = client.get_credits()
+print(credits.balance)
+```
+
+### Legacy v1 methods (501 stubs)
+
+These remain for compatibility with the existing SDK surface and are clearly stub calls today:
+
+| Method | Endpoint | Status |
+|--------|----------|--------|
+| `generate()`, `text_to_image()`, `text_to_video()`, `image_to_video()` | `POST /api/v1/generate` | ❌ 501 — no job created, no credits charged |
+| `get_job()` | `GET /api/v1/jobs/{job_id}` | ❌ 501 |
+| `wait_for_job()` | polls `get_job()` | ❌ raises `ServerError` (501) |
+| `download()` | `GET /api/v1/jobs/{job_id}/download` | ❌ 501 |
+| `v2_generate()` | `POST /v2/generate` | ✅ Implemented — bearer token |
+| `v2_estimate()` | `POST /v2/estimate` | ✅ Implemented — bearer token |
+| `v2_adapters()` | `GET /v2/adapters` | ✅ Implemented — bearer token |
+
+Every V2 method sends `Authorization: Bearer <access_token>`. `POST /v2/generate` requires that bearer token server-side; `GET /v2/adapters` and `POST /v2/estimate` are currently unauthenticated server-side, but the SDK still requires `access_token` for all V2 methods so an API key never silently substitutes for a bearer token. Calling a V2 method on a client built without `access_token` raises `AuthenticationError` before any request is sent.
 
 ## Credits
 
@@ -115,9 +176,9 @@ from oelala.exceptions import (
 )
 
 try:
-    job = client.text_to_image("hello world")
+    result = client.v2_generate(request)
 except AuthenticationError:
-    print("Invalid API key")
+    print("Missing or invalid bearer token (or no access_token configured)")
 except InsufficientCreditsError:
     print("Buy more credits at https://oelala.xyz")
 except RateLimitError as e:
@@ -130,11 +191,13 @@ except ValidationError as e:
 
 ```python
 client = OelalaClient(
-    api_key="oelala_...",
-    base_url="http://localhost:7998",  # Local development
-    timeout=60.0,                      # Request timeout
+    access_token=os.environ["OELALA_ACCESS_TOKEN"],  # V2 bearer token
+    api_key=os.environ.get("OELALA_API_KEY"),        # v1 credits / health (optional)
+    timeout=60.0,                                    # Request timeout
 )
 ```
+
+Both `api_key` and `access_token` are optional individually, but at least one must be provided. `api_key` must start with `oelala_`.
 
 ## License
 

@@ -15,7 +15,7 @@ class OelalaError(Exception):
 
 
 class AuthenticationError(OelalaError):
-    """API key is missing, invalid, or expired (HTTP 401)."""
+    """Credential (API key or bearer token) is missing, invalid or expired (HTTP 401)."""
     pass
 
 
