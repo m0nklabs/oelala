@@ -3058,7 +3058,15 @@ def _scan_pointer_tree(
 
 
 def _repo_pointer_paths(repo: Path) -> tuple[list[str] | None, list[dict]]:
-    """Bounded pointer-only inventory from git, instead of walking every checkout directory."""
+    """Bounded pointer-only inventory from git, instead of walking every checkout directory.
+
+    Every entry below a pointer directory is inventoried, not just entries one or two levels
+    down: a real `.venv` or `site-packages` directory is not itself listed by `git ls-files`,
+    so a symlink deeper in that tree (`.venv/lib/python3.x/site-packages/pkg/tools/link`) was
+    missed while `git grep` and the symlink pass exclude the whole vendor tree. Plain entries
+    from this listing are discarded by `_scan_repo_pointers()` and do not use the pointer
+    budget.
+    """
     patterns = [
         ":(glob)**/*.pth",
         ":(glob)**/pyvenv.cfg",
@@ -3068,8 +3076,7 @@ def _repo_pointer_paths(repo: Path) -> tuple[list[str] | None, list[dict]]:
             for name in sorted(POINTER_DIR_NAMES)
             for pattern in (
                 f":(glob)**/{name}",
-                f":(glob)**/{name}/*",
-                f":(glob)**/{name}/*/*",
+                f":(glob)**/{name}/**",
             )
         ),
     ]
