@@ -731,6 +731,11 @@ from src.backend.generation.h3_sequence import (
 
 app.include_router(v2_generation_router)  # V2 generation at /v2/*
 
+# Agent index (markdown) at /llms.txt
+from llms_api import router as llms_router
+
+app.include_router(llms_router)
+
 # Create directories
 # Both go through project_paths so a deployment can point them at persistent storage; the
 # defaults are the historical /tmp locations (OELALA_UPLOAD_DIR / OELALA_GENERATED_DIR).

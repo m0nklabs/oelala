@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Oelala API",
-    "description": "AI-powered video and image generation API. Generate stunning content with text prompts or source images.\n\n**Status:** The API v1 generation, job-status and download endpoints are not implemented and always return HTTP 501 without charging credits. The API v1 health and credits endpoints are implemented.",
+    "description": "AI-powered video and image generation API. Generate stunning content with text prompts or source images.\n\n**Status:** The V2 generation core is implemented: `POST /v2/generate` (JWT Bearer only; API keys are not accepted), `GET /v2/adapters` and `POST /v2/estimate` (both public). Webhook management (`/webhooks/*`) requires a JWT Bearer token. API v1 (`/api/v1/*`) uses the `X-API-Key` header: `GET /api/v1/health` and `GET /api/v1/credits` are implemented, while `POST /api/v1/generate`, `GET /api/v1/jobs/{job_id}` and `GET /api/v1/jobs/{job_id}/download` are not implemented and always return HTTP 501 without charging credits. `GET /health` and `GET /health/deep` are public.",
     "version": "1.0.0",
     "contact": {
       "name": "Oelala",
@@ -23,6 +23,207 @@
     }
   ],
   "paths": {
+    "/v2/generate": {
+      "post": {
+        "tags": [
+          "v2-generation"
+        ],
+        "summary": "V2 Generate",
+        "description": "Unified generation endpoint. Requires a Supabase JWT Bearer token (`Authorization: Bearer <jwt>`); API keys (`X-API-Key`) are not accepted. Accepts a `GenerationRequest` JSON body, resolves the adapter, validates controls, checks credits, and dispatches. Returns a `GenerationResult`; queued local/cloud jobs may emit a `job.queued` webhook when webhooks are configured.\n\nErrors: 400 for an unknown adapter, no matching adapter, invalid controls or a retired model family; 401 for a missing/invalid JWT; 402 for insufficient credits; 413 when the request is too large for the cloud worker; 422 for request-body validation; 500 for an internal generation error; 503 when the V2 API or credit configuration is unavailable.",
+        "operationId": "v2_generate_v2_generate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request: unknown adapter, no matching adapter, invalid controls or retired model family",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "Insufficient credits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsufficientCreditsError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request payload too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal generation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "V2 API not initialized or credit configuration missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v2/adapters": {
+      "get": {
+        "tags": [
+          "v2-generation"
+        ],
+        "summary": "V2 List Adapters",
+        "description": "List all registered adapters with their constraints. Public: no authentication is required. Returns `{\"adapters\": [...], \"count\": N}`; returns 503 when the V2 API is not initialized.",
+        "operationId": "v2_list_adapters_v2_adapters_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdaptersResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "V2 API not initialized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/estimate": {
+      "post": {
+        "tags": [
+          "v2-generation"
+        ],
+        "summary": "V2 Estimate",
+        "description": "Estimate credit cost for a `GenerationRequest` without executing it. Public: no authentication is required and no credits are charged. Returns the resolved adapter, credit cost and constraints; 400 for an unknown adapter, no matching adapter, invalid controls or a retired model family; 422 for request-body validation; 503 when the V2 API is not initialized.",
+        "operationId": "v2_estimate_v2_estimate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EstimateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown adapter, no matching adapter, invalid controls or retired model family",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "V2 API not initialized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/generate": {
       "post": {
         "tags": [
@@ -220,6 +421,36 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to get credit balance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Credit configuration missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -271,6 +502,36 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to fetch webhooks or internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -307,12 +568,42 @@
               }
             }
           },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to create webhook or internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -360,12 +651,52 @@
               }
             }
           },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Webhook not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to fetch webhook or internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -416,12 +747,52 @@
               }
             }
           },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Webhook not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to update webhook or internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -455,12 +826,42 @@
           "204": {
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to delete webhook or internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -529,12 +930,52 @@
               }
             }
           },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Webhook not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to fetch deliveries or internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -577,12 +1018,62 @@
               }
             }
           },
+          "400": {
+            "description": "Webhook is disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Webhook not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to test webhook or internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -609,6 +1100,16 @@
                   },
                   "type": "array",
                   "title": "Response List Event Types Webhooks Events Types Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid JWT Bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -649,6 +1150,28 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/llms.txt": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "Agent index (llms.txt)",
+        "description": "Plain-text markdown index of the runtime API surfaces, their current authentication, and links to the OpenAPI spec and docs. Public: no authentication is required.",
+        "operationId": "llms_txt_llms_txt_get",
+        "responses": {
+          "200": {
+            "description": "Markdown agent index",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -1290,17 +1813,1061 @@
         "type": "object",
         "title": "WebhookUpdate",
         "description": "Request model for updating a webhook."
+      },
+      "Operation": {
+        "type": "string",
+        "enum": [
+          "generate",
+          "transform",
+          "edit",
+          "upscale",
+          "interpolate",
+          "swap",
+          "caption",
+          "lipsync",
+          "inpaint"
+        ],
+        "title": "Operation",
+        "description": "What the adapter does to the input."
+      },
+      "MediaType": {
+        "type": "string",
+        "enum": [
+          "image",
+          "video",
+          "audio",
+          "text"
+        ],
+        "title": "MediaType",
+        "description": "Type of media being generated or consumed."
+      },
+      "ComputeTarget": {
+        "type": "string",
+        "enum": [
+          "local",
+          "cloud",
+          "auto"
+        ],
+        "title": "ComputeTarget",
+        "description": "Where the adapter runs."
+      },
+      "LoraStackItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "default": ""
+          },
+          "strength": {
+            "type": "number",
+            "title": "Strength",
+            "default": 1.0
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          }
+        },
+        "type": "object",
+        "title": "LoraStackItem",
+        "description": "A single LoRA in the request stack."
+      },
+      "AdapterConstraints": {
+        "description": "Declares what an adapter supports \u2014 used by router AND frontend.",
+        "properties": {
+          "max_width": {
+            "default": 2048,
+            "title": "Max Width",
+            "type": "integer"
+          },
+          "max_height": {
+            "default": 2048,
+            "title": "Max Height",
+            "type": "integer"
+          },
+          "min_width": {
+            "default": 256,
+            "title": "Min Width",
+            "type": "integer"
+          },
+          "min_height": {
+            "default": 256,
+            "title": "Min Height",
+            "type": "integer"
+          },
+          "max_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Frames"
+          },
+          "resolution_step": {
+            "default": 16,
+            "title": "Resolution Step",
+            "type": "integer"
+          },
+          "resolution_presets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Resolution Presets",
+            "type": "array"
+          },
+          "aspect_ratios": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aspect Ratios",
+            "type": "array"
+          },
+          "min_steps": {
+            "default": 1,
+            "title": "Min Steps",
+            "type": "integer"
+          },
+          "max_steps": {
+            "default": 100,
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "default_steps": {
+            "default": 20,
+            "title": "Default Steps",
+            "type": "integer"
+          },
+          "default_cfg": {
+            "default": 7.0,
+            "title": "Default Cfg",
+            "type": "number"
+          },
+          "supported_samplers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Samplers",
+            "type": "array"
+          },
+          "supported_schedulers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Schedulers",
+            "type": "array"
+          },
+          "max_loras": {
+            "default": 5,
+            "title": "Max Loras",
+            "type": "integer"
+          },
+          "supports_lightning": {
+            "default": false,
+            "title": "Supports Lightning",
+            "type": "boolean"
+          },
+          "supports_negative_prompt": {
+            "default": true,
+            "title": "Supports Negative Prompt",
+            "type": "boolean"
+          },
+          "max_input_images": {
+            "default": 1,
+            "title": "Max Input Images",
+            "type": "integer"
+          },
+          "max_input_videos": {
+            "default": 0,
+            "title": "Max Input Videos",
+            "type": "integer"
+          },
+          "max_input_audios": {
+            "default": 0,
+            "title": "Max Input Audios",
+            "type": "integer"
+          },
+          "max_total_inputs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Total Inputs"
+          },
+          "max_total_input_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Total Input Bytes"
+          },
+          "supports_reference_lists": {
+            "default": false,
+            "title": "Supports Reference Lists",
+            "type": "boolean"
+          },
+          "requires_visual_reference": {
+            "default": false,
+            "title": "Requires Visual Reference",
+            "type": "boolean"
+          },
+          "allowed_fps": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Allowed Fps",
+            "type": "array"
+          },
+          "max_duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Duration Seconds"
+          }
+        },
+        "title": "AdapterConstraints",
+        "type": "object"
+      },
+      "GenerationRequest": {
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/Operation"
+          },
+          "target_type": {
+            "$ref": "#/components/schemas/MediaType"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "default": ""
+          },
+          "negative_prompt": {
+            "type": "string",
+            "title": "Negative Prompt",
+            "default": ""
+          },
+          "seed": {
+            "type": "integer",
+            "title": "Seed",
+            "default": -1
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "cfg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cfg"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frames"
+          },
+          "fps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fps"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aspect Ratio"
+          },
+          "megapixels": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Megapixels"
+          },
+          "sampler": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampler"
+          },
+          "scheduler": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduler"
+          },
+          "loras": {
+            "items": {
+              "$ref": "#/components/schemas/LoraStackItem"
+            },
+            "type": "array",
+            "title": "Loras"
+          },
+          "lightning": {
+            "type": "boolean",
+            "title": "Lightning",
+            "default": false
+          },
+          "quality_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Mode"
+          },
+          "model_variant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Variant"
+          },
+          "denoise": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Denoise"
+          },
+          "strength": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strength"
+          },
+          "input_images": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Input Images"
+          },
+          "input_video": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Video"
+          },
+          "input_videos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Input Videos"
+          },
+          "input_audio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Audio"
+          },
+          "input_audios": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Input Audios"
+          },
+          "guide_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guide Image"
+          },
+          "adapter_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adapter Hint"
+          },
+          "instruction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instruction"
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint"
+          },
+          "edit_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Model"
+          },
+          "audio_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Prompt"
+          },
+          "face_id": {
+            "type": "boolean",
+            "title": "Face Id",
+            "default": false
+          },
+          "face_detailer": {
+            "type": "boolean",
+            "title": "Face Detailer",
+            "default": false
+          },
+          "face_restore": {
+            "type": "boolean",
+            "title": "Face Restore",
+            "default": false
+          },
+          "face_id_weight": {
+            "type": "number",
+            "title": "Face Id Weight",
+            "default": 0.8
+          },
+          "input_mask": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Mask"
+          },
+          "feathering": {
+            "type": "integer",
+            "title": "Feathering",
+            "default": 16
+          },
+          "face_indices": {
+            "type": "string",
+            "title": "Face Indices",
+            "default": "0"
+          },
+          "audio_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Mode"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          },
+          "audio_style": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Style"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "speed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speed"
+          },
+          "pitch": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pitch"
+          },
+          "voice_sample_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Sample Path"
+          },
+          "lips_expression": {
+            "type": "number",
+            "title": "Lips Expression",
+            "default": 1.5
+          },
+          "inference_steps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Steps"
+          },
+          "v2v_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "V2V Mode"
+          },
+          "preserve_motion": {
+            "type": "boolean",
+            "title": "Preserve Motion",
+            "default": true
+          },
+          "upscale_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upscale Model"
+          },
+          "upscale_scale": {
+            "type": "number",
+            "title": "Upscale Scale",
+            "default": 4.0
+          },
+          "face_enhance": {
+            "type": "boolean",
+            "title": "Face Enhance",
+            "default": false
+          },
+          "upscale_preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upscale Preset"
+          },
+          "interpolation_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interpolation Mode"
+          },
+          "target_fps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Fps"
+          },
+          "multiplier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Multiplier"
+          },
+          "caption_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caption Mode"
+          },
+          "detail_level": {
+            "type": "integer",
+            "title": "Detail Level",
+            "default": 3
+          },
+          "include_negative": {
+            "type": "boolean",
+            "title": "Include Negative",
+            "default": false
+          },
+          "include_motion": {
+            "type": "boolean",
+            "title": "Include Motion",
+            "default": false
+          },
+          "frame_interval": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Interval"
+          },
+          "max_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Frames"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "operation",
+          "target_type"
+        ],
+        "title": "GenerationRequest",
+        "description": "Unified request body for all generation operations."
+      },
+      "GenerationResult": {
+        "properties": {
+          "prompt_id": {
+            "type": "string",
+            "title": "Prompt Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "compute_target": {
+            "$ref": "#/components/schemas/ComputeTarget"
+          },
+          "credits_used": {
+            "type": "integer",
+            "title": "Credits Used"
+          },
+          "runpod_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runpod Job Id"
+          },
+          "adapter_name": {
+            "type": "string",
+            "title": "Adapter Name"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt_id",
+          "status",
+          "compute_target",
+          "credits_used",
+          "adapter_name"
+        ],
+        "title": "GenerationResult",
+        "description": "Returned by the router after dispatching to an adapter."
+      },
+      "LoraFormat": {
+        "type": "string",
+        "enum": [
+          "none",
+          "single",
+          "dual"
+        ],
+        "title": "LoraFormat",
+        "description": "LoRA weight format expected by the adapter."
+      },
+      "AdapterInfo": {
+        "type": "object",
+        "title": "AdapterInfo",
+        "description": "Serialized adapter metadata (GenerationAdapter.to_dict).",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "model_family": {
+            "type": "string",
+            "title": "Model Family"
+          },
+          "supported_ops": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Operation"
+            },
+            "title": "Supported Ops"
+          },
+          "input_types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaType"
+            },
+            "title": "Input Types"
+          },
+          "output_type": {
+            "$ref": "#/components/schemas/MediaType"
+          },
+          "compute": {
+            "$ref": "#/components/schemas/ComputeTarget"
+          },
+          "lora_format": {
+            "$ref": "#/components/schemas/LoraFormat"
+          },
+          "constraints": {
+            "$ref": "#/components/schemas/AdapterConstraints"
+          }
+        },
+        "required": [
+          "name",
+          "model_family",
+          "supported_ops",
+          "input_types",
+          "output_type",
+          "compute",
+          "lora_format",
+          "constraints"
+        ]
+      },
+      "AdaptersResponse": {
+        "type": "object",
+        "title": "AdaptersResponse",
+        "description": "Response from `GET /v2/adapters`.",
+        "properties": {
+          "adapters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdapterInfo"
+            },
+            "title": "Adapters"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "required": [
+          "adapters",
+          "count"
+        ]
+      },
+      "EstimateResponse": {
+        "type": "object",
+        "title": "EstimateResponse",
+        "description": "Response from `POST /v2/estimate`; no credits are charged.",
+        "properties": {
+          "adapter": {
+            "type": "string",
+            "title": "Adapter"
+          },
+          "credits_required": {
+            "type": "integer",
+            "title": "Credits Required"
+          },
+          "constraints": {
+            "$ref": "#/components/schemas/AdapterConstraints"
+          }
+        },
+        "required": [
+          "adapter",
+          "credits_required",
+          "constraints"
+        ]
+      },
+      "InsufficientCreditsError": {
+        "type": "object",
+        "title": "InsufficientCreditsError",
+        "description": "HTTP 402 response when the user's credit balance is below the required amount.",
+        "properties": {
+          "detail": {
+            "type": "object",
+            "title": "Detail",
+            "properties": {
+              "error": {
+                "type": "string",
+                "title": "Error"
+              },
+              "required": {
+                "type": "integer",
+                "title": "Required"
+              },
+              "available": {
+                "type": "integer",
+                "title": "Available"
+              },
+              "packages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "title": "Packages"
+              }
+            },
+            "required": [
+              "error",
+              "required",
+              "available",
+              "packages"
+            ]
+          }
+        },
+        "required": [
+          "detail"
+        ]
       }
     },
     "securitySchemes": {
       "APIKeyHeader": {
         "type": "apiKey",
         "in": "header",
-        "name": "X-API-Key"
+        "name": "X-API-Key",
+        "description": "Oelala API key (starts with `oelala_`) sent in the `X-API-Key` header. Required by authenticated `/api/v1/*` routes. Not accepted on `/v2/*` or `/webhooks/*`."
       },
       "HTTPBearer": {
         "type": "http",
-        "scheme": "bearer"
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Supabase JWT access token sent as `Authorization: Bearer <jwt>`. Required by `POST /v2/generate` and `/webhooks/*` management. API keys (`X-API-Key`) are not accepted for these routes."
       },
       "OptionalHTTPBearer": {
         "type": "http",
