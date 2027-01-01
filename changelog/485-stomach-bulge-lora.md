@@ -1,0 +1,2 @@
+### Added
+- `docs/lora_registry.yaml`: MiniMax-H3 "Stomach Bulge" LoRA entry for `minimax-h3/stomach_bulge_Sulphur-3_i2v_v1.0.safetensors` (Civitai model 1445226, creator blo01, version "Sulphur-3 i2v - 1.0"), recording the Civitai trigger words `sliding`, `poking`, `stomach bulge animation`, `with penis`, i2v mode, recommended strength 1.0 (range 0.7-1.2), and usage notes (no audio; trained on Sulphur-3, also works with 10Eros-Max). The 122,019,024-byte file was installed in the host MiniMax-H3 LoRA storage and verified against its SHA-256.
