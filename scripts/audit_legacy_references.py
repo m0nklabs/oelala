@@ -47,7 +47,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.1.48"
+VERSION = "1.1.49"
 
 #: Marker appended to stderr when a bounded subprocess is killed at its read deadline.
 CAPTURE_TIMEOUT_NOTE = "command timed out; NOT fully audited"
@@ -706,6 +706,45 @@ def _expand_needle(needle, home_root=None) -> tuple[str, ...]:
     return _expand_tuple_needle_with_homes(tuple(needle), homes)
 
 
+#: Path boundaries shared by every needle spelling pattern. The trailing one stops `/srv/old`
+#: matching `/srv/old-loop`; the leading one stops it matching `/backup/srv/old`, a different
+#: absolute path that otherwise reads as a reference in all five scanning categories. A trailing
+#: period or ellipsis is usually sentence punctuation (`/srv/old.`, `/srv/old...`), so only a run
+#: of dots followed by a path character continues a filename or path segment (`/srv/old.bak`,
+#: `/srv/old..bak`, `/srv/old./bin`); a literal `/srv/old..` directory stays a reference.
+_NEEDLE_LEADING_BOUNDARY = r"(?<![A-Za-z0-9_.\-])"
+_NEEDLE_TRAILING_BOUNDARY = r"(?![A-Za-z0-9_\-]|\.+[A-Za-z0-9_\-/])"
+
+
+@functools.lru_cache(maxsize=256)
+def _needle_patterns(
+    spellings: tuple[str, ...],
+) -> tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...]:
+    """Compiled boundary patterns for an expanded spelling list, built once per spelling set.
+
+    ``_matches()`` runs on every line a scan reads. Re-escaping each spelling and rebuilding the
+    two boundary patterns per line repeated the same stable regex work for the whole run. The
+    cache key is the expanded spelling tuple from ``_expand_needle()``, which is itself memoized
+    on the effective homes: a changed needle or home root yields a different tuple and never
+    reuses patterns compiled for another context.
+    """
+    patterns: list[tuple[str, re.Pattern[str], re.Pattern[str]]] = []
+    for one in spellings:
+        escaped = re.escape(one)
+        patterns.append(
+            (
+                one,
+                re.compile(
+                    _NEEDLE_LEADING_BOUNDARY + escaped + _NEEDLE_TRAILING_BOUNDARY
+                ),
+                re.compile(
+                    _NEEDLE_LEADING_BOUNDARY + "-" + escaped + _NEEDLE_TRAILING_BOUNDARY
+                ),
+            )
+        )
+    return tuple(patterns)
+
+
 def _matches(text: str, needle) -> bool:
     """True when ``needle`` appears as a path, not as a prefix of a longer name.
 
@@ -714,23 +753,19 @@ def _matches(text: str, needle) -> bool:
     followed by a path-continuation character. Both the supplied spelling and its resolved path
     (when symlinks differ) are checked with the same boundaries.
     """
-    for one in _expand_needle(needle):
-        # Both boundaries. The trailing one stops `/srv/old` matching `/srv/old-loop`; the leading
-        # one stops it matching `/backup/srv/old`, a different absolute path that otherwise reads as
-        # a reference in all five scanning categories.
-        # A trailing period or ellipsis is usually sentence punctuation (`/srv/old.`,
-        # `/srv/old...`), so only a run of dots followed by a path character continues a filename
-        # or path segment (`/srv/old.bak`, `/srv/old..bak`, `/srv/old./bin`). This accepts a
-        # literal `/srv/old..` directory as a reference to `/srv/old`.
-        escaped = re.escape(one)
-        trailing = r"(?![A-Za-z0-9_\-]|\.+[A-Za-z0-9_\-/])"
-        if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + trailing, text):
+    for one, plain, dash_prefixed in _needle_patterns(_expand_needle(needle)):
+        # Both boundary patterns match the literal spelling, so a spelling absent from the text
+        # cannot match either of them. The literal check skips the regex engine for the
+        # overwhelming majority of scanned lines without changing any result.
+        if one not in text:
+            continue
+        if plain.search(text):
             return True
         # systemd marks an ignored failure by prefixing the *value* with `-`:
         # `ExecStart=-/srv/old/bin/app`, `EnvironmentFile=-/srv/old/.env`. Treating that dash as a
         # path-continuation character hid a real dependency, so a dash that itself starts a token
         # is allowed. `a-/srv/old` stays rejected: there the dash continues a path segment.
-        if re.search(r"(?<![A-Za-z0-9_.\-])-" + escaped + trailing, text) is not None:
+        if dash_prefixed.search(text):
             return True
     return False
 

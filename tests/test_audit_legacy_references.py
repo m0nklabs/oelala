@@ -8,6 +8,8 @@ usable gate (0 clean, 1 references found).
 
 import json
 import os
+import random
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -6108,6 +6110,196 @@ def test_tuple_needle_cache_is_keyed_on_the_home_roots(tmp_path, monkeypatch):
         first = cache.cache_info()
         assert first.misses == 1
         assert first.hits == 0
+
+        monkeypatch.setenv("HOME", str(home_beta))
+        assert not audit._matches("WorkingDirectory=~/oelala/bin", needle)
+        second = cache.cache_info()
+        assert second.misses == 2
+        assert second.hits == 0
+
+        monkeypatch.setenv("HOME", str(home_alpha))
+        assert audit._matches("ExecStart=~/oelala/bin/app", needle)
+        third = cache.cache_info()
+        assert third.misses == 2
+        assert third.hits == 1
+    finally:
+        cache.cache_clear()
+
+
+def _reference_matches(text, needle):
+    """The pre-#351 per-call expansion and regex build, kept as the equivalence oracle."""
+    for one in audit._expand_needle(needle):
+        escaped = re.escape(one)
+        trailing = r"(?![A-Za-z0-9_\-]|\.+[A-Za-z0-9_\-/])"
+        if re.search(r"(?<![A-Za-z0-9_.\-])" + escaped + trailing, text):
+            return True
+        if re.search(r"(?<![A-Za-z0-9_.\-])-" + escaped + trailing, text) is not None:
+            return True
+    return False
+
+
+def test_matches_equals_the_per_line_reference_across_needle_shapes(
+    tmp_path, monkeypatch
+):
+    """Cached compiled patterns must not change any match decision.
+
+    Covers single strings, tuples of spellings, `--path` symlink spellings, home-root
+    `~`/`$HOME` expansion, escaped slash spellings and regex metacharacters in a path.
+    """
+    real_home = tmp_path / "real" / "home" / "alice"
+    old = real_home / "oelala"
+    (old / "bin").mkdir(parents=True)
+    home = tmp_path / "home-alias"
+    home.symlink_to(real_home, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(audit, "_AUDITED_HOME", "")
+
+    metachar = "/srv/old[1]+(test).dir"
+    shapes = (
+        NEEDLE,
+        (NEEDLE, "/srv/alias-checkout", "/opt/other"),
+        audit._expand_needle(NEEDLE),
+        str(home / "oelala"),
+        str(old),
+        metachar,
+    )
+    texts = (
+        f"WorkingDirectory={NEEDLE}/bin",
+        f"ExecStart=-{NEEDLE}/app",
+        f"EnvironmentFile=-{NEEDLE}/.env",
+        f"see {NEEDLE}.",
+        f"see {NEEDLE}...",
+        f"literal {NEEDLE}.. directory",
+        f"/backup{NEEDLE}",
+        f"{NEEDLE}-loop/bin",
+        f"{NEEDLE}.bak",
+        f"{NEEDLE}..bak",
+        f"{NEEDLE}./bin",
+        f"x-{NEEDLE}/bin",
+        "export PATH=/usr/local/bin:/usr/bin:/bin",
+        NEEDLE.replace("/", "\\/") + "/bin",
+        f"alias={home / 'oelala'}/bin",
+        f"real={old}/bin",
+        str(old).replace("/", "\\/") + "/bin",
+        "WorkingDirectory=~/oelala/bin",
+        "old=$HOME/oelala",
+        "old=${HOME}/oelala",
+        "WorkingDirectory=/backup/home/alice/oelala",
+        f"tool={metachar}/run",
+        f"tool={metachar}.bak",
+        "no reference at all",
+    )
+    seen = set()
+    for needle in shapes:
+        for text in texts:
+            expected = _reference_matches(text, needle)
+            assert audit._matches(text, needle) is expected, (needle, text)
+            seen.add(expected)
+    assert seen == {True, False}
+
+
+def test_matches_equals_the_reference_on_random_boundary_texts():
+    rng = random.Random(351)
+    needles = (
+        NEEDLE,
+        (NEEDLE, "/srv/alternate"),
+        "/srv/old[1]+(test).dir",
+        audit._expand_needle(NEEDLE),
+    )
+    fragments = (
+        NEEDLE,
+        "/srv/old",
+        "/backup",
+        "-",
+        ".",
+        "..",
+        "\\/",
+        "\\/srv\\/old-checkout",
+        "/",
+        "x",
+        "_",
+        " ",
+        "=",
+        "a-b",
+        "/srv/alternate",
+        "/srv/old[1]+(test).dir",
+    )
+    for _ in range(200):
+        text = "".join(rng.choice(fragments) for _ in range(rng.randint(1, 12)))
+        for needle in needles:
+            assert audit._matches(text, needle) is _reference_matches(text, needle), (
+                needle,
+                text,
+            )
+
+
+def test_repeated_matches_reuse_compiled_patterns(monkeypatch):
+    cache = audit._needle_patterns
+    cache.cache_clear()
+    escapes = []
+    compiles = []
+    searches = []
+    real_escape = re.escape
+    real_compile = re.compile
+    real_search = re.search
+    monkeypatch.setattr(
+        audit.re,
+        "escape",
+        lambda pattern: escapes.append(pattern) or real_escape(pattern),
+    )
+    monkeypatch.setattr(
+        audit.re,
+        "compile",
+        lambda pattern, flags=0: (
+            compiles.append(pattern) or real_compile(pattern, flags)
+        ),
+    )
+    monkeypatch.setattr(
+        audit.re,
+        "search",
+        lambda pattern, string, flags=0: (
+            searches.append(pattern) or real_search(pattern, string, flags)
+        ),
+    )
+    needles = audit._expand_needle(NEEDLE)
+    expanded = audit._expand_needle(needles)
+    try:
+        assert audit._matches(f"WorkingDirectory={NEEDLE}/bin", needles)
+        first = cache.cache_info()
+        assert first.misses == 1
+        assert first.hits == 0
+        assert len(compiles) == 2 * len(expanded)
+        assert len(escapes) == len(expanded)
+        assert searches == []
+
+        compiles.clear()
+        escapes.clear()
+        assert not audit._matches("export PATH=/usr/bin:/bin", needles)
+        assert audit._matches(f"ExecStart=-{NEEDLE}/app", needles)
+        second = cache.cache_info()
+        assert second.misses == 1
+        assert second.hits == 2
+        assert compiles == []
+        assert escapes == []
+        assert searches == []
+    finally:
+        cache.cache_clear()
+
+
+def test_compiled_pattern_cache_is_keyed_on_expanded_spellings(tmp_path, monkeypatch):
+    home_alpha = tmp_path / "home-alpha"
+    home_beta = tmp_path / "home-beta"
+    home_alpha.mkdir()
+    home_beta.mkdir()
+    needle = (str(home_alpha / "oelala"),)
+    cache = audit._needle_patterns
+    cache.cache_clear()
+    monkeypatch.setattr(audit, "_AUDITED_HOME", "")
+    try:
+        monkeypatch.setenv("HOME", str(home_alpha))
+        assert audit._matches("WorkingDirectory=~/oelala/bin", needle)
+        first = cache.cache_info()
+        assert first.misses == 1
 
         monkeypatch.setenv("HOME", str(home_beta))
         assert not audit._matches("WorkingDirectory=~/oelala/bin", needle)
