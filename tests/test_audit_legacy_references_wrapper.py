@@ -486,6 +486,27 @@ def test_a_sibling_prefix_in_a_wrapper_argument_is_not_a_reference(tmp_path):
     assert audit.scan_processes(proc, NEEDLE) == []
 
 
+def test_a_sibling_script_path_is_not_a_reference(tmp_path):
+    """`sh /srv/old-checkout-loop/supervisor.sh` names the sibling tree, not the audited one."""
+    proc = _ancestor_proc(tmp_path, ["sh", f"{NEEDLE}-loop/supervisor.sh"])
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_sibling_attached_option_value_is_not_a_reference(tmp_path):
+    proc = _ancestor_proc(tmp_path, ["php", f"-f{NEEDLE}-loop/supervisor.php"])
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_a_sibling_relative_script_path_is_not_a_reference(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path, ["sh", "old-checkout-loop/gate.sh"], cwd="/srv"
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
 def test_a_wrapper_forwarding_multiple_audit_path_options_is_not_reported(tmp_path):
     """Every needle occurrence is an audit path-option value; audit flags stay recognized."""
     proc = _ancestor_proc(

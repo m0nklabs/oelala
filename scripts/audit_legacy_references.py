@@ -5865,9 +5865,32 @@ def _cmdline_path(token: str, cwd: str) -> str:
     return os.path.normpath(os.path.join(cwd, token))
 
 
-def _contains_needle(text: str, needle) -> bool:
-    """True when any spelling of ``needle`` occurs in ``text``."""
-    return any(one in text for one in _expand_needle(needle))
+def _token_references_needle(token: str, cwd: str, needle) -> bool:
+    """True when the token names the audited path, with path boundaries preserved.
+
+    A plain substring test reports a sibling (`/srv/old-checkout-loop`); `_matches` supplies
+    the boundary check. Attached option values (`-f/srv/old/x`, `--config=/srv/old/x`) are
+    checked as their value suffix so the option letter before the slash does not hide a real
+    reference.
+    """
+    if _matches(token, needle):
+        return True
+    resolved = _cmdline_path(token, cwd)
+    if resolved != token and _matches(resolved, needle):
+        return True
+    values: list[str] = []
+    _flag, separator, attached = token.partition("=")
+    if separator and attached:
+        values.append(attached)
+    if token.startswith(("-", "+")) and not token.startswith("--") and "/" in token:
+        values.append(token[token.find("/") :])
+    for value in values:
+        if _matches(value, needle):
+            return True
+        value_resolved = _cmdline_path(value, cwd)
+        if value_resolved != value and _matches(value_resolved, needle):
+            return True
+    return False
 
 
 def _ancestor_forwards_audit_cli(argv: list[str], cwd: str, needle) -> bool:
@@ -5881,7 +5904,6 @@ def _ancestor_forwards_audit_cli(argv: list[str], cwd: str, needle) -> bool:
     so the ancestor is reported instead (fail-safe). Relative script tokens are resolved against
     the ancestor cwd (`sh old-checkout/gate.sh` from `/srv`).
     """
-    expanded = _expand_needle(needle)
     value_positions: set[int] = set()
     index = 0
     while index < len(argv):
@@ -5907,10 +5929,7 @@ def _ancestor_forwards_audit_cli(argv: list[str], cwd: str, needle) -> bool:
     for index, token in enumerate(argv):
         if index in value_positions:
             continue
-        if any(one in token for one in expanded):
-            return False
-        resolved = _cmdline_path(token, cwd)
-        if resolved != token and any(one in resolved for one in expanded):
+        if _token_references_needle(token, cwd, needle):
             return False
     return True
 
@@ -6004,7 +6023,9 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
                 or _ancestor_forwards_audit_cli(argv, cwd, needle)
             ):
                 continue
-            if not _contains_needle(cmdline, needle):
+            if not any(
+                _token_references_needle(token, cwd, needle) for token in argv
+            ):
                 continue
         elif not _matches(cmdline, needle):
             continue
