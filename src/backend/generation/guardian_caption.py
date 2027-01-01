@@ -313,7 +313,10 @@ def _extract_video_frames_jpeg(
                     "-i",
                     str(source),
                     "-vf",
-                    (f"fps={frame_rate:.6f},scale='min(768,iw)':-2," "format=yuvj420p"),
+                    (
+                        f"fps={frame_rate:.6f}:eof_action=pass,"
+                        "scale='min(768,iw)':-2,format=yuvj420p"
+                    ),
                     "-frames:v",
                     str(max_frames),
                     "-q:v",

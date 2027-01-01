@@ -373,3 +373,46 @@ def test_extract_video_frames_jpeg_honours_interval_and_max_frames(tmp_path, mon
         video_bytes, frame_interval=0.5, max_frames=2
     )
     assert len(capped) == 2
+
+
+def test_caption_video_keeps_a_frame_for_a_sub_interval_clip(tmp_path, monkeypatch):
+    imageio_ffmpeg = pytest.importorskip("imageio_ffmpeg")
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    monkeypatch.setenv("FFMPEG_BINARY", ffmpeg)
+    _configure_guardian_env(monkeypatch, tmp_path)
+    _patch_vram(monkeypatch)
+    transport = _GuardianHTTPTransport("A quick flash.").install(monkeypatch)
+    source = tmp_path / "short.mp4"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=0.2:size=64x64:rate=5",
+            "-pix_fmt",
+            "yuv420p",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    video_b64 = base64.b64encode(source.read_bytes()).decode("ascii")
+
+    client = GuardianCaptionClient()
+    caption = asyncio.run(
+        client.caption_video(
+            video_data=video_b64, mode="brief", frame_interval=1.0, max_frames=8
+        )
+    )
+
+    assert caption == "A quick flash."
+    blocks = transport.calls[0]["json"]["messages"][0]["content"]
+    assert [block for block in blocks if block["type"] == "image_url"]
+    assert len([block for block in blocks if block["type"] == "image_url"]) == 1
