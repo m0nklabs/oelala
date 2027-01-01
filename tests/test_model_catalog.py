@@ -313,6 +313,70 @@ def test_registry_index_matches_path_and_basename(catalog_module):
     assert registry["PLORA_H3_V2-step00006300.safetensors"] is registry[path_key]
 
 
+def test_build_catalog_propagates_curated_facts_to_markdown(
+    catalog_module, monkeypatch, tmp_path
+):
+    """The generator itself (not only committed artifacts) carries curated facts."""
+    curated_entry = {
+        "filename": "minimax-h3/test_curated.safetensors",
+        "base_model": "minimax_h3",
+        "trigger_words": ["TRIGGER_A", "TRIGGER_B"],
+        "trigger_mode": "required",
+        "trigger_examples": ["TRIGGER_A, a test prompt"],
+        "recommended_strength": 0.8,
+        "strength_range": [0.4, 1.0],
+        "usage_notes": "  curated test note \n",
+        "source_url": "https://civitai.com/models/12345",
+        "civitai_model_id": 12345,
+    }
+    monkeypatch.setattr(catalog_module, "resolve_local_comfy_root", lambda: tmp_path)
+    monkeypatch.setattr(catalog_module, "load_env_token", lambda: None)
+    monkeypatch.setattr(catalog_module, "load_backends", lambda: [])
+    monkeypatch.setattr(
+        catalog_module,
+        "scan_local_models",
+        lambda comfy_root: {"loras/test_curated.safetensors": {"size": 123456789}},
+    )
+    monkeypatch.setattr(catalog_module, "scan_extra_model_roots", lambda root: {})
+    monkeypatch.setattr(
+        catalog_module,
+        "load_lora_usage_registry",
+        lambda: {
+            "minimax-h3/test_curated.safetensors": curated_entry,
+            "test_curated.safetensors": curated_entry,
+        },
+    )
+    monkeypatch.setattr(catalog_module, "list_hf_repo", lambda repo, token: {})
+
+    catalog = catalog_module.build_catalog()
+    entries = [
+        e for e in catalog["entries"] if e["filename"] == "test_curated.safetensors"
+    ]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["family"] == "minimax_h3"
+    assert entry["sources"]["civitai"] == {"model_id": "12345"}
+    assert entry["sources"]["civitai_page"] == {
+        "url": "https://civitai.com/models/12345"
+    }
+    assert entry["curated"] == {
+        "recommended_strength": 0.8,
+        "strength_range": [0.4, 1.0],
+        "trigger_words": ["TRIGGER_A", "TRIGGER_B"],
+        "trigger_mode": "required",
+        "trigger_examples": ["TRIGGER_A, a test prompt"],
+        "usage_notes": "curated test note",
+    }
+    assert "curated usage metadata in docs/lora_registry.yaml" in entry["used_by"]
+
+    markdown = catalog_module.render_marketing(catalog)
+    assert "## Curated LoRA settings" in markdown
+    assert (
+        "| test_curated.safetensors | minimax_h3 | TRIGGER_A, TRIGGER_B | required | 0.80 | 0.40-1.00 |"
+        in markdown
+    )
+
+
 def test_issue_495_registry_entries(lora_registry):
     detailed = lora_registry["minimax-h3/detailed_penis_H3_v1.safetensors"]
     assert detailed["base_model"] == "minimax_h3"
