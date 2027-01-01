@@ -506,6 +506,112 @@ def test_scanned_lora_merges_with_registry_and_adds_unregistered(
     assert "full_path" not in payload
 
 
+def _make_scanned_lora(**overrides):
+    import lora_scanner
+
+    values = {
+        "id": "fake-id",
+        "filename": "foo.safetensors",
+        "name": "Foo",
+        "path": "foo.safetensors",
+        "full_path": "/secret/host/loras/foo.safetensors",
+        "size_bytes": 1048576,
+        "size_mb": 1.0,
+        "modified": 1700000000.0,
+        "category": "root",
+        "tags": [],
+        "base_model": "",
+        "noise_level": "",
+        "format": "",
+        "rank": "",
+        "registry": None,
+    }
+    values.update(overrides)
+    return lora_scanner.LoRAInfo(**values)
+
+
+def _make_registry_meta(display_name, base_model="sdxl"):
+    import lora_scanner
+
+    meta = lora_scanner.LoRARegistry()
+    meta.display_name = display_name
+    meta.base_model = base_model
+    return meta
+
+
+def test_lora_merge_reserves_exact_matches_before_basename_fallback(
+    catalog_env, monkeypatch
+):
+    client, _registry, catalog = catalog_env
+    registry = {
+        "a/foo.safetensors": _make_registry_meta("A Foo"),
+        "b/foo.safetensors": _make_registry_meta("B Foo"),
+    }
+    installed = _make_scanned_lora(
+        path="b/foo.safetensors",
+        name="B Foo",
+        base_model="sdxl",
+        category="b",
+        registry=registry["b/foo.safetensors"],
+    )
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_scanned_loras", lambda: [installed])
+
+    data = _catalog(client, role="loras")
+    assert data["counts"]["loras"] == 2
+    loras = {lora["path"]: lora for lora in data["loras"]}
+    assert set(loras) == {"a/foo.safetensors", "b/foo.safetensors"}
+    assert loras["a/foo.safetensors"]["installed"] is False
+    assert loras["a/foo.safetensors"]["has_registry"] is True
+    assert loras["a/foo.safetensors"]["display_name"] == "A Foo"
+    assert loras["b/foo.safetensors"]["installed"] is True
+    assert loras["b/foo.safetensors"]["display_name"] == "B Foo"
+    assert [lora["path"] for lora in data["loras"] if lora["installed"]] == [
+        "b/foo.safetensors"
+    ]
+
+
+def test_lora_empty_registry_base_model_keeps_inventory_family(
+    catalog_env, monkeypatch
+):
+    client, _registry, catalog = catalog_env
+    registry = {
+        "custom/foo.safetensors": _make_registry_meta(
+            "Inventory Family LoRA", base_model=""
+        )
+    }
+    inventory = {
+        "meta": {"counts": {"entries": 1}},
+        "entries": [
+            {
+                "filename": "foo.safetensors",
+                "role": "lora",
+                "target_dir": "loras",
+                "family": "sdxl",
+                "base_model": "sdxl",
+                "quantization": "fp16",
+                "size_gb": 0.25,
+                "sources": {},
+                "available_on": {"local_comfyui_ai_kvm2": True},
+                "used_by": [],
+                "notes": [],
+            }
+        ],
+    }
+    monkeypatch.setattr(catalog, "_load_lora_registry", lambda: registry)
+    monkeypatch.setattr(catalog, "_load_model_catalog", lambda: inventory)
+
+    data = _catalog(client, role="loras", family="sdxl")
+    assert data["counts"] == {"adapters": 0, "loras": 1, "inventory": 0}
+    lora = data["loras"][0]
+    assert lora["path"] == "custom/foo.safetensors"
+    assert lora["display_name"] == "Inventory Family LoRA"
+    assert lora["base_model"] == "sdxl"
+    assert lora["quantization"] == "fp16"
+    assert lora["size_gb"] == pytest.approx(0.25)
+    assert lora["deprecated"] is False
+
+
 def test_catalog_inventory_contract(catalog_env):
     client, _registry, _catalog_module = catalog_env
     import yaml

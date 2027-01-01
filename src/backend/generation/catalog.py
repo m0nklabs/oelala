@@ -784,21 +784,31 @@ def _build_loras(
             "sources": sources,
         }
         model_kwargs.update(fields)
+        # The inventory can enrich an empty registry base_model; keep it.
+        model_kwargs["base_model"] = base_model
         if family is not None and _canonical_family(base_model) != family:
             return None
         return CatalogLora(**model_kwargs)
 
+    # Reserve exact path matches first so basename fallback (for flattened
+    # scanner paths) can never steal a file from its own registry key.
+    exact_matches: dict[str, Any] = {}
+    for registry_key in registry:
+        candidate = scanned_by_path.get(registry_key)
+        if candidate is not None and id(candidate) not in matched_scan_ids:
+            exact_matches[registry_key] = candidate
+            matched_scan_ids.add(id(candidate))
+
     for registry_key in sorted(registry):
         registry_entry = registry[registry_key]
         basename = registry_key.rsplit("/", 1)[-1]
-        candidate = scanned_by_path.get(registry_key)
+        candidate = exact_matches.get(registry_key)
         if candidate is None:
             for maybe in scanned_by_basename.get(basename, []):
-                if id(maybe) not in matched_scan_ids:
+                if id(maybe) not in matched_scan_ids and maybe.path not in registry:
+                    matched_scan_ids.add(id(maybe))
                     candidate = maybe
                     break
-        if candidate is not None:
-            matched_scan_ids.add(id(candidate))
         lora = _entry(
             registry_key=registry_key,
             registry_entry=registry_entry,
