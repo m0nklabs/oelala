@@ -1,0 +1,2 @@
+### Fixed
+- `HEALTH_PROBE_MAX_WORKERS` is now resolved at probe call time instead of being bound as a `_ProbeState.run()` default argument at import. An environment value set or changed after import takes effect on the next `/health` poll, is parsed as a positive integer and clamped to `HEALTH_PROBE_MAX_WORKERS_LIMIT` (32), while empty, non-integer or non-positive values fall back to the default of 2. Monkeypatching the module constant or passing `max_workers` explicitly keeps working.

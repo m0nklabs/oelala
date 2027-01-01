@@ -573,6 +573,138 @@ def test_probe_state_caps_stuck_workers():
     assert state.workers == 0
 
 
+def _observe_replacement_allowed_after_wedged_worker(
+    state, wedged_workers: int, **run_kwargs
+) -> bool:
+    """Report whether one more probe starts after *wedged_workers* stuck probes.
+
+    Each stuck probe blocks on a shared release event, so the workers stay
+    occupied past ``stale_after``. The final ``state.run`` returns immediately:
+    True when a replacement slot was free (its fresh probe ran), False when
+    the worker cap refused it.
+    """
+    import threading
+    import time
+
+    release = threading.Event()
+    started = []
+    threads = []
+
+    def _probe_for(index):
+        def _probe():
+            started[index].set()
+            release.wait(timeout=5.0)
+            return True
+
+        return _probe
+
+    try:
+        for index in range(wedged_workers):
+            started.append(threading.Event())
+            thread = threading.Thread(
+                target=lambda idx=index: state.run(
+                    _probe_for(idx),
+                    wait_budget=0.05,
+                    stale_after=0.05,
+                    **run_kwargs,
+                )
+            )
+            threads.append(thread)
+            thread.start()
+            assert started[index].wait(1.0), "probe worker never started"
+            # Let the running probe become stale so the next poll would
+            # normally replace it.
+            time.sleep(0.1)
+        return state.run(
+            lambda: True,
+            wait_budget=0.05,
+            stale_after=0.05,
+            **run_kwargs,
+        )
+    finally:
+        release.set()
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(1.0)
+
+
+def test_probe_state_reads_max_workers_at_call_time(monkeypatch):
+    """Monkeypatching HEALTH_PROBE_MAX_WORKERS must affect existing states."""
+    monkeypatch.delenv("HEALTH_PROBE_MAX_WORKERS", raising=False)
+    monkeypatch.setattr(app_module, "HEALTH_PROBE_MAX_WORKERS", 1)
+
+    state = app_module._ProbeState()
+    assert _observe_replacement_allowed_after_wedged_worker(state, 1) is False
+    assert state.workers == 0
+    assert state.inflight is False
+
+    monkeypatch.setattr(app_module, "HEALTH_PROBE_MAX_WORKERS", 3)
+    state = app_module._ProbeState()
+    assert _observe_replacement_allowed_after_wedged_worker(state, 2) is True
+    assert state.workers == 0
+
+
+def test_probe_state_reads_max_workers_env_after_import(monkeypatch):
+    """HEALTH_PROBE_MAX_WORKERS set after import applies on the next poll."""
+    monkeypatch.setenv("HEALTH_PROBE_MAX_WORKERS", "3")
+    state = app_module._ProbeState()
+    assert _observe_replacement_allowed_after_wedged_worker(state, 2) is True
+    assert state.workers == 0
+
+    # Lowering the env var between calls takes effect immediately too.
+    monkeypatch.setenv("HEALTH_PROBE_MAX_WORKERS", "1")
+    state = app_module._ProbeState()
+    assert _observe_replacement_allowed_after_wedged_worker(state, 1) is False
+    assert state.workers == 0
+
+    assert app_module._health_probe_max_workers() == 1
+
+
+def test_probe_state_max_workers_env_validation(monkeypatch):
+    """Invalid env values fall back; large values are clamped."""
+    monkeypatch.delenv("HEALTH_PROBE_MAX_WORKERS", raising=False)
+    assert app_module.HEALTH_PROBE_MAX_WORKERS == 2
+    assert app_module._health_probe_max_workers() == 2
+
+    for invalid in ("", "   ", "not-a-number", "0", "-3"):
+        monkeypatch.setenv("HEALTH_PROBE_MAX_WORKERS", invalid)
+        assert app_module._health_probe_max_workers() == 2
+
+    monkeypatch.setenv("HEALTH_PROBE_MAX_WORKERS", "4")
+    assert app_module._health_probe_max_workers() == 4
+
+    monkeypatch.setenv("HEALTH_PROBE_MAX_WORKERS", "999999")
+    assert (
+        app_module._health_probe_max_workers()
+        == app_module.HEALTH_PROBE_MAX_WORKERS_LIMIT
+    )
+
+    # A bad value must not break probing: the default cap still applies.
+    monkeypatch.setenv("HEALTH_PROBE_MAX_WORKERS", "not-a-number")
+    state = app_module._ProbeState()
+    assert _observe_replacement_allowed_after_wedged_worker(state, 1) is True
+    assert state.workers == 0
+
+
+def test_probe_state_explicit_max_workers_overrides_env(monkeypatch):
+    """An explicit max_workers argument still wins over the env setting."""
+    monkeypatch.setenv("HEALTH_PROBE_MAX_WORKERS", "5")
+    state = app_module._ProbeState()
+    assert (
+        _observe_replacement_allowed_after_wedged_worker(state, 1, max_workers=1)
+        is False
+    )
+    assert state.workers == 0
+
+    monkeypatch.setenv("HEALTH_PROBE_MAX_WORKERS", "1")
+    state = app_module._ProbeState()
+    assert (
+        _observe_replacement_allowed_after_wedged_worker(state, 2, max_workers=3)
+        is True
+    )
+    assert state.workers == 0
+
+
 @pytest.mark.asyncio
 async def test_health_stuck_probe_worker_cap_bounds_polls(monkeypatch):
     import threading
