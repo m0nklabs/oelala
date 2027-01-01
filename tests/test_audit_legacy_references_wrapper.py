@@ -124,6 +124,27 @@ def test_python_check_hash_based_pycs_option_before_the_script(tmp_path):
     assert len(audit.scan_processes(proc, NEEDLE)) == 1
 
 
+def test_an_empty_argument_does_not_shift_the_wrapper_parse(tmp_path):
+    """`python3 -W "" /opt/gate.py --path /srv/old`: the empty value keeps `/opt/gate.py` a script."""
+    proc = _ancestor_proc(
+        tmp_path,
+        ["python3", "-W", "", "/opt/gate.py", "--path", NEEDLE],
+        cwd="/tmp",
+    )
+
+    assert audit.scan_processes(proc, NEEDLE) == []
+
+
+def test_an_empty_argument_still_reports_a_script_inside_the_tree(tmp_path):
+    proc = _ancestor_proc(
+        tmp_path,
+        ["python3", "-W", "", f"{NEEDLE}/supervisor.py"],
+        cwd="/tmp",
+    )
+
+    assert len(audit.scan_processes(proc, NEEDLE)) == 1
+
+
 def test_bash_shopt_option_before_the_script(tmp_path):
     """`bash -O extglob /srv/old/supervisor.sh`: `extglob` is an option value, not the script."""
     proc = _ancestor_proc(

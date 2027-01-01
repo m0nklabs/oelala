@@ -6383,9 +6383,12 @@ def scan_processes(proc_root: Path, needle: str) -> list[dict]:
             # The bounded read cannot see the whole command line; report it rather than certify it.
             unreadable += 1
             continue
-        argv = [
-            part.decode(errors="ignore") for part in raw.split(b"\x00") if part
-        ]
+        # Remove only the terminating NUL separator: an empty argument (`python3 -W "" …`)
+        # must stay in argv so the option/value pairing does not shift.
+        parts = raw.split(b"\x00")
+        if parts and parts[-1] == b"":
+            parts.pop()
+        argv = [part.decode(errors="ignore") for part in parts]
         cmdline = " ".join(argv)
         # PID exclusion above says "this is us"; a substring test on the script name does not.
         # `tail -f …/audit_legacy_references.py.log /srv/old/data` is a real dependency and was
