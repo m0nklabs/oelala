@@ -59,6 +59,12 @@ V1_STUB_OPERATIONS = [
     ("get", "/api/v1/jobs/{job_id}/download"),
 ]
 
+V2_OPERATIONS = [
+    ("post", "/v2/generate"),
+    ("get", "/v2/adapters"),
+    ("post", "/v2/estimate"),
+]
+
 WEBHOOK_OPERATIONS = [
     ("get", "/webhooks"),
     ("post", "/webhooks"),
@@ -369,6 +375,75 @@ def test_v2_generate_documents_truthful_error_responses(spec):
         assert status in estimate_responses, (
             f"POST /v2/estimate is missing documented response {status}"
         )
+
+
+def test_v2_operations_document_request_id_header_and_error_envelopes(spec):
+    """V2 operations document X-Request-ID and the request_id/code envelope."""
+    components = spec["components"]["schemas"]
+    for method, path in V2_OPERATIONS:
+        operation = spec["paths"][path][method]
+        header_params = [
+            parameter
+            for parameter in operation.get("parameters", [])
+            if parameter.get("in") == "header"
+            and parameter.get("name") == "X-Request-ID"
+        ]
+        assert len(header_params) == 1, (
+            f"{method.upper()} {path} must declare one optional X-Request-ID header"
+        )
+        assert header_params[0].get("required") is False
+        assert header_params[0]["schema"]["pattern"] == "^[A-Za-z0-9._:-]{1,128}$"
+
+        for status, response in operation["responses"].items():
+            assert "X-Request-ID" in response.get("headers", {}), (
+                f"{method.upper()} {path} response {status} must document the "
+                "X-Request-ID response header"
+            )
+            if str(status).startswith("2"):
+                continue
+            ref = response["content"]["application/json"]["schema"]["$ref"]
+            schema_name = ref.rsplit("/", 1)[-1]
+            schema = components[schema_name]
+            properties = schema["properties"]
+            assert {"detail", "request_id", "code"} <= set(properties), (
+                f"{method.upper()} {path} response {status} schema {schema_name} "
+                "must include detail, request_id and code"
+            )
+            assert {"detail", "request_id", "code"} <= set(
+                schema.get("required", [])
+            ), (
+                f"{status} response schema {schema_name} must require the envelope fields"
+            )
+
+
+def test_v2_error_envelopes_match_documented_runtime_schemas(client, monkeypatch):
+    """Runtime V2 error bodies match the documented envelope component schemas."""
+    import src.backend.generation.v2_api as v2_api
+
+    components = json.loads(SPEC_PATH.read_text(encoding="utf-8"))["components"][
+        "schemas"
+    ]
+
+    monkeypatch.setattr(v2_api, "_registry", None)
+    not_initialized = client.get("/v2/adapters")
+    assert not_initialized.status_code == 503
+    v2_error = components["V2Error"]
+    assert set(not_initialized.json()) == set(v2_error["required"])
+    assert (
+        not_initialized.json()["request_id"] == not_initialized.headers["X-Request-ID"]
+    )
+    assert not_initialized.json()["code"] in v2_error["properties"]["code"]["examples"]
+
+    validation = client.post(
+        "/v2/generate", json={"operation": "invalid_op", "target_type": "image"}
+    )
+    assert validation.status_code == 422
+    v2_validation = components["V2ValidationError"]
+    assert set(validation.json()) == set(v2_validation["required"])
+    assert validation.json()["code"] == v2_validation["properties"]["code"]["const"]
+    assert validation.json()["request_id"] == validation.headers["X-Request-ID"]
+    assert isinstance(validation.json()["detail"], list)
+    assert set(validation.json()["detail"][0]) >= {"loc", "msg", "type"}
 
 
 def test_webhook_and_v1_error_responses_are_truthful(spec):
