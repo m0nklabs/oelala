@@ -149,6 +149,8 @@ describe('TextToVideoTool H3 duration frames', () => {
         'eros_int8',
         'dasiwa_turbo',
         'dasiwa',
+        'sulphur',
+        'sulphur_w4a8',
         'official',
       ])
     )
@@ -159,5 +161,16 @@ describe('TextToVideoTool H3 duration frames', () => {
     await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
 
     expect(generateMock.mock.calls[0][0].model_variant).toBe('eros_int8')
+  })
+
+  it('sends the Sulphur-3 variant selection', async () => {
+    const { container } = render(<TextToVideoTool />)
+
+    const select = h3VariantSelect(container)
+    fireEvent.change(select, { target: { value: 'sulphur' } })
+    fireEvent.click(screen.getByRole('button', { name: /Generate Video/i }))
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+
+    expect(generateMock.mock.calls[0][0].model_variant).toBe('sulphur')
   })
 })

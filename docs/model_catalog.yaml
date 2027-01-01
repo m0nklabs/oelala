@@ -11,10 +11,10 @@ meta:
   - LORA_HF_MIRROR_REPO
   windows_pc_probe: unreachable during generation (marked unverified)
   counts:
-    entries: 226
+    entries: 228
     by_role:
       checkpoint: 7
-      diffusion_model: 18
+      diffusion_model: 20
       lora: 132
       other: 45
       text_encoder: 14
@@ -25,7 +25,7 @@ meta:
       flux2: 4
       krea2: 1
       ltx23: 18
-      minimax_h3: 20
+      minimax_h3: 22
       qwen_image_edit: 4
       sdxl: 20
       unknown: 117
@@ -825,6 +825,44 @@ entries:
   - runpod_i2i_worker registry (deploy/runpod-i2i/handler.py)
   notes:
   - Qwen Image Edit 2511 UNET (fp8 mixed precision)
+- filename: s3.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: unknown
+  size_gb: 40.23
+  sources:
+    hf_upstream:
+      repo: SulphurAI/Sulphur-3
+      path: s3.safetensors
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  - 'minimax_h3 adapters: model_variant=sulphur (non-turbo)'
+  notes:
+  - Sulphur-3 uncensored MiniMax-H3 FL2VA finetune, t2v/i2v only (full precision, 80 GB workers; model_variant='sulphur')
+- filename: s3_w4a8.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: minimax_h3
+  base_model: MiniMax-H3
+  quantization: w4a8
+  size_gb: 11.43
+  sources:
+    hf_upstream:
+      repo: SulphurAI/Sulphur-3
+      path: quantized/s3_w4a8.safetensors
+  available_on:
+    runpod_h3_worker: on_demand_download
+    windows_pc_comfyui: unverified
+  used_by:
+  - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
+  - 'minimax_h3 adapters: model_variant=sulphur_w4a8 (non-turbo)'
+  notes:
+  - Sulphur-3 uncensored MiniMax-H3 FL2VA finetune, t2v/i2v only (w4a8 lower-VRAM quant for 48 GB workers; model_variant='sulphur_w4a8')
 - filename: CyberRealistic_Negative_PONY_V2-neg.safetensors
   role: other
   target_dir: embeddings

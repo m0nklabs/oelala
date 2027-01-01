@@ -123,6 +123,12 @@ export default function Dashboard() {
   // For I2V creations picker mode
   const [i2vCreationsMode, setI2vCreationsMode] = useState(false)
   const [i2vOnSelectImage, setI2vOnSelectImage] = useState(null)
+  // Stable callback: ImageToVideoTool re-runs its creations-mode effect on every
+  // identity change, so an inline callback would reset/re-enable it each render.
+  const onCreationsModeChange = useCallback((enabled, onSelect) => {
+    setI2vCreationsMode(enabled)
+    setI2vOnSelectImage(() => onSelect)
+  }, [])
 
   // Pending import: { item, workflow } - set when user picks "Use in tool" from MyMedia
   const [pendingImport, setPendingImport] = useState(null)
@@ -261,12 +267,6 @@ export default function Dashboard() {
 
   const renderControls = () => {
     const onRefreshHistory = () => setHistoryRefreshToken((n) => n + 1)
-
-    // Callback for I2V to enter/exit creations picker mode
-    const onCreationsModeChange = (enabled, onSelect) => {
-      setI2vCreationsMode(enabled)
-      setI2vOnSelectImage(() => onSelect)
-    }
 
     // Callback for tools to expose their params
     const onParamsChange = (params) => {
@@ -659,8 +659,9 @@ export default function Dashboard() {
               />
             )}
 
-            {/* Show OutputPanel only when there's active output, otherwise show MyMediaTool */}
-            {output ? (
+            {/* Show OutputPanel only when there's active output, otherwise show MyMediaTool.
+                The I2V creations picker stays visible even when an output is displayed. */}
+            {output && !i2vCreationsMode ? (
               <OutputPanel
                 output={output}
                 refreshToken={historyRefreshToken}
@@ -688,7 +689,7 @@ export default function Dashboard() {
                 )}
                 <div style={{ flex: 1, overflow: 'hidden' }}>
                   <MyMediaTool
-                    filter="all"
+                    filter={i2vCreationsMode ? 'image' : 'all'}
                     selectionMode={i2vCreationsMode}
                     onSelectItem={i2vOnSelectImage}
                     onSendToTool={handleSendToTool}

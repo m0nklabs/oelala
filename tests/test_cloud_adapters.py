@@ -350,6 +350,23 @@ class TestMiniMaxH3CloudI2V:
             {"name": "minimax-h3/test.safetensors", "strength": 0.8}
         ]
 
+    def test_build_workflow_passes_sulphur_model_variant(self):
+        mock_comfyui = MagicMock()
+        mock_comfyui.build_cloud_minimax_h3_i2v_workflow.return_value = {"h3_i2v": True}
+
+        adapter = MiniMaxH3CloudI2VAdapter(comfyui_client_fn=lambda: mock_comfyui)
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.VIDEO,
+            prompt="test",
+            input_images=["img.png"],
+            frames=124,
+            model_variant="sulphur",
+        )
+        adapter.build_workflow(req)
+        call_kwargs = mock_comfyui.build_cloud_minimax_h3_i2v_workflow.call_args[1]
+        assert call_kwargs["model_variant"] == "sulphur"
+
     @pytest.mark.asyncio
     async def test_execute_passes_lora_downloads(self):
         mock_submit = AsyncMock(
@@ -529,6 +546,22 @@ class TestMiniMaxH3CloudT2V:
         result = adapter.build_workflow(req)
         assert result == {"h3_t2v": True}
         mock_comfyui.build_cloud_minimax_h3_t2v_workflow.assert_called_once()
+
+    def test_build_workflow_passes_sulphur_model_variant(self):
+        mock_comfyui = MagicMock()
+        mock_comfyui.build_cloud_minimax_h3_t2v_workflow.return_value = {"h3_t2v": True}
+
+        adapter = MiniMaxH3CloudT2VAdapter(comfyui_client_fn=lambda: mock_comfyui)
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.VIDEO,
+            prompt="a cat surfing",
+            frames=124,
+            model_variant="sulphur",
+        )
+        adapter.build_workflow(req)
+        call_kwargs = mock_comfyui.build_cloud_minimax_h3_t2v_workflow.call_args[1]
+        assert call_kwargs["model_variant"] == "sulphur"
 
     def test_build_workflow_passes_megapixels(self):
         mock_comfyui = MagicMock()

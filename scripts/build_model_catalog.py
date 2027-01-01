@@ -90,7 +90,7 @@ QUANT_TOKENS = [
 # reported with family "unknown" instead of a guess.
 FAMILY_PATTERNS = [
     (
-        r"(?i)minimax[-_]h3|h3erosmax|10eros_max|dasiwaminimaxh3",
+        r"(?i)minimax[-_]h3|h3erosmax|10eros_max|dasiwaminimaxh3|sulphur|^s3(?:[._-]|$)",
         "minimax_h3",
         "MiniMax-H3",
     ),
