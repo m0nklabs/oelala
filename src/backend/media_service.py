@@ -198,6 +198,18 @@ def _idempotent_extension(mime_type: Optional[str]) -> Optional[str]:
     return _IDEMPOTENT_MIME_EXTENSIONS.get(base)
 
 
+def _postgrest_eq_filter(value: str) -> str:
+    """Build a PostgREST ``eq`` filter with the value safely quoted.
+
+    PostgREST reserves ``,``, ``.``, ``:``, ``*``, ``(`` and ``)`` in filter
+    values, and a storage path always contains a dot (its extension) and may
+    contain other reserved characters from a user filename. Double-quoting the
+    value and escaping embedded quotes/backslashes keeps the filter exact.
+    """
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'eq."{escaped}"'
+
+
 class MediaService:
     """
     Unified media service that syncs MinIO storage with Supabase metadata.
@@ -658,6 +670,40 @@ class MediaService:
                 headers=self._supabase_headers(),
             )
 
+        return True
+
+    async def delete_media_record_by_path(
+        self, user_id: str, storage_path: str
+    ) -> bool:
+        """
+        Delete the user_media row(s) matching (user_id, storage_path).
+
+        Used after an object was removed from storage, so the metadata row
+        cannot outlive its file and the media keeps resurfacing in lists
+        built from Supabase. Returns True when the delete succeeded (zero
+        matching rows is still a success); False when Supabase is not
+        configured or the request failed.
+
+        Args:
+            user_id: Owner's UUID
+            storage_path: Full path, e.g. users/{user_id}/videos/file.mp4
+        """
+        if not (self.supabase_url and self.supabase_key):
+            return False
+
+        resp = await self.http_client.delete(
+            f"{self.supabase_url}/rest/v1/user_media",
+            params={
+                "user_id": _postgrest_eq_filter(user_id),
+                "storage_path": _postgrest_eq_filter(storage_path),
+            },
+            headers=self._supabase_headers(),
+        )
+        if resp.status_code not in (200, 204):
+            logger.error(
+                f"❌ Supabase row delete failed: {resp.status_code} {resp.text}"
+            )
+            return False
         return True
 
     def generate_signed_url(
