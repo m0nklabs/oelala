@@ -137,7 +137,7 @@ class TestRegionPinned:
         assert client._minio._base_url.region == "eu-west-1"
 
     def test_get_client_reads_region_env(self, monkeypatch):
-        import storage_client as sc
+        sc = sys.modules["storage_client"]
 
         monkeypatch.setenv("MINIO_REGION", "eu-west-1")
         monkeypatch.setenv("STORAGE_PUBLIC_NODES", self.PUBLIC_NODE)
@@ -605,7 +605,7 @@ class TestGetClientSingleton:
         },
     )
     def test_get_client_reads_env(self):
-        import storage_client as sc
+        sc = sys.modules["storage_client"]
 
         sc._default_client = None  # Reset singleton
 
