@@ -206,4 +206,98 @@ describe('TextToImageTool model dropdown', () => {
       expect.objectContaining({ adapter_hint: 'flux2-local-t2i', cfg: 6 })
     )
   })
+
+  it('resets stale persisted SDXL defaults when hydrating a Krea 2 model', async () => {
+    // State saved by the old button grid: selecting Krea 2 Turbo did not
+    // reset steps/cfg/sampler/scheduler, so SDXL's 30 steps / CFG 7.5 /
+    // dpmpp_2m + karras were persisted with the Krea 2 checkpoint.
+    localStorage.setItem(
+      'oelala_settings_text_to_image',
+      JSON.stringify({
+        model: TURBO,
+        steps: 30,
+        cfg: 7.5,
+        guidance: 3.5,
+        sampler: 'dpmpp_2m',
+        scheduler: 'karras',
+        seed: -1,
+      })
+    )
+    render(<TextToImageTool />)
+    expect(modelSelect().value).toBe(TURBO)
+
+    fillPrompt('a fox in snow')
+    clickGenerate()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    expect(generateMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        adapter_hint: 'krea2-local-t2i',
+        checkpoint: TURBO,
+        steps: 8,
+        cfg: 1,
+        sampler: 'euler',
+        scheduler: 'simple',
+      })
+    )
+  })
+
+  it('resets stale persisted sampler/cfg when hydrating Flux.2', async () => {
+    localStorage.setItem(
+      'oelala_settings_text_to_image',
+      JSON.stringify({
+        model: FLUX2,
+        steps: 30,
+        cfg: 7.5,
+        guidance: 3.5,
+        sampler: 'dpmpp_2m',
+        scheduler: 'karras',
+        seed: -1,
+      })
+    )
+    render(<TextToImageTool />)
+    expect(modelSelect().value).toBe(FLUX2)
+
+    fillPrompt('a misty lake')
+    clickGenerate()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    expect(generateMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        adapter_hint: 'flux2-local-t2i',
+        checkpoint: FLUX2,
+        steps: 20,
+        cfg: 4,
+      })
+    )
+  })
+
+  it('keeps valid persisted Krea 2 sampler pair and custom steps on hydration', async () => {
+    localStorage.setItem(
+      'oelala_settings_text_to_image',
+      JSON.stringify({
+        model: MUSE,
+        steps: 14,
+        cfg: 0.8,
+        guidance: 3.5,
+        sampler: 'euler',
+        scheduler: 'beta',
+        seed: -1,
+      })
+    )
+    render(<TextToImageTool />)
+    expect(modelSelect().value).toBe(MUSE)
+
+    fillPrompt('a knight')
+    clickGenerate()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    expect(generateMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        adapter_hint: 'krea2-local-t2i',
+        checkpoint: MUSE,
+        steps: 14,
+        cfg: 0.8,
+        sampler: 'euler',
+        scheduler: 'beta',
+      })
+    )
+  })
 })

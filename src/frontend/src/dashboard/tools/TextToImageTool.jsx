@@ -17,10 +17,11 @@ import ResetDefaultsButton from '../../components/ResetDefaultsButton'
 // Models grouped by category. Each entry carries the specs shown in the
 // dropdown/detail panel and the recommended defaults applied when the model
 // is selected:
-//   steps/cfg/guidance/sampler/scheduler — applied to the matching state so a
-//   switch from SDXL (30 steps, CFG 7.5, karras) never leaks into Krea 2/Flux.
-//   `usesGuidance` marks Flux-family models: their adapters read the request's
-//   `cfg` field as guidance, so the UI sends the guidance slider value there.
+//   steps + cfg (SDXL/Krea 2) or guidance (Flux-family) + sampler/scheduler —
+//   applied to the matching state so a switch from SDXL (30 steps, CFG 7.5,
+//   karras) never leaks into Krea 2/Flux. `usesGuidance` marks Flux-family
+//   models: their adapters read the request's `cfg` field as guidance, so the
+//   UI sends the `guidance` slider state there.
 const MODEL_GROUPS = {
   krea2: {
     label: '⚡ Krea 2',
@@ -32,7 +33,7 @@ const MODEL_GROUPS = {
         desc: 'Distilled Krea 2 — fast, high quality',
         family: 'Krea 2',
         format: 'INT8 ConvRot · 13.49 GB',
-        steps: 8, cfg: 1.0, guidance: 3.5, sampler: 'euler', scheduler: 'simple',
+        steps: 8, cfg: 1.0, sampler: 'euler', scheduler: 'simple',
       },
       {
         value: 'Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors',
@@ -40,7 +41,7 @@ const MODEL_GROUPS = {
         desc: 'Muse V4.5 finetune — cinematic, detailed. Published as Euler · Beta · 10 steps · CFG 1',
         family: 'Krea 2',
         format: 'INT8 ConvRot · 13.49 GB',
-        steps: 10, cfg: 1.0, guidance: 3.5, sampler: 'euler', scheduler: 'beta',
+        steps: 10, cfg: 1.0, sampler: 'euler', scheduler: 'beta',
       },
     ]
   },
@@ -54,7 +55,7 @@ const MODEL_GROUPS = {
         desc: 'Highest quality, slower — guidance-based',
         family: 'Flux',
         format: 'FP8 · 17 GB',
-        steps: 20, cfg: 3.5, guidance: 3.5, sampler: 'euler', scheduler: 'simple',
+        steps: 20, guidance: 3.5, sampler: 'euler', scheduler: 'simple',
         usesGuidance: true,
       },
     ]
@@ -69,14 +70,14 @@ const MODEL_GROUPS = {
         desc: '32B, multi-GPU — guidance-based',
         family: 'Flux 2',
         format: 'GGUF Q4_K_M · 32B',
-        steps: 20, cfg: 4.0, guidance: 4.0, sampler: 'euler', scheduler: 'simple',
+        steps: 20, guidance: 4.0, sampler: 'euler', scheduler: 'simple',
         usesGuidance: true,
       },
     ]
   },
   sdxl: {
     label: '🎨 SDXL-Pony',
-    desc: 'NSFW-ecosysteem',
+    desc: 'NSFW ecosystem',
     models: [
       {
         value: 'CyberRealistic_Pony_v14.1_FP16.safetensors',
@@ -84,7 +85,7 @@ const MODEL_GROUPS = {
         desc: 'Photorealistic + Pony tags',
         family: 'SDXL-Pony',
         format: 'FP16',
-        steps: 30, cfg: 7.5, guidance: 3.5, sampler: 'dpmpp_2m', scheduler: 'karras',
+        steps: 30, cfg: 7.5, sampler: 'dpmpp_2m', scheduler: 'karras',
       },
       {
         value: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
@@ -92,7 +93,7 @@ const MODEL_GROUPS = {
         desc: 'Booru tags, NSFW',
         family: 'SDXL-Pony',
         format: 'FP16',
-        steps: 30, cfg: 7.5, guidance: 3.5, sampler: 'dpmpp_2m', scheduler: 'karras',
+        steps: 30, cfg: 7.5, sampler: 'dpmpp_2m', scheduler: 'karras',
       },
       {
         value: 'reapony_v90.safetensors',
@@ -100,7 +101,7 @@ const MODEL_GROUPS = {
         desc: 'Realistic + Pony',
         family: 'SDXL-Pony',
         format: 'FP16',
-        steps: 30, cfg: 7.5, guidance: 3.5, sampler: 'dpmpp_2m', scheduler: 'karras',
+        steps: 30, cfg: 7.5, sampler: 'dpmpp_2m', scheduler: 'karras',
       },
     ]
   },
@@ -125,9 +126,15 @@ const getModelSpec = (modelValue) => {
 
 // One-line spec summary shown in the dropdown option and detail panel.
 const formatModelSpecs = (m) => {
-  const cfgLabel = m.usesGuidance ? `Guidance ${m.cfg}` : `CFG ${m.cfg}`
+  const cfgLabel = m.usesGuidance ? `Guidance ${m.guidance}` : `CFG ${m.cfg}`
   return `${m.format} · ${m.steps} steps · ${cfgLabel} · ${m.sampler}/${m.scheduler}`
 }
+
+// Sampler/scheduler controls offered for SDXL. Krea 2 and Flux families expose
+// no sampler/scheduler choice, so their (persisted) pair must be the model's
+// recommended pair.
+const SDXL_SAMPLERS = ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde']
+const SDXL_SCHEDULERS = ['normal', 'karras', 'exponential', 'sgm_uniform']
 
 // Max LoRA slots per model type (mirrors backend adapter max_loras)
 const MAX_LORAS = { sdxl: 3, krea2: 1 }
@@ -181,19 +188,37 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
 
   const selectedModelSpec = getModelSpec(model)
 
-  // Apply the selected model's recommended defaults to the generation state
-  // (steps, cfg, guidance, sampler, scheduler) so switching families never
+  // Apply a model spec's recommended defaults to the generation state
+  // (steps, cfg/guidance, sampler, scheduler) so switching families never
   // leaves SDXL's 30 steps / CFG 7.5 on a Krea 2 or Flux model.
-  const handleModelChange = (nextModel) => {
-    setModel(nextModel)
-    const spec = getModelSpec(nextModel)
+  const applyModelDefaults = (spec) => {
     if (!spec) return
     setSteps(spec.steps)
-    setCfg(spec.cfg)
-    setGuidance(spec.guidance)
+    setCfg(spec.usesGuidance ? spec.guidance : spec.cfg)
+    if (spec.usesGuidance) setGuidance(spec.guidance)
     setSampler(spec.sampler)
     setScheduler(spec.scheduler)
   }
+
+  const handleModelChange = (nextModel) => {
+    setModel(nextModel)
+    applyModelDefaults(getModelSpec(nextModel))
+  }
+
+  // One-time hydration guard for settings persisted by the old button-grid UI:
+  // selecting Krea 2/Flux there did not reset sampler/scheduler, so a saved
+  // model can carry SDXL's dpmpp_2m/karras pair (and 30 steps / CFG 7.5) into
+  // the first Generate. If the hydrated pair is not valid for the selected
+  // model's family, re-apply that model's recommended defaults once; SDXL keeps
+  // any supported pair and valid persisted Krea 2/Flux custom steps survive.
+  useEffect(() => {
+    const spec = getModelSpec(model)
+    if (!spec) return
+    const pairValid = getModelType(model) === 'sdxl'
+      ? SDXL_SAMPLERS.includes(sampler) && SDXL_SCHEDULERS.includes(scheduler)
+      : sampler === spec.sampler && scheduler === spec.scheduler
+    if (!pairValid) applyModelDefaults(spec)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps -- mount-only hydration guard
 
   // ── Auto-save settings ──────────────────────────────────────────────
   const settingsSnapshot = useMemo(() => ({
@@ -555,7 +580,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
               <div>
                 Recommended: {selectedModelSpec.steps} steps ·{' '}
                 {selectedModelSpec.usesGuidance
-                  ? `Guidance ${selectedModelSpec.cfg}`
+                  ? `Guidance ${selectedModelSpec.guidance}`
                   : `CFG ${selectedModelSpec.cfg}`}
               </div>
               <div>
@@ -726,7 +751,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
 
                 <div className="form-group">
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                    <label className="grok-section-label">Guidance <InfoTooltip text={`Controls how much the model follows your prompt vs being creative. Low (1-3) = more creative freedom. High (7-10) = strict prompt adherence. Default: ${selectedModelSpec?.cfg ?? 3.5} for ${selectedModelSpec?.label || 'Flux'}.`} /></label>
+                    <label className="grok-section-label">Guidance <InfoTooltip text={`Controls how much the model follows your prompt vs being creative. Low (1-3) = more creative freedom. High (7-10) = strict prompt adherence. Default: ${selectedModelSpec?.usesGuidance ? selectedModelSpec.guidance : 3.5} for ${selectedModelSpec?.label || 'Flux'}.`} /></label>
                     <span className="nav-badge">{guidance}</span>
                   </div>
                   <input
@@ -796,7 +821,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
                 <div className="form-group">
                   <label className="grok-section-label">Sampler <InfoTooltip text="The sampling algorithm used for denoising. euler = simple/fast. dpmpp_2m = high quality. euler_ancestral = more variation. dpmpp_sde = slower but very detailed." /></label>
                   <div className="grok-toggle-group" style={{ flexWrap: 'wrap', gap: '4px' }}>
-                    {['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde'].map((s) => (
+                      {SDXL_SAMPLERS.map((s) => (
                       <button
                         key={s}
                         className={`grok-toggle-btn ${sampler === s ? 'active' : ''}`}
@@ -812,7 +837,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
                 <div className="form-group">
                   <label className="grok-section-label">Scheduler <InfoTooltip text="Controls the noise schedule curve. normal = standard. karras = smooth transitions (recommended for most). exponential = more aggressive. sgm_uniform = even spacing." /></label>
                   <div className="grok-toggle-group" style={{ flexWrap: 'wrap', gap: '4px' }}>
-                    {['normal', 'karras', 'exponential', 'sgm_uniform'].map((s) => (
+                      {SDXL_SCHEDULERS.map((s) => (
                       <button
                         key={s}
                         className={`grok-toggle-btn ${scheduler === s ? 'active' : ''}`}
