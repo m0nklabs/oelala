@@ -84,6 +84,7 @@ describe('ImageToImageTool model visibility', () => {
     expect(select.value).toBe(LOCAL_PONY)
     expect(screen.getByTestId('i2i-model-detail')).toHaveTextContent(/Engine:\s*RunPod I2I worker \(cloud\)/)
     expect(screen.getByTestId('i2i-model-detail')).toHaveTextContent(/fetched on demand/i)
+    expect(screen.getByTestId('i2i-model-detail')).toHaveTextContent(/worker image is rebuilt/i)
 
     fireEvent.change(select, { target: { value: CLOUD_JUGGERNAUT } })
     expect(select.value).toBe(CLOUD_JUGGERNAUT)

@@ -40,9 +40,9 @@ def handler_module(tmp_path_factory):
     return module
 
 
-def test_flat_repo_paths_download_into_the_target_dir(handler_module, tmp_path):
+def test_flat_repo_paths_download_into_the_target_dir(handler_module, tmp_path, monkeypatch):
     """Entries whose hf_path carries no folder download into the target dir."""
-    handler_module.COMFYUI_PATH = str(tmp_path)
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
     models_root = tmp_path / "models"
     checked = 0
     for model in handler_module.CLOUD_I2I_MODELS:
@@ -62,10 +62,10 @@ def test_flat_repo_paths_download_into_the_target_dir(handler_module, tmp_path):
 
 
 def test_split_files_repo_paths_never_nest_inside_the_target_dir(
-    handler_module, tmp_path
+    handler_module, tmp_path, monkeypatch
 ):
     """The defect: local_dir=target.parent put the file under target_dir/split_files/..."""
-    handler_module.COMFYUI_PATH = str(tmp_path)
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
     models_root = tmp_path / "models"
     checked = 0
     for model in handler_module.CLOUD_I2I_MODELS:
@@ -153,7 +153,7 @@ def test_ensure_models_downloads_only_referenced_optional_checkpoint(
     handler_module, tmp_path, monkeypatch
 ):
     """A cloud transform CheckpointLoaderSimple pulls its checkpoint on demand."""
-    handler_module.COMFYUI_PATH = str(tmp_path)
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
     monkeypatch.setattr(handler_module, "MODEL_VOLUME", str(tmp_path / "volume"))
     downloaded = []
     monkeypatch.setattr(

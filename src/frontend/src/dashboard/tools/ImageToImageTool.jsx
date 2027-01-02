@@ -734,7 +734,8 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
             <div style={{ color: 'var(--text-muted)' }}>{activeModel.description}</div>
             {!isEditMode && engine === 'cloud' && (
               <div style={{ marginTop: '6px', color: 'var(--text-muted)' }}>
-                ☁️ Cloud checkpoints are fetched on demand by the RunPod I2I worker on first use.
+                ☁️ Cloud checkpoints are fetched on demand by the RunPod I2I worker on first use once
+                the worker image is rebuilt with ckpt_name detection (operator follow-up).
               </div>
             )}
           </div>
