@@ -338,6 +338,77 @@ class TestKrea2LocalT2I:
         assert resolve_krea2_model(muse)[1]["scheduler"] == "beta"
         assert KREA2_MODELS[KREA2_DEFAULT_MODEL]["scheduler"] == "simple"
 
+    def test_conflicting_explicit_scheduler_warns(self, caplog):
+        """A request scheduler that disagrees with the checkpoint's pinned
+        scheduler is surfaced as a warning; the registry pair still governs."""
+        import logging
+
+        a = Krea2LocalT2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            prompt="a cat",
+            checkpoint=KREA2_DEFAULT_MODEL,
+            sampler="euler",
+            scheduler="beta",
+        )
+        with caplog.at_level(
+            logging.WARNING, logger="generation.adapters.local.t2i_krea2"
+        ):
+            wf = a.build_workflow(req)
+        assert wf["5"]["inputs"]["scheduler"] == "simple"
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            "pinned to scheduler" in message and "'beta'" in message
+            for message in messages
+        )
+        assert not any("pinned to sampler" in message for message in messages)
+
+    def test_conflicting_explicit_sampler_warns(self, caplog):
+        import logging
+
+        muse = "Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors"
+        a = Krea2LocalT2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            prompt="a cat",
+            checkpoint=muse,
+            sampler="dpmpp_2m",
+        )
+        with caplog.at_level(
+            logging.WARNING, logger="generation.adapters.local.t2i_krea2"
+        ):
+            wf = a.build_workflow(req)
+        assert wf["5"]["inputs"]["sampler_name"] == "euler"
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            "pinned to sampler" in message and "'dpmpp_2m'" in message
+            for message in messages
+        )
+
+    def test_matching_explicit_sampler_scheduler_does_not_warn(self, caplog):
+        import logging
+
+        muse = "Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors"
+        a = Krea2LocalT2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            prompt="a cat",
+            checkpoint=muse,
+            sampler="euler",
+            scheduler="beta",
+        )
+        with caplog.at_level(
+            logging.WARNING, logger="generation.adapters.local.t2i_krea2"
+        ):
+            wf = a.build_workflow(req)
+        assert wf["5"]["inputs"]["scheduler"] == "beta"
+        assert not any(
+            "pinned to" in record.getMessage() for record in caplog.records
+        )
+
     def test_build_workflow_with_loras_muse(self):
         """Muse still routes the UNET through the model-only LoRA node."""
         muse = "Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors"

@@ -154,6 +154,23 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
 
     def build_workflow(self, req: GenerationRequest) -> dict:
         unet_name, model_spec = resolve_krea2_model(req.checkpoint)
+        # Sampler/scheduler are pinned per checkpoint (the T2I UI exposes no
+        # choice). Surface an explicit conflicting request instead of silently
+        # dropping it: the registry pair still governs the queued graph.
+        if req.sampler and req.sampler != model_spec["sampler"]:
+            logger.warning(
+                "Krea 2 checkpoint %s is pinned to sampler %r; ignoring requested %r",
+                unet_name,
+                model_spec["sampler"],
+                req.sampler,
+            )
+        if req.scheduler and req.scheduler != model_spec["scheduler"]:
+            logger.warning(
+                "Krea 2 checkpoint %s is pinned to scheduler %r; ignoring requested %r",
+                unet_name,
+                model_spec["scheduler"],
+                req.scheduler,
+            )
         seed = req.seed if req.seed >= 0 else random.randint(0, 2**63 - 1)
         width = (
             req.width
@@ -283,6 +300,7 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
                 "height": req.height or 1024,
                 "steps": req.steps or model_spec["steps"],
                 "checkpoint": unet_name,
+                "sampler": model_spec["sampler"],
                 "scheduler": model_spec["scheduler"],
             },
         )
