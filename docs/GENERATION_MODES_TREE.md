@@ -195,7 +195,7 @@ T2I Model Categories (Kept: Flux + Flux 2 + SDXL-Pony + Krea 2)
 ├── ⚡ KREA 2 (fast, expressive — Turbo verified 2026-09-24; Muse V4.5 verified 2027-01-02)
 │   │   "Krea 2 Turbo INT8 ConvRot - distilled, 8 steps, CFG 1.0, euler/simple"
 │   │   "Muse by Stable Yogi Krea 2 V4.5 INT8 ConvRot - 10 steps, CFG 1.0, euler/beta"
-│   │   832×1216 @ 8 steps: ~80-120s | dynamic VRAM loading (aimdo/DisTorch)
+│   │   832×1216 @ 8–10 steps (Turbo 8, Muse 10): Turbo ~80-120s | dynamic VRAM loading (aimdo/DisTorch)
 │   │   Note: guardian LLM is unloaded from VRAM before the run (queue_prompt)
 │   │
 │   ├── krea2_turbo_int8_convrot.safetensors

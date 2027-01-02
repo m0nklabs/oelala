@@ -337,6 +337,31 @@ class TestKrea2LocalT2I:
         assert resolve_krea2_model(muse)[0] == muse
         assert resolve_krea2_model(muse)[1]["scheduler"] == "beta"
         assert KREA2_MODELS[KREA2_DEFAULT_MODEL]["scheduler"] == "simple"
+        assert KREA2_DEFAULT_MODEL in KREA2_MODELS
+
+    def test_registry_filenames_match_model_catalog(self):
+        """Every Krea 2 registry checkpoint must exist in the regenerated
+        model catalog inventory (guards host renames and frontend/registry
+        typos that would silently fall back to Turbo)."""
+        import yaml
+        from pathlib import Path
+
+        catalog_path = (
+            Path(__file__).resolve().parents[1] / "docs" / "model_catalog.yaml"
+        )
+        catalog = yaml.safe_load(catalog_path.read_text(encoding="utf-8"))
+        inventory = {
+            entry["filename"]: entry
+            for entry in catalog["entries"]
+            if entry.get("role") == "diffusion_model"
+        }
+        for filename in KREA2_MODELS:
+            entry = inventory.get(filename)
+            assert entry is not None, (
+                f"Krea 2 registry checkpoint missing from model catalog: {filename}"
+            )
+            assert entry["target_dir"] == "diffusion_models"
+            assert entry["family"] == "krea2"
 
     def test_conflicting_explicit_scheduler_warns(self, caplog):
         """A request scheduler that disagrees with the checkpoint's pinned

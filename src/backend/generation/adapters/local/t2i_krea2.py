@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 KREA2_DEFAULT_MODEL = "krea2_turbo_int8_convrot.safetensors"
 
 KREA2_MODELS: dict[str, dict[str, Any]] = {
-    "krea2_turbo_int8_convrot.safetensors": {
+    KREA2_DEFAULT_MODEL: {
         "label": "Krea 2 Turbo",
         "steps": 8,
         "cfg": 1.0,
