@@ -806,6 +806,26 @@ def _safe_filename(filename: str, *, default: str = "file") -> str:
     return _normalize_storage_key(basename, allow_subdirectories=False)
 
 
+def _delete_bucket_candidates(filename: str) -> list[str]:
+    """Candidate storage keys for a legacy media-delete request, most specific first.
+
+    Media-list items may carry pathed keys ("cloud-minimaxh3/file.mp4") while
+    legacy callers send bare basenames; the stored object key includes the
+    directory part, so the pathed key is tried first and the flat basename
+    second. A path that fails validation falls back to the basename only.
+    """
+    flat = _safe_filename(filename)
+    try:
+        pathed = _normalize_storage_key(str(filename), allow_subdirectories=True)
+    except HTTPException:
+        pathed = None
+    candidates: list[str] = []
+    for candidate in (pathed, flat):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
+
+
 def _safe_child_path(base_dir: Path, filename: str) -> Path:
     """Resolve a validated filename under a fixed directory."""
     safe_name = _safe_filename(filename)
@@ -2241,43 +2261,73 @@ async def delete_comfyui_media(request: DeleteMediaRequest):
     logger.info(f"🗑️ Delete request for {len(request.filenames)} files")
 
     for filename in request.filenames:
-        safe_filename = _safe_filename(filename)
-        found = False
+        # Pathed keys must keep their directory part (see
+        # _delete_bucket_candidates): the flat basename silently matched
+        # nothing, and MinIO treats deleting a missing key as success —
+        # deletes reported ✅ while the media stayed visible (2026-10-23).
+        candidates = _delete_bucket_candidates(filename)
+        flat_filename = candidates[-1]
+        requested_key = candidates[0]
 
-        # Try storage buckets first
-        for bucket in ("comfyui-local", "generated"):
-            try:
-                if storage.delete(bucket, safe_filename):
-                    deleted.append(safe_filename)
-                    found = True
-                    logger.info(f"   ✅ Deleted from storage/{bucket}: {safe_filename}")
-                    break
-            except Exception:
-                continue
+        found = False
+        delete_failed = False
+
+        # Try storage buckets first — only keys that actually exist, so the
+        # result is honest instead of a no-op "success". An existing candidate
+        # that fails to delete stops the search: falling through to a less
+        # specific key could delete an unrelated file with the same basename.
+        for candidate in candidates:
+            candidate_failed = False
+            for bucket in ("comfyui-local", "generated"):
+                try:
+                    if not storage.exists(bucket, candidate):
+                        continue
+                except Exception:
+                    candidate_failed = True
+                    continue
+                try:
+                    if not storage.delete(bucket, candidate):
+                        candidate_failed = True
+                        continue
+                except Exception:
+                    candidate_failed = True
+                    continue
+                deleted.append(candidate)
+                found = True
+                logger.info(f"   ✅ Deleted from storage/{bucket}: {candidate}")
+                break
+            if found:
+                break
+            if candidate_failed:
+                delete_failed = True
+                break
 
         # Fallback: try local ComfyUI output dir (ComfyUI may write here directly)
-        if not found:
+        if not found and not delete_failed:
             comfyui_output = paths.comfyui_output_dir()
-            file_path = _safe_child_path(comfyui_output, safe_filename)
+            file_path = _safe_child_path(comfyui_output, flat_filename)
             if (
                 str(file_path.resolve()).startswith(str(comfyui_output.resolve()))
                 and file_path.exists()
             ):
                 try:
                     file_path.unlink()
-                    deleted.append(safe_filename)
+                    deleted.append(flat_filename)
                     found = True
-                    logger.info(f"   ✅ Deleted from local ComfyUI: {safe_filename}")
+                    logger.info(f"   ✅ Deleted from local ComfyUI: {flat_filename}")
                 except Exception as e:
                     logger.warning(
-                        f"Failed to delete local ComfyUI media {safe_filename}: {e}"
+                        f"Failed to delete local ComfyUI media {flat_filename}: {e}"
                     )
-                    errors.append({"filename": safe_filename, "error": "delete failed"})
+                    errors.append({"filename": requested_key, "error": "delete failed"})
                     found = True
 
-        if not found:
-            errors.append({"filename": safe_filename, "error": "File not found"})
-            logger.warning(f"   ⚠️ Not found: {safe_filename}")
+        if delete_failed:
+            errors.append({"filename": requested_key, "error": "delete failed"})
+            logger.warning(f"   ⚠️ Failed to delete from storage: {requested_key}")
+        elif not found:
+            errors.append({"filename": requested_key, "error": "File not found"})
+            logger.warning(f"   ⚠️ Not found: {requested_key}")
 
     logger.info(f"🗑️ Delete complete: {len(deleted)} deleted, {len(errors)} errors")
     return {"deleted": deleted, "errors": errors, "count": len(deleted)}
@@ -6996,6 +7046,21 @@ async def delete_user_media(
 
         if not success:
             raise HTTPException(status_code=404, detail="Media not found")
+
+        # The Supabase user_media row must not outlive its object, or the
+        # media resurfaces in every list built from Supabase (observed
+        # 2026-10-23: deleted files kept coming back).
+        try:
+            media_service = get_media_service()
+            if media_service is not None:
+                await media_service.delete_media_record_by_path(
+                    user.id,
+                    f"users/{user.id}/{safe_media_type}/{safe_filename}",
+                )
+        except Exception as row_err:
+            logger.warning(
+                f"⚠️ Could not delete user_media row for {safe_filename}: {row_err}"
+            )
 
         return {"success": True, "deleted": safe_filename}
 

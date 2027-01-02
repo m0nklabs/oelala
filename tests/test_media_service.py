@@ -9,6 +9,7 @@ import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from pathlib import Path
 import sys
+import httpx
 
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src" / "backend"))
@@ -607,3 +608,123 @@ class TestTierRetention:
         # Should be ~90 days in the future
         delta = (expires - now).days
         assert 89 <= delta <= 91
+
+
+class TestDeleteMediaRecordByPath:
+    """Deleting a storage object must also remove its user_media row."""
+
+    @pytest.mark.asyncio
+    async def test_deletes_matching_row_with_quoted_filters(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_http = AsyncMock()
+        delete_resp = MagicMock()
+        delete_resp.status_code = 204
+        mock_http.delete = AsyncMock(return_value=delete_resp)
+        service._http_client = mock_http
+
+        result = await service.delete_media_record_by_path(
+            "user-abc", "users/user-abc/videos/clip(1),final.mp4"
+        )
+
+        assert result is True
+        mock_http.delete.assert_called_once_with(
+            "https://test.supabase.co/rest/v1/user_media",
+            params={
+                "user_id": 'eq."user-abc"',
+                "storage_path": 'eq."users/user-abc/videos/clip(1),final.mp4"',
+            },
+            headers=service._supabase_headers(),
+        )
+
+    @pytest.mark.asyncio
+    async def test_zero_matching_rows_is_still_success(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_http = AsyncMock()
+        delete_resp = MagicMock()
+        delete_resp.status_code = 200
+        delete_resp.json.return_value = []
+        mock_http.delete = AsyncMock(return_value=delete_resp)
+        service._http_client = mock_http
+
+        assert (
+            await service.delete_media_record_by_path(
+                "user-abc", "users/user-abc/videos/missing.mp4"
+            )
+            is True
+        )
+
+    @pytest.mark.asyncio
+    async def test_quotes_and_escapes_embedded_quote_and_backslash(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_http = AsyncMock()
+        delete_resp = MagicMock()
+        delete_resp.status_code = 204
+        mock_http.delete = AsyncMock(return_value=delete_resp)
+        service._http_client = mock_http
+
+        await service.delete_media_record_by_path(
+            'user-"quoted"', 'users/u/videos/a"b\\c.mp4'
+        )
+
+        _, kwargs = mock_http.delete.call_args
+        assert kwargs["params"]["user_id"] == 'eq."user-\\"quoted\\""'
+        assert kwargs["params"]["storage_path"] == 'eq."users/u/videos/a\\"b\\\\c.mp4"'
+
+    @pytest.mark.asyncio
+    async def test_supabase_absent_is_a_noop(self):
+        with patch.dict("os.environ", {"SUPABASE_URL": "", "SUPABASE_SERVICE_KEY": ""}):
+            service = MediaService()
+
+        assert service.supabase_url == ""
+        assert (
+            await service.delete_media_record_by_path(
+                "user-abc", "users/user-abc/videos/test.mp4"
+            )
+            is False
+        )
+
+    @pytest.mark.asyncio
+    async def test_failed_delete_returns_false(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_http = AsyncMock()
+        delete_resp = MagicMock()
+        delete_resp.status_code = 500
+        delete_resp.text = "boom"
+        mock_http.delete = AsyncMock(return_value=delete_resp)
+        service._http_client = mock_http
+
+        assert (
+            await service.delete_media_record_by_path(
+                "user-abc", "users/user-abc/videos/test.mp4"
+            )
+            is False
+        )
+
+    @pytest.mark.asyncio
+    async def test_transport_error_returns_false(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_http = AsyncMock()
+        mock_http.delete = AsyncMock(side_effect=httpx.ConnectError("unreachable"))
+        service._http_client = mock_http
+
+        assert (
+            await service.delete_media_record_by_path(
+                "user-abc", "users/user-abc/videos/test.mp4"
+            )
+            is False
+        )
