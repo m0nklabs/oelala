@@ -454,8 +454,8 @@ class V2CatalogAdapter:
         return cls(
             name=data["name"],
             model_family=data.get("model_family", ""),
-            supported_ops=list(data.get("supported_ops", [])),
-            input_types=list(data.get("input_types", [])),
+            supported_ops=list(data.get("supported_ops") or []),
+            input_types=list(data.get("input_types") or []),
             output_type=data.get("output_type", "image"),
             compute=data.get("compute", "local"),
             lora_format=data.get("lora_format", "none"),
@@ -465,7 +465,7 @@ class V2CatalogAdapter:
             deprecated=bool(data.get("deprecated", False)),
             model_variants=[
                 V2CatalogModelVariant.from_dict(v)
-                for v in data.get("model_variants", [])
+                for v in (data.get("model_variants") or [])
             ],
         )
 
@@ -560,7 +560,7 @@ class V2CatalogInventory:
             source_counts=dict(data.get("source_counts") or {}),
             entries=[
                 V2CatalogInventoryEntry.from_dict(entry)
-                for entry in data.get("entries", [])
+                for entry in (data.get("entries") or [])
             ],
         )
 
@@ -591,10 +591,10 @@ class V2CatalogEnums:
     def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogEnums":
         """Build from the API JSON."""
         return cls(
-            operation=list(data.get("operation", [])),
-            media_type=list(data.get("media_type", [])),
-            compute_target=list(data.get("compute_target", [])),
-            lora_format=list(data.get("lora_format", [])),
+            operation=list(data.get("operation") or []),
+            media_type=list(data.get("media_type") or []),
+            compute_target=list(data.get("compute_target") or []),
+            lora_format=list(data.get("lora_format") or []),
         )
 
 
@@ -633,8 +633,8 @@ class V2CatalogResponse:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogResponse":
         """Build from the API JSON, ignoring unknown keys."""
-        adapters = [V2CatalogAdapter.from_dict(a) for a in data.get("adapters", [])]
-        loras = [V2CatalogLora.from_dict(lora) for lora in data.get("loras", [])]
+        adapters = [V2CatalogAdapter.from_dict(a) for a in (data.get("adapters") or [])]
+        loras = [V2CatalogLora.from_dict(lora) for lora in (data.get("loras") or [])]
         inventory = V2CatalogInventory.from_dict(data.get("inventory") or {})
         counts_data = data.get("counts") or {}
         counts = V2CatalogCounts(

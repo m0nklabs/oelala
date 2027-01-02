@@ -556,6 +556,41 @@ class TestSyncV2Catalog:
         assert catalog.inventory.entries == []
         assert len(calls) == 1
 
+    def test_catalog_tolerates_null_list_fields(self):
+        payload = {
+            "enums": {
+                "operation": None,
+                "media_type": None,
+                "compute_target": None,
+                "lora_format": None,
+            },
+            "adapters": [
+                {
+                    "name": "t2i_flux",
+                    "supported_ops": None,
+                    "input_types": None,
+                    "model_variants": None,
+                }
+            ],
+            "loras": None,
+            "inventory": {"entries": None},
+        }
+        calls, handler = _json_handler(payload)
+        client = _sync_client(handler, access_token=ACCESS_TOKEN)
+
+        catalog = client.v2_catalog()
+
+        assert catalog.enums.operation == []
+        assert catalog.adapters[0].supported_ops == []
+        assert catalog.adapters[0].input_types == []
+        assert catalog.adapters[0].model_variants == []
+        assert catalog.loras == []
+        assert catalog.inventory.entries == []
+        assert catalog.counts.adapters == 1
+        assert catalog.counts.loras == 0
+        assert catalog.counts.inventory == 0
+        assert len(calls) == 1
+
 
 class TestSyncAuthSeparation:
     def test_v2_generate_requires_bearer_token(self):
