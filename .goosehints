@@ -618,6 +618,12 @@ When touching an area, read its detail-skill:
   with `id: null`. Evidence: issue #501, PR #502 (`mcp-server/oelala_mcp/server.py`, tests in
   `tests/test_mcp_server.py`).
 
+- **MinIO region pin (issue #512):** both `Minio` clients in `src/backend/storage_client.py`
+  (internal and public presign) must get a pinned region (`MINIO_REGION`, default `us-east-1`,
+  or `StorageClient(region=...)`). Without it, every `presigned_*` call makes a synchronous HTTP
+  `GetBucketLocation` request on the asyncio event loop, so a storage outage can freeze the
+  backend; presign tests block `_url_open`.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced

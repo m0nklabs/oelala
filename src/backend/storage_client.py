@@ -61,6 +61,25 @@ _BUCKET_MAP: Dict[str, str] = {
 # Buckets with anonymous public read access (served directly via CDN)
 _PUBLIC_BUCKETS: set[str] = {"oelala-generated", "oelala-comfyui"}
 
+# Region pinned on both Minio clients. Without a pinned region, every
+# presigned_* call first makes a synchronous HTTP GetBucketLocation request.
+# In the backend that runs on the asyncio event loop, so a slow or down
+# storage node can freeze the whole server (observed 2026-10-23: a 502-ing
+# storage endpoint blocked presigning via urllib3 retry backoff). A pinned
+# region makes presigning pure local HMAC computation.
+_DEFAULT_REGION = "us-east-1"
+
+
+def _resolve_region(region: Optional[str] = None) -> str:
+    """Resolve the MinIO region: explicit argument, then MINIO_REGION, then default.
+
+    Empty or whitespace-only values are treated as unset.
+    """
+    for candidate in (region, os.environ.get("MINIO_REGION")):
+        if candidate and candidate.strip():
+            return candidate.strip()
+    return _DEFAULT_REGION
+
 
 def _resolve_bucket(logical_name: str) -> str:
     """Map a logical bucket name to the actual MinIO bucket name."""
@@ -77,6 +96,7 @@ class StorageClient:
         auth_token: Optional[str] = None,
         access_key: Optional[str] = None,
         secret_key: Optional[str] = None,
+        region: Optional[str] = None,
     ):
         """
         Initialize MinIO storage client.
@@ -87,6 +107,8 @@ class StorageClient:
             auth_token: Ignored (kept for backwards compat with old callers)
             access_key: MinIO access key (overrides MINIO_ACCESS_KEY env)
             secret_key: MinIO secret key (overrides MINIO_SECRET_KEY env)
+            region: MinIO region pinned on both clients (overrides MINIO_REGION env;
+                default: us-east-1)
         """
         self.base_url = base_url.rstrip("/")
 
@@ -96,12 +118,14 @@ class StorageClient:
 
         self._access_key = access_key or os.environ.get("MINIO_ACCESS_KEY", "")
         self._secret_key = secret_key or os.environ.get("MINIO_SECRET_KEY", "")
+        self._region = _resolve_region(region)
 
         self._minio = Minio(
             endpoint,
             access_key=self._access_key,
             secret_key=self._secret_key,
             secure=secure,
+            region=self._region,
         )
         self._known_buckets: set[str] = set()
 
@@ -126,6 +150,7 @@ class StorageClient:
                     access_key=self._access_key,
                     secret_key=self._secret_key,
                     secure=public_secure,
+                    region=self._region,
                 )
             except Exception as e:
                 logger.warning(f"Failed to initialize public Minio client: {e}")
@@ -845,6 +870,7 @@ def get_client() -> StorageClient:
       - MINIO_ENDPOINT (default: http://localhost:9000)
       - MINIO_ACCESS_KEY
       - MINIO_SECRET_KEY
+      - MINIO_REGION (default: us-east-1)
 
     Falls back to STORAGE_URL / STORAGE_API_KEY for backwards compat.
     """
