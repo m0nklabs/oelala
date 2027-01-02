@@ -254,6 +254,8 @@ def extract_typescript_path_literals(source: str) -> list[tuple[int, str]]:
 
     Line and block comments are skipped, single/double-quoted strings are read
     as-is, and template literals normalize ``${...}`` interpolations to ``{}``.
+    Regex literals are not recognized; the scanned SDK sources contain none
+    today.
     """
     references: list[tuple[int, str]] = []
     index = 0
@@ -337,9 +339,14 @@ def _public_v2_operations(spec: dict) -> list[tuple[str, str]]:
 
 
 def _mentions_operation(text: str, method: str, path: str) -> bool:
-    """Return True when docs mention ``METHOD /path`` (line-wrap tolerant)."""
+    """Return True when docs mention ``METHOD /path`` (line-wrap tolerant).
+
+    The negative lookahead keeps a longer path sharing the prefix (for example
+    ``GET /v2/adapters/{id}``) from satisfying the plain operation.
+    """
     normalized = " ".join(text.split())
-    return f"{method.upper()} {path}" in normalized
+    pattern = re.escape(f"{method.upper()} {path}") + r"(?![\w{/-])"
+    return re.search(pattern, normalized) is not None
 
 
 @pytest.fixture(scope="module")
@@ -638,3 +645,13 @@ def test_normalize_endpoint_path_collapses_parameters_and_drops_query():
 def test_mentions_operation_is_line_wrap_tolerant():
     assert _mentions_operation("see `GET\n  /v2/adapters` here", "get", "/v2/adapters")
     assert not _mentions_operation("GET /v2/adapters", "post", "/v2/adapters")
+
+
+def test_mentions_operation_rejects_longer_path_with_same_prefix():
+    assert not _mentions_operation(
+        "see `GET /v2/adapters/{id}`", "get", "/v2/adapters"
+    )
+    assert not _mentions_operation(
+        "see `GET /v2/adapters/extra`", "get", "/v2/adapters"
+    )
+    assert _mentions_operation("`GET /v2/adapters` — list", "get", "/v2/adapters")
