@@ -4,9 +4,9 @@
 > run the generator or `--check`. Local root resolved via systemd,
 > mirrors read via the HuggingFace API (read-only).
 
-Entries: **230** — checkpoint: 8, diffusion_model: 20, lora: 151, other: 31, text_encoder: 10, upscaler: 4, vae: 6
+Entries: **231** — checkpoint: 8, diffusion_model: 21, lora: 151, other: 31, text_encoder: 10, upscaler: 4, vae: 6
 
-Families: flux: 3, flux2: 4, illustrious: 10, krea2: 4, ltx: 2, ltx23: 19, minimax_h3: 29, nai: 1, noob: 1, qwen_image_edit: 4, sdxl: 19, unknown: 92, wan22: 18, wan2_2: 24
+Families: flux: 3, flux2: 4, illustrious: 10, krea2: 5, ltx: 2, ltx23: 19, minimax_h3: 29, nai: 1, noob: 1, qwen_image_edit: 4, sdxl: 19, unknown: 92, wan22: 18, wan2_2: 24
 
 Windows-PC probe during generation: unreachable during generation (marked unverified).
 
@@ -133,6 +133,7 @@ Windows-PC probe during generation: unreachable during generation (marked unveri
 
 | filename | role | dir | GB | quant | cloud | local | windows | mirror |
 |---|---|---|---|---|---|---|---|---|
+| Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors | diffusion_model | diffusion_models | 13.49 | int8_convrot | — | yes | unverified | — |
 | krea2_turbo_int8_convrot.safetensors | diffusion_model | diffusion_models | 13.49 | int8_convrot | — | yes | unverified | — |
 | KNP_000003000.safetensors | lora | loras | 0.46 | unknown | — | yes | unverified | — |
 | krea2_style_reference.safetensors | lora | loras | 0.46 | unknown | — | yes | unverified | — |

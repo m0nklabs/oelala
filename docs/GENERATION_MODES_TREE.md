@@ -2,10 +2,10 @@
 
 > **⚠️ HOLY TREE - SINGLE SOURCE OF TRUTH**
 >
-> Dit document bevat ALLE geteste en werkende generation modes per tool.
-> **MOET worden bijgewerkt na elke succesvolle test van een nieuwe mode/model combo!**
+> This document contains ALL tested and working generation modes per tool.
+> **MUST be updated after every successful test of a new mode/model combo!**
 >
-> Zie ook: [GENERATION_MODES.md](GENERATION_MODES.md) voor gedetailleerde specs.
+> See also: [GENERATION_MODES.md](GENERATION_MODES.md) for detailed specs.
 
 Visual tree structure of all generation modes per tool type.
 
@@ -176,8 +176,8 @@ T2V Generation Modes
 ### T2V Alternative Models (Swappable)
 
 ```
-# Lokale LTX-2 19B-modellen zijn verwijderd (LTX-2.3 draait nu cloud-only).
-# Verwijderd: ltx-2-19b-dev-Q4_K_M.gguf, ltx-2-19b-distilled_Q4_K_M.gguf,
+# Local LTX-2 19B models were removed (LTX-2.3 now runs cloud-only).
+# Removed: ltx-2-19b-dev-Q4_K_M.gguf, ltx-2-19b-distilled_Q4_K_M.gguf,
 # ltx-2-19b-distilled-fp8.safetensors, LTX-2-dev-Q2_K.gguf,
 # ltx-2-19b-embeddings_connector_bf16.safetensors, LTX2_video_vae_bf16.safetensors
 ```
@@ -192,33 +192,36 @@ T2V Generation Modes
 ```
 T2I Model Categories (Kept: Flux + Flux 2 + SDXL-Pony + Krea 2)
 │
-├── ⚡ KREA 2 TURBO (snel, expressief — verified 2026-09-24)
-│   │   "Krea 2 Turbo INT8 ConvRot - distilled, 8 steps, CFG 1.0"
-│   │   832×1216 @ 8 steps: ~80-120s | dynamische VRAM-loading (aimdo/DisTorch)
-│   │   Let op: guardian-LLM wordt vóór de run uit VRAM gezet (queue_prompt)
+├── ⚡ KREA 2 (fast, expressive — Turbo verified 2026-09-24; Muse V4.5 verified 2027-01-02)
+│   │   "Krea 2 Turbo INT8 ConvRot - distilled, 8 steps, CFG 1.0, euler/simple"
+│   │   "Muse by Stable Yogi Krea 2 V4.5 INT8 ConvRot - 10 steps, CFG 1.0, euler/beta"
+│   │   832×1216 @ 8 steps: ~80-120s | dynamic VRAM loading (aimdo/DisTorch)
+│   │   Note: guardian LLM is unloaded from VRAM before the run (queue_prompt)
 │   │
-│   └── krea2_turbo_int8_convrot.safetensors
-│       ├── Text encoder: qwen3vl_4b_bf16.safetensors (CLIPLoader type=krea2)
-│       ├── VAE: qwen_image_vae.safetensors
-│       ├── Sampler: euler + simple, CFG 1.0 (distilled — hoger = slechter)
-│       ├── Steps: 4-20 (default 8)
-│       └── LoRA: 1 slot (LoraLoaderModelOnly, /mnt/ssd/loras/krea2/)
-│           ├── krea2/snofs_krea_v1_4.safetensors  [1.5GB] SNOFS v1.4 — GPU-verified
-│           └── krea2/KNP_000003000.safetensors    [436MB] Krea 2 NSFW V4 — GPU-verified
+│   ├── krea2_turbo_int8_convrot.safetensors
+│   │   ├── Sampler: euler + simple, CFG 1.0 (distilled — higher = worse)
+│   │   └── Steps: 4-20 (default 8)
+│   ├── Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors
+│   │   ├── Sampler: euler + beta, CFG 1.0 (CivitAI 2741166 v3520091, fileId 3438946)
+│   │   └── Steps: 4-20 (default 10)
+│   ├── Shared: Text encoder qwen3vl_4b_bf16.safetensors (CLIPLoader type=krea2), VAE qwen_image_vae.safetensors
+│   └── LoRA: 1 slot (LoraLoaderModelOnly, /mnt/ssd/loras/krea2/)
+│       ├── krea2/snofs_krea_v1_4.safetensors  [1.5GB] SNOFS v1.4 — GPU-verified
+│       └── krea2/KNP_000003000.safetensors    [436MB] Krea 2 NSFW V4 — GPU-verified
 │
 ├── 👑 MAX QUALITY (200-300 sec, multi-GPU)
 │   │
 │   └── 📦 flux2_dev
-│       │   "Flux.2 Dev 32B (GGUF Q4) - nieuwste, meest kwaliteit"
+│       │   "Flux.2 Dev 32B (GGUF Q4) - newest, highest quality"
 │       │   1024×1024 @ 20 steps: ~297s | 2x GPU + CPU-offload
 │       │   DisTorch2: cuda:1,8gb;cuda:0,4gb;cpu,*
 │       │
-│       └── flux2-dev-Q4_K_M.gguf  [19.9GB] ★ (nieuw)
+│       └── flux2-dev-Q4_K_M.gguf  [19.9GB] ★ (new)
 │           ├── Sampler: euler + simple (via Flux2Scheduler)
 │           ├── Steps: 20
 │           ├── Guidance: 4.0 (géén negatieve prompt / CFG)
 │           ├── Text encoder: mistral_3_small_flux2_fp8 (18GB, cpu)
-│           └── Nodig: flux2-vae.safetensors (Mage one-step VAE)
+│           └── Requires: flux2-vae.safetensors (Mage one-step VAE)
 │
 ├── 🐢 QUALITY (60-120 sec)
 │   │
@@ -246,7 +249,7 @@ T2I Model Categories (Kept: Flux + Flux 2 + SDXL-Pony + Krea 2)
 └── 🏃 FAST (15-30 sec)
     │
     └── 📦 sdxl_pony
-        │   "SDXL-Pony (NSFW-specialist, grootste LoRA-ecosysteem)"
+        │   "SDXL-Pony (NSFW specialist, largest LoRA ecosystem)"
         │   1024×1024 @ 25 steps: ~18-28s | VRAM: ~8GB
         │
         ├── CyberRealistic_Pony_v14.1_FP16.safetensors    [6.5GB] ★
@@ -285,7 +288,7 @@ Flux Tested Resolutions
 │
 └── Flux.2 Dev (GGUF Q4, multi-GPU)
     ├── 768×768: ✅ ~215s
-    └── 1024×1024: ✅ ~297s (compute-kaart niet >75% vullen → OOM)
+    └── 1024×1024: ✅ ~297s (do not fill compute card >75% → OOM)
 ```
 
 ### T2I Optimal Settings Quick Reference
@@ -351,7 +354,7 @@ Sub-Models (Shared Components)
 │
 └── 🔗 Connectors
     │
-    └── (LTX-2 lokale connector verwijderd — LTX-2.3 draait cloud-only)
+    └── (local LTX-2 connector removed — LTX-2.3 runs cloud-only)
 ```
 
 ---
@@ -469,7 +472,7 @@ ComfyUI/models/
 │   └── (Wan 2.2 files removed — model retired from the product)
 │
 ├── diffusion_models/
-│   └── flux2-dev-Q4_K_M.gguf  (MiniMax-H3 local modellen draaien op de Windows-PC server)
+│   └── flux2-dev-Q4_K_M.gguf  (MiniMax-H3 local models run on the Windows PC server)
 │
 ├── text_encoders/
 │   ├── umt5-xxl-enc-bf16.safetensors  (parked — Wan 2.2 retired; kept for a possible future Wan 3)
@@ -505,8 +508,8 @@ ComfyUI/models/
 Audio Generation Modes
 │
 └── 📦 ltx2_audio (experimental)
-    │   # REMOVED in cleanup — lokale LTX-2 draait niet meer (LTX-2.3 cloud-only).
-    │   # MiniMax-H3 FL2VA genereert nu native stereo audio (geen aparte audio-stap).
+    │   # REMOVED in cleanup — local LTX-2 no longer runs (LTX-2.3 cloud-only).
+    │   # MiniMax-H3 FL2VA now generates native stereo audio (no separate audio step).
 ```
 
 ---
@@ -825,12 +828,12 @@ TTS Modes
 │   Tested: ✅ (A40 cloud benchmark)                                   │
 │                                                                      │
 │ ═══════════════════════════════════════════════════════════════════ │
-│ 🎥 TEXT-TO-VIDEO (T2V) - LTX-2 19B (LOKALE MODUS VERWIJDERD — zie hieronder)│
+│ 🎥 TEXT-TO-VIDEO (T2V) - LTX-2 19B (LOCAL MODE REMOVED — see below)         │
 │ ═══════════════════════════════════════════════════════════════════ │
-│  # Historische benchmark (2026-01-12). De lokale LTX-2 19B-modellen │
+│  # Historical benchmark (2026-01-12). The local LTX-2 19B models    │
 │  # (ltx-2-19b-distilled_Q4_K_M.gguf, LTX2_video_vae_bf16,           │
-│  # ltx-2-19b-embeddings_connector_bf16) en workflow ltx2_distorch2_ │
-│  # multigpu_api.json zijn verwijderd — LTX-2.3 draait nu cloud-only.│
+│  # ltx-2-19b-embeddings_connector_bf16) & workflow ltx2_distorch2_  │
+│  # multigpu_api.json were removed — LTX-2.3 now runs cloud-only.    │
 │                                                                      │
 │ 768×512 Landscape                                                    │
 │ ─────────────────────────────────────────────────────────────────── │
@@ -950,7 +953,7 @@ official 20 ≈ 689s — see the T2V section and Tested Configurations Log.
 | Nova Anime | 1024×1024 | 25 | **28s** | 8GB | 🎌 Anime |
 | FluxedUp NSFW | 1024×1024 | 20 | **75s** | 12GB | 🔥 Quality NSFW |
 | Flux Dev FP8 | 1024×1024 | 20 | **119s** | 17GB | 👑 HIGHEST quality |
-| Flux.2 Dev GGUF | 1024×1024 | 20 | **297s** | 19GB+2GPU | 🌌 Nieuwste 32B (nieuw) |
+| Flux.2 Dev GGUF | 1024×1024 | 20 | **297s** | 19GB+2GPU | 🌌 Newest 32B (new) |
 
 #### ⏱️ T2I Speed Tiers
 

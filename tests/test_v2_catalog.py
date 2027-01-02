@@ -126,7 +126,7 @@ def test_catalog_top_level_contract(catalog_env):
     }
     assert data["counts"]["adapters"] == 22
     assert data["counts"]["loras"] == 78
-    assert data["counts"]["inventory"] == 230
+    assert data["counts"]["inventory"] == 231
 
     enums = data["enums"]
     assert enums["operation"] == [
@@ -673,10 +673,10 @@ def test_catalog_inventory_contract(catalog_env):
     inventory = data["inventory"]
     assert inventory["source"] == "docs/model_catalog.yaml"
     assert inventory["available"] is True
-    assert inventory["source_counts"]["entries"] == len(raw["entries"]) == 230
+    assert inventory["source_counts"]["entries"] == len(raw["entries"]) == 231
     assert inventory["source_counts"]["by_role"]["lora"] == 151
-    assert data["counts"] == {"adapters": 0, "loras": 0, "inventory": 230}
-    assert len(inventory["entries"]) == 230
+    assert data["counts"] == {"adapters": 0, "loras": 0, "inventory": 231}
+    assert len(inventory["entries"]) == 231
     assert [entry["filename"] for entry in inventory["entries"]] == sorted(
         (entry["filename"] for entry in inventory["entries"]),
         key=lambda value: (value.casefold(), value),
@@ -792,7 +792,7 @@ def test_role_filter_selects_sections(catalog_env):
     assert loras["inventory"]["entries"] == []
 
     inventory = _catalog(client, role="inventory")
-    assert inventory["counts"] == {"adapters": 0, "loras": 0, "inventory": 230}
+    assert inventory["counts"] == {"adapters": 0, "loras": 0, "inventory": 231}
 
     combined = _catalog(client, family="minimax_h3", role="loras")
     assert combined["counts"] == {"adapters": 0, "loras": 7, "inventory": 0}
@@ -868,7 +868,7 @@ def test_model_catalog_yaml_reads_are_cached_by_mtime(tmp_path, monkeypatch):
     second = catalog._load_model_catalog()
     assert first is second
     assert calls["n"] == 1
-    assert first["meta"]["counts"]["entries"] == 230
+    assert first["meta"]["counts"]["entries"] == 231
 
     stat = path.stat()
     os.utime(path, (stat.st_atime, stat.st_mtime + 5))

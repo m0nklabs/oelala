@@ -58,6 +58,7 @@ DisTorch2 automatically distributes model layers across both GPUs. Use these nod
 | T2I | SDXL (full) | 1024x1024 | ~8GB |
 | T2I | Flux FP8 | 1024x1024 | ~12GB |
 | T2I | Krea 2 Turbo (INT8) | 1024x1024-2048x2048 | ~10-12GB |
+| T2I | Muse by Stable Yogi Krea 2 V4.5 (INT8 ConvRot) | 1024x1024-2048x2048 | ~10-12GB |
 | I2I | SDXL | 1536x1536 | ~10GB |
 | Upscale | 4x (RealESRGAN) | 720p-2048p | ~10-16GB |
 
@@ -116,12 +117,16 @@ With 28GB total VRAM, you can run:
 
 | Model | File | Size | Notes |
 |-------|------|------|-------|
-| Diffusion | `diffusion_models/krea2_turbo_int8_convrot.safetensors` | 13.5GB INT8 | Turbo = 8-step distilled |
+| Diffusion | `diffusion_models/krea2_turbo_int8_convrot.safetensors` | 13.49GB INT8 ConvRot | Turbo = 8-step distilled (euler/simple, CFG 1.0) |
+| Diffusion | `diffusion_models/Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors` | 13.49GB INT8 ConvRot | Muse V4.5 finetune = 10 steps (euler/beta, CFG 1.0) |
 | Text Encoder | `text_encoders/qwen3vl_4b_bf16.safetensors` | 8.9GB | CLIPLoader type `krea2` |
 | VAE | `vae/qwen_image_vae.safetensors` | 254MB | Shared with Qwen Image |
 
-**Pipeline**: `UNETLoader(weight_dtype=default)` → `CLIPLoader(type=krea2)` → `KSampler(8 steps, CFG 1.0, euler/simple)` → `VAEDecode`
+**Pipeline**: `UNETLoader(weight_dtype=default, selected checkpoint)` → `CLIPLoader(type=krea2)` → `KSampler(per-model steps, CFG 1.0, euler + model scheduler)` → `VAEDecode`
+**Per-model settings**: Krea 2 Turbo = 8 steps, CFG 1.0, euler/simple; Muse V4.5 = 10 steps, CFG 1.0, euler/beta (steps 4–20 supported; the T2I adapter resolves the checkpoint through its Krea 2 registry and falls back to Turbo for unknown names).
+**Muse V4.5 provenance**: CivitAI model 2741166, version 3520091 (V4.5, published 2026-12-25), fileId 3438946, 13,491,952,440 bytes, SHA-256 `FB2B10739AD4AE388F443B9720223C531D76C7FD404BA775D4E4DB62CC53EE34` (hash verified on the host). Published starting settings: Euler · Beta · 10 steps · CFG 1 (alternative ER SdE · Beta · 10 steps · CFG 1), examples at 1024×1536. INT8-ConvRot chosen as the comparable quantization to Turbo; BF16 (~25GB) not used.
 **Tested**: 2026-08-21 ✅ (1024×1024, ~80s first load)
+**Tested (Muse V4.5)**: 2027-01-02 ✅ (832×1216, 10 steps, CFG 1.0, euler/beta, PNG 1,085,518 bytes)
 **NSFW**: via CivitAI LoRAs (e.g. krea-2-nsfw-v2, 12 steps)
 **License**: Krea 2 Community License (free under $1M revenue / 50 seats)
 

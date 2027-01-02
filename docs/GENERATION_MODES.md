@@ -48,7 +48,7 @@ cloud-only through the RunPod builder and has no local component set.
 | Mode | Model | Workflow File | VRAM Required | Max Frames | Notes |
 |------|-------|---------------|---------------|------------|-------|
 | `minimax_h3` | MiniMax-H3 FL2VA 22B | Cloud (RunPod) builder | Cloud 80GB | 362 | Cloud T2V+audio |
-| `minimax_h3_local` | MiniMax-H3 FL2VA 22B | `build_local_minimax_h3_t2v_workflow` | ~16GB (Windows PC) | 362 | **Lokaal** op Windows-PC ComfyUI (int8 set) |
+| `minimax_h3_local` | MiniMax-H3 FL2VA 22B | `build_local_minimax_h3_t2v_workflow` | ~16GB (Windows PC) | 362 | **Local** on Windows-PC ComfyUI (int8 set) |
 | `ltx2` | LTX-2.3 22B Distilled | Cloud (RunPod) builder | Cloud 80GB | 97 | Cloud-only, fast 8-step |
 
 ### T2V Model Components
@@ -61,17 +61,17 @@ cloud-only through the RunPod builder and has no local component set.
 | **Video VAE** | `minimax_h3_video_vae_fp16.safetensors` | `vae/` |
 | **Audio VAE** | `minimax_h3_audio_vae_fp32.safetensors` | `vae/` |
 
-Lokaal draait MiniMax-H3 op een **tweede ComfyUI-server** (remote compute node, bijv. de
-Windows-PC) — geconfigureerd via de compute backend inventory (`COMPUTE_NODE_{n}_HOST` in `.env`
-als fresh-install fallback; Admin panel → Compute als bron van waarheid). De int8_convrot
-text-encoder past in 16GB VRAM
-(zie `workflows/README_MiniMax_H3_workflow.md` en `scripts/download_minimax_h3.*`).
+Locally, MiniMax-H3 runs on a **second ComfyUI server** (remote compute node, e.g. the Windows
+PC) — configured via the compute backend inventory (`COMPUTE_NODE_{n}_HOST` in `.env` as the
+fresh-install fallback; Admin panel → Compute is the source of truth). The int8_convrot text
+encoder fits in 16GB VRAM (see `workflows/README_MiniMax_H3_workflow.md` and
+`scripts/download_minimax_h3.*`).
 
 ### T2V Alternative Models (removed — no local LTX path)
 
-> Lokale LTX-2 19B-modellen zijn verwijderd op 2026-08-23 (LTX-2.3 draait nu cloud-only; zie
+> Local LTX-2 19B models were removed on 2026-08-23 (LTX-2.3 now runs cloud-only; see
 > `changelog/minimax-h3-local-windows.md`).
-> Verwijderd: `ltx-2-19b-dev-Q4_K_M.gguf`, `ltx-2-19b-distilled_Q4_K_M.gguf`,
+> Removed: `ltx-2-19b-dev-Q4_K_M.gguf`, `ltx-2-19b-distilled_Q4_K_M.gguf`,
 > `ltx-2-19b-distilled-fp8.safetensors`, `LTX-2-dev-Q2_K.gguf`,
 > `ltx-2-19b-embeddings_connector_bf16.safetensors`, `LTX2_video_vae_bf16.safetensors`.
 
@@ -83,16 +83,17 @@ text-encoder past in 16GB VRAM
 
 | Category | Models | Typical Use |
 |----------|--------|-------------|
-| `krea2` | Krea 2 Turbo (INT8 ConvRot) | Fast, expressive, 8 steps |
+| `krea2` | Krea 2 Turbo + Muse by Stable Yogi Krea 2 V4.5 (INT8 ConvRot) | Fast, expressive; Turbo 8 steps, Muse 10 steps |
 | `flux` | Flux.1 Dev FP8 + NSFW fine-tunes | High quality / NSFW photoreal |
-| `flux2` | Flux.2 Dev (GGUF Q4, multi-GPU) | Nieuwste Flux, 32B, meest kwaliteit |
-| `sdxl` | SDXL-Pony (Pony V6, CyberRealistic Pony, Reapony) | NSFW / stylized, LoRA-ecosysteem |
+| `flux2` | Flux.2 Dev (GGUF Q4, multi-GPU) | Newest Flux, 32B, highest quality |
+| `sdxl` | SDXL-Pony (Pony V6, CyberRealistic Pony, Reapony) | NSFW / stylized, LoRA ecosystem |
 
 ### T2I Checkpoints Available
 
 | Model | File | Architecture | VRAM |
 |-------|------|--------------|------|
 | Krea 2 Turbo | `krea2_turbo_int8_convrot.safetensors` | Krea 2 (12.9B DiT, INT8) | ~10-12GB |
+| Muse by Stable Yogi Krea 2 V4.5 | `Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors` | Krea 2 (12.9B DiT, INT8 ConvRot) | ~10-12GB |
 | CyberRealistic Pony | `CyberRealistic_Pony_v14.1_FP16.safetensors` | SDXL Pony | 6.5GB |
 | Flux.1 Dev FP8 | `flux1-dev-fp8.safetensors` | Flux | 17GB |
 | Flux.2 Dev (GGUF Q4) | `unet/flux2-dev-Q4_K_M.gguf` | Flux 2 (32B, multi-GPU) | ~19GB (2x GPU + CPU) |
@@ -101,9 +102,14 @@ text-encoder past in 16GB VRAM
 | Fluxed Up (NSFW) | `fluxedUpFluxNSFW_51FP8.safetensors` | Flux (diffusion) | ~12GB |
 | Persephone (NSFW) | `persephoneFluxNSFWSFW_11FP8.safetensors` | Flux (diffusion) | ~12GB |
 
-**Krea 2 notes**: text encoder = Qwen3-VL-4B (`qwen3vl_4b_bf16.safetensors`, CLIPLoader type `krea2`), VAE = `qwen_image_vae.safetensors`, CFG 1.0, 8 steps, euler/simple. ComfyUI ≥ 0.27 (INT8 ConvRot fix; v0.33.x tested). License: Krea 2 Community License.
+**Krea 2 notes**: text encoder = Qwen3-VL-4B (`qwen3vl_4b_bf16.safetensors`, CLIPLoader type `krea2`), VAE = `qwen_image_vae.safetensors`. Both checkpoints are CFG 1.0 models:
 
-**Flux 2 notes**: GGUF UNet verdeeld over beide GPU's via DisTorch2 (`cuda:1,8gb;cuda:0,4gb;cpu,*`), text encoder = Mistral3-small FP8 (`mistral_3_small_flux2_fp8.safetensors`, CLIPLoader type `flux2`, device=cpu), VAE = `flux2-vae.safetensors`. Geen negatieve prompt (guidance i.p.v. CFG). Getest: 1024×1024 ~297s. License: FLUX [dev] Non-Commercial.
+- **Krea 2 Turbo** (`krea2_turbo_int8_convrot.safetensors`, INT8-ConvRot, 13.49 GB): 8 steps, CFG 1.0, euler/simple.
+- **Muse by Stable Yogi Krea 2 V4.5** (`Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors`, INT8-ConvRot, 13,491,952,440 bytes): 10 steps, CFG 1.0, euler/beta. Provenance: CivitAI model 2741166, version 3520091 (V4.5, published 2026-12-25), fileId 3438946, SHA-256 `FB2B10739AD4AE388F443B9720223C531D76C7FD404BA775D4E4DB62CC53EE34` (verified on the host); published starting settings Euler · Beta · 10 steps · CFG 1 (alt ER SdE · Beta · 10 steps · CFG 1), examples at 1024×1536. INT8-ConvRot was chosen as the comparable quantization to the existing Turbo model; the BF16 version (~25 GB) was not used.
+
+ComfyUI ≥ 0.27 (INT8 ConvRot fix; v0.33.x tested). License: Krea 2 Community License.
+
+**Flux 2 notes**: GGUF UNet split over both GPUs via DisTorch2 (`cuda:1,8gb;cuda:0,4gb;cpu,*`), text encoder = Mistral3-small FP8 (`mistral_3_small_flux2_fp8.safetensors`, CLIPLoader type `flux2`, device=cpu), VAE = `flux2-vae.safetensors`. No negative prompt (guidance instead of CFG). Tested: 1024×1024 ~297s. License: FLUX [dev] Non-Commercial.
 
 ---
 

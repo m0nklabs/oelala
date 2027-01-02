@@ -27,7 +27,12 @@ from generation.types import (
 )
 from generation.adapters.local.t2i_sdxl import SDXLLocalT2IAdapter
 from generation.adapters.local.t2i_flux import FluxLocalT2IAdapter
-from generation.adapters.local.t2i_krea2 import Krea2LocalT2IAdapter
+from generation.adapters.local.t2i_krea2 import (
+    KREA2_DEFAULT_MODEL,
+    KREA2_MODELS,
+    Krea2LocalT2IAdapter,
+    resolve_krea2_model,
+)
 from generation.adapters.local.t2i_flux2 import Flux2LocalT2IAdapter
 
 
@@ -207,6 +212,10 @@ class TestKrea2LocalT2I:
         assert c.default_cfg == 1.0
         assert c.supports_negative_prompt is False
         assert "euler" in c.supported_samplers
+        assert c.supported_samplers == ["euler"]
+        # Turbo uses "simple", Muse V4.5 uses "beta"
+        assert "simple" in c.supported_schedulers
+        assert "beta" in c.supported_schedulers
         assert c.max_loras == 1
 
     def test_cost(self):
@@ -230,9 +239,123 @@ class TestKrea2LocalT2I:
         assert wf["1"]["inputs"]["unet_name"] == "krea2_turbo_int8_convrot.safetensors"
         assert wf["5"]["inputs"]["cfg"] == 1.0
         assert wf["5"]["inputs"]["steps"] == 8
+        assert wf["5"]["inputs"]["sampler_name"] == "euler"
+        assert wf["5"]["inputs"]["scheduler"] == "simple"
         # No LoRA selected → plain graph, no LoraLoader node
         assert "9" not in wf
         assert wf["5"]["inputs"]["model"] == ["1", 0]
+        assert wf["3"]["inputs"]["clip"] == ["2", 0]
+
+    def test_build_workflow_muse(self):
+        """Muse V4.5 selects its own UNET, 10 steps and euler/beta."""
+        muse = "Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors"
+        a = Krea2LocalT2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            prompt="a cat",
+            checkpoint=muse,
+        )
+        wf = a.build_workflow(req)
+        assert wf["1"]["inputs"]["unet_name"] == muse
+        assert wf["5"]["inputs"]["steps"] == 10
+        assert wf["5"]["inputs"]["cfg"] == 1.0
+        assert wf["5"]["inputs"]["sampler_name"] == "euler"
+        assert wf["5"]["inputs"]["scheduler"] == "beta"
+        # Shared encoder/VAE wiring stays identical across Krea 2 checkpoints
+        assert wf["2"]["inputs"]["clip_name"] == "qwen3vl_4b_bf16.safetensors"
+        assert wf["2"]["inputs"]["type"] == "krea2"
+        assert wf["6"]["inputs"]["vae_name"] == "qwen_image_vae.safetensors"
+        assert "9" not in wf
+
+    def test_build_workflow_muse_explicit_overrides(self):
+        """Explicit steps/cfg from the request override the Muse defaults."""
+        muse = "Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors"
+        a = Krea2LocalT2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            prompt="a cat",
+            checkpoint=muse,
+            steps=14,
+            cfg=0.8,
+        )
+        wf = a.build_workflow(req)
+        assert wf["5"]["inputs"]["steps"] == 14
+        assert wf["5"]["inputs"]["cfg"] == 0.8
+        # Scheduler still follows the selected model's registry entry
+        assert wf["5"]["inputs"]["scheduler"] == "beta"
+
+    def test_build_workflow_turbo_explicit_steps_override(self):
+        a = Krea2LocalT2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            prompt="a cat",
+            checkpoint=KREA2_DEFAULT_MODEL,
+            steps=12,
+        )
+        wf = a.build_workflow(req)
+        assert wf["5"]["inputs"]["steps"] == 12
+        assert wf["5"]["inputs"]["scheduler"] == "simple"
+
+    def test_unknown_checkpoint_falls_back_to_turbo(self, caplog):
+        import logging
+
+        a = Krea2LocalT2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            prompt="a cat",
+            checkpoint="does_not_exist.safetensors",
+        )
+        with caplog.at_level(
+            logging.WARNING, logger="generation.adapters.local.t2i_krea2"
+        ):
+            wf = a.build_workflow(req)
+        assert wf["1"]["inputs"]["unet_name"] == KREA2_DEFAULT_MODEL
+        assert wf["5"]["inputs"]["steps"] == 8
+        assert wf["5"]["inputs"]["scheduler"] == "simple"
+        assert any(
+            "Unknown Krea 2 checkpoint" in record.getMessage()
+            for record in caplog.records
+        )
+
+    def test_resolve_krea2_model(self, caplog):
+        import logging
+
+        muse = "Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors"
+        with caplog.at_level(
+            logging.WARNING, logger="generation.adapters.local.t2i_krea2"
+        ):
+            assert resolve_krea2_model(None)[0] == KREA2_DEFAULT_MODEL
+            assert resolve_krea2_model("")[0] == KREA2_DEFAULT_MODEL
+        assert any(
+            "No Krea 2 checkpoint requested" in record.getMessage()
+            for record in caplog.records
+        )
+        assert resolve_krea2_model(muse)[0] == muse
+        assert resolve_krea2_model(muse)[1]["scheduler"] == "beta"
+        assert KREA2_MODELS[KREA2_DEFAULT_MODEL]["scheduler"] == "simple"
+
+    def test_build_workflow_with_loras_muse(self):
+        """Muse still routes the UNET through the model-only LoRA node."""
+        muse = "Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors"
+        a = Krea2LocalT2IAdapter()
+        req = GenerationRequest(
+            operation=Operation.GENERATE,
+            target_type=MediaType.IMAGE,
+            prompt="a cat",
+            checkpoint=muse,
+            loras=[LoraStackItem(name="krea2/KNP_000003000.safetensors", strength=0.7)],
+        )
+        wf = a.build_workflow(req)
+        assert wf["1"]["inputs"]["unet_name"] == muse
+        assert wf["9"]["class_type"] == "LoraLoaderModelOnly"
+        assert wf["9"]["inputs"]["strength_model"] == 0.7
+        assert wf["9"]["inputs"]["model"] == ["1", 0]
+        assert wf["5"]["inputs"]["model"] == ["9", 0]
+        assert wf["5"]["inputs"]["scheduler"] == "beta"
         assert wf["3"]["inputs"]["clip"] == ["2", 0]
 
     def test_build_workflow_with_loras(self):

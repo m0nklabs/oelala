@@ -12,10 +12,10 @@ meta:
   - LORA_HF_MIRROR_TOKEN
   windows_pc_probe: unreachable during generation (marked unverified)
   counts:
-    entries: 230
+    entries: 231
     by_role:
       checkpoint: 8
-      diffusion_model: 20
+      diffusion_model: 21
       lora: 151
       other: 31
       text_encoder: 10
@@ -25,7 +25,7 @@ meta:
       flux: 3
       flux2: 4
       illustrious: 10
-      krea2: 4
+      krea2: 5
       ltx: 2
       ltx23: 19
       minimax_h3: 29
@@ -444,6 +444,22 @@ entries:
   - runpod_h3_worker registry (deploy/runpod-minimax-h3/handler.py)
   notes:
   - DaSiWa Hybrid v2 int8 non-turbo (legacy v2; kept for in-flight jobs, superseded by DaSiWa GXS3 v6)
+- filename: Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors
+  role: diffusion_model
+  target_dir: diffusion_models
+  family: krea2
+  base_model: Krea 2
+  quantization: int8_convrot
+  size_gb: 13.49
+  sources:
+    none: local file only, upstream unknown
+  available_on:
+    local_comfyui_ai_kvm2: true
+    windows_pc_comfyui: unverified
+  used_by:
+  - —
+  notes:
+  - —
 - filename: dasiwa_minimax_h3_ref2va_v6_GXS3_pruned_graviton_int8_convrot.safetensors
   role: diffusion_model
   target_dir: diffusion_models
