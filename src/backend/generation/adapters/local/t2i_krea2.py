@@ -1,19 +1,21 @@
 """
-Krea 2 Turbo Local T2I adapter — text-to-image via local ComfyUI.
+Krea 2 Local T2I adapter — text-to-image via local ComfyUI.
 
 Krea 2 is an image generation model from Krea AI (trained from scratch),
-focused on creative/stylistic exploration. Turbo is the 8-step distilled
-checkpoint for fast, high-quality generation.
+focused on creative/stylistic exploration. The adapter serves the INT8
+ConvRot checkpoints listed in KREA2_MODELS:
+  - Krea 2 Turbo: 8-step distilled checkpoint (euler/simple, CFG 1.0).
+  - Muse by Stable Yogi Krea 2 V4.5: 10-step finetune (euler/beta, CFG 1.0).
 
 Pipeline (flat workflow, verified pattern):
-  UNETLoader(krea2_turbo_int8_convrot) + CLIPLoader(type=krea2,
-  qwen3vl_4b) + VAELoader(qwen_image_vae) -> KSampler (8 steps, CFG 1.0,
-  euler/simple) -> VAEDecode -> SaveImage.
+  UNETLoader(selected checkpoint) + CLIPLoader(type=krea2,
+  qwen3vl_4b) + VAELoader(qwen_image_vae) -> KSampler (per-model steps, CFG
+  1.0, euler + model scheduler) -> VAEDecode -> SaveImage.
 
 Notes:
 - Uses Qwen3-VL-4B as text encoder (NOT CLIP/T5). CLIPLoader type must be "krea2".
 - Requires the qwen_image_vae VAE (shared with Qwen Image).
-- Distilled model: CFG must stay ~1.0 (higher degrades output).
+- Both checkpoints are CFG-1.0 models: higher CFG degrades output.
 - ComfyUI >= v0.27 for the INT8 ConvRot fix (v0.33.x recommended).
 - LoRA: single slot via the core LoraLoaderModelOnly node (UNet weights only).
   The available Krea 2 LoRAs carry only `diffusion_model` keys (no text
@@ -49,6 +51,59 @@ except ImportError:  # … or src/backend on sys.path (tests, service layout).
 
 logger = logging.getLogger(__name__)
 
+# Krea 2 checkpoints keyed by the exact ComfyUI diffusion-model filename that
+# the request sends as `checkpoint`. Per-model defaults mirror the model
+# publishers' recommended settings: Turbo is the 8-step distilled model
+# (euler/simple), Muse V4.5 is published as Euler · Beta · 10 steps · CFG 1.
+KREA2_DEFAULT_MODEL = "krea2_turbo_int8_convrot.safetensors"
+
+KREA2_MODELS: dict[str, dict[str, Any]] = {
+    KREA2_DEFAULT_MODEL: {
+        "label": "Krea 2 Turbo",
+        "steps": 8,
+        "cfg": 1.0,
+        "sampler": "euler",
+        "scheduler": "simple",
+    },
+    "Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors": {
+        "label": "Muse by Stable Yogi Krea 2 V4.5",
+        "steps": 10,
+        "cfg": 1.0,
+        "sampler": "euler",
+        "scheduler": "beta",
+    },
+}
+
+
+def _model_spec(checkpoint: str | None) -> tuple[str, dict[str, Any]]:
+    """Return the registry key and spec, falling back to the Turbo default."""
+    if checkpoint and checkpoint in KREA2_MODELS:
+        return checkpoint, KREA2_MODELS[checkpoint]
+    return KREA2_DEFAULT_MODEL, KREA2_MODELS[KREA2_DEFAULT_MODEL]
+
+
+def resolve_krea2_model(checkpoint: str | None) -> tuple[str, dict[str, Any]]:
+    """Resolve a requested Krea 2 checkpoint filename to its registry entry.
+
+    Empty checkpoints (legacy requests without a checkpoint) and unknown
+    checkpoints both fall back to the Turbo default with a warning, so legacy
+    clients keep their historical workflow and a stale client never queues a
+    missing model.
+    """
+    if checkpoint and checkpoint not in KREA2_MODELS:
+        logger.warning(
+            "Unknown Krea 2 checkpoint %r; falling back to %s",
+            checkpoint,
+            KREA2_DEFAULT_MODEL,
+        )
+    elif not checkpoint:
+        logger.warning(
+            "No Krea 2 checkpoint requested; using default %s",
+            KREA2_DEFAULT_MODEL,
+        )
+    return _model_spec(checkpoint)
+
+
 # Krea 2 native resolutions (1K–2K, 16:9/9:16 supported)
 KREA2_RESOLUTIONS = {
     "1:1": (1024, 1024),
@@ -63,7 +118,7 @@ KREA2_RESOLUTIONS = {
 
 class Krea2LocalT2IAdapter(GenerationAdapter):
     """
-    Krea 2 Turbo text-to-image on local ComfyUI (INT8 ConvRot variant).
+    Krea 2 text-to-image on local ComfyUI (Turbo and Muse V4.5, INT8 ConvRot).
 
     Supports one optional LoRA via the core LoraLoader node.
     """
@@ -92,12 +147,30 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
             default_steps=8,
             default_cfg=1.0,
             supported_samplers=["euler"],
-            supported_schedulers=["simple"],
+            supported_schedulers=["simple", "beta"],
             max_loras=1,
             supports_negative_prompt=False,
         )
 
     def build_workflow(self, req: GenerationRequest) -> dict:
+        unet_name, model_spec = resolve_krea2_model(req.checkpoint)
+        # Sampler/scheduler are pinned per checkpoint (the T2I UI exposes no
+        # choice). Surface an explicit conflicting request instead of silently
+        # dropping it: the registry pair still governs the queued graph.
+        if req.sampler and req.sampler != model_spec["sampler"]:
+            logger.warning(
+                "Krea 2 checkpoint %s is pinned to sampler %r; ignoring requested %r",
+                unet_name,
+                model_spec["sampler"],
+                req.sampler,
+            )
+        if req.scheduler and req.scheduler != model_spec["scheduler"]:
+            logger.warning(
+                "Krea 2 checkpoint %s is pinned to scheduler %r; ignoring requested %r",
+                unet_name,
+                model_spec["scheduler"],
+                req.scheduler,
+            )
         seed = req.seed if req.seed >= 0 else random.randint(0, 2**63 - 1)
         width = (
             req.width
@@ -107,8 +180,8 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
             req.height
             or KREA2_RESOLUTIONS.get(req.aspect_ratio or "1:1", (1024, 1024))[1]
         )
-        steps = req.steps or 8
-        cfg = req.cfg or 1.0
+        steps = req.steps or model_spec["steps"]
+        cfg = req.cfg if req.cfg is not None else model_spec["cfg"]
 
         # LoRA wiring: route the model through LoraLoaderModelOnly when a LoRA
         # is selected. The available Krea 2 LoRAs only carry diffusion_model
@@ -141,7 +214,7 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
             {
                 "1": {
                     "inputs": {
-                        "unet_name": "krea2_turbo_int8_convrot.safetensors",
+                        "unet_name": unet_name,
                         "weight_dtype": "default",
                     },
                     "class_type": "UNETLoader",
@@ -166,8 +239,8 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
                         "seed": seed,
                         "steps": steps,
                         "cfg": cfg,
-                        "sampler_name": "euler",
-                        "scheduler": "simple",
+                        "sampler_name": model_spec["sampler"],
+                        "scheduler": model_spec["scheduler"],
                         "denoise": 1.0,
                         "model": model_source,
                         "positive": ["3", 0],
@@ -215,6 +288,7 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
         if not prompt_id:
             raise RuntimeError("Failed to queue Krea 2 workflow to ComfyUI")
 
+        unet_name, model_spec = _model_spec(req.checkpoint)
         return GenerationResult(
             prompt_id=prompt_id,
             status="queued_local",
@@ -224,6 +298,9 @@ class Krea2LocalT2IAdapter(GenerationAdapter):
             meta={
                 "width": width if (width := req.width) else 1024,
                 "height": req.height or 1024,
-                "steps": req.steps or 8,
+                "steps": req.steps or model_spec["steps"],
+                "checkpoint": unet_name,
+                "sampler": model_spec["sampler"],
+                "scheduler": model_spec["scheduler"],
             },
         )

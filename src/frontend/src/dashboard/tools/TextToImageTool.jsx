@@ -14,36 +14,95 @@ import { PROMPT_LLM_MODELS, DEFAULT_PROMPT_LLM } from '../../constants/llmModels
 import { useToolSettings } from '../../hooks/useToolSettings'
 import ResetDefaultsButton from '../../components/ResetDefaultsButton'
 
-// Models grouped by category
+// Models grouped by category. Each entry carries the specs shown in the
+// dropdown/detail panel and the recommended defaults applied when the model
+// is selected:
+//   steps + cfg (SDXL/Krea 2) or guidance (Flux-family) + sampler/scheduler —
+//   applied to the matching state so a switch from SDXL (30 steps, CFG 7.5,
+//   karras) never leaks into Krea 2/Flux. `usesGuidance` marks Flux-family
+//   models: their adapters read the request's `cfg` field as guidance, so the
+//   UI sends the `guidance` slider state there.
 const MODEL_GROUPS = {
   krea2: {
     label: '⚡ Krea 2',
     desc: 'Fast, expressive',
     models: [
-      { value: 'krea2_turbo_int8_convrot.safetensors', label: 'Krea 2 Turbo (INT8)', desc: '8 steps, CFG 1.0' },
+      {
+        value: 'krea2_turbo_int8_convrot.safetensors',
+        label: 'Krea 2 Turbo (INT8 ConvRot)',
+        desc: 'Distilled Krea 2 — fast, high quality',
+        family: 'Krea 2',
+        format: 'INT8 ConvRot · 13.49 GB',
+        steps: 8, cfg: 1.0, sampler: 'euler', scheduler: 'simple',
+      },
+      {
+        value: 'Muse by Stable Yogi Krea2 V4.5 Civ INT8-ConvRot C98.safetensors',
+        label: 'Muse by Stable Yogi Krea 2 V4.5 (INT8 ConvRot)',
+        desc: 'Muse V4.5 finetune — cinematic, detailed. Published as Euler · Beta · 10 steps · CFG 1',
+        family: 'Krea 2',
+        format: 'INT8 ConvRot · 13.49 GB',
+        steps: 10, cfg: 1.0, sampler: 'euler', scheduler: 'beta',
+      },
     ]
   },
   flux: {
     label: '⚡ Flux',
     desc: 'Best quality',
     models: [
-      { value: 'flux1-dev-fp8', label: 'Flux.1 Dev (FP8)', desc: 'Highest quality, slower' },
+      {
+        value: 'flux1-dev-fp8',
+        label: 'Flux.1 Dev (FP8)',
+        desc: 'Highest quality, slower — guidance-based',
+        family: 'Flux',
+        format: 'FP8 · 17 GB',
+        steps: 20, guidance: 3.5, sampler: 'euler', scheduler: 'simple',
+        usesGuidance: true,
+      },
     ]
   },
   flux2: {
     label: '🌌 Flux 2',
     desc: 'Newest, multi-GPU',
     models: [
-      { value: 'flux2-dev-Q4_K_M.gguf', label: 'Flux.2 Dev (GGUF Q4)', desc: '32B, multi-GPU, 20 steps' },
+      {
+        value: 'flux2-dev-Q4_K_M.gguf',
+        label: 'Flux.2 Dev (GGUF Q4)',
+        desc: '32B, multi-GPU — guidance-based',
+        family: 'Flux 2',
+        format: 'GGUF Q4_K_M · 32B',
+        steps: 20, guidance: 4.0, sampler: 'euler', scheduler: 'simple',
+        usesGuidance: true,
+      },
     ]
   },
   sdxl: {
     label: '🎨 SDXL-Pony',
-    desc: 'NSFW-ecosysteem',
+    desc: 'NSFW ecosystem',
     models: [
-      { value: 'CyberRealistic_Pony_v14.1_FP16.safetensors', label: 'CyberRealistic Pony', desc: 'Photorealistic + Pony tags' },
-      { value: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors', label: 'Pony Diffusion V6', desc: 'Booru tags, NSFW' },
-      { value: 'reapony_v90.safetensors', label: 'Reapony V9', desc: 'Realistic + Pony' },
+      {
+        value: 'CyberRealistic_Pony_v14.1_FP16.safetensors',
+        label: 'CyberRealistic Pony',
+        desc: 'Photorealistic + Pony tags',
+        family: 'SDXL-Pony',
+        format: 'FP16',
+        steps: 30, cfg: 7.5, sampler: 'dpmpp_2m', scheduler: 'karras',
+      },
+      {
+        value: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
+        label: 'Pony Diffusion V6',
+        desc: 'Booru tags, NSFW',
+        family: 'SDXL-Pony',
+        format: 'FP16',
+        steps: 30, cfg: 7.5, sampler: 'dpmpp_2m', scheduler: 'karras',
+      },
+      {
+        value: 'reapony_v90.safetensors',
+        label: 'Reapony V9',
+        desc: 'Realistic + Pony',
+        family: 'SDXL-Pony',
+        format: 'FP16',
+        steps: 30, cfg: 7.5, sampler: 'dpmpp_2m', scheduler: 'karras',
+      },
     ]
   },
 }
@@ -55,6 +114,27 @@ const getModelType = (modelValue) => {
   }
   return 'sdxl'
 }
+
+// Spec entry (label, quant, recommended defaults) for the selected model.
+const getModelSpec = (modelValue) => {
+  for (const group of Object.values(MODEL_GROUPS)) {
+    const found = group.models.find(m => m.value === modelValue)
+    if (found) return found
+  }
+  return null
+}
+
+// One-line spec summary shown in the dropdown option and detail panel.
+const formatModelSpecs = (m) => {
+  const cfgLabel = m.usesGuidance ? `Guidance ${m.guidance}` : `CFG ${m.cfg}`
+  return `${m.format} · ${m.steps} steps · ${cfgLabel} · ${m.sampler}/${m.scheduler}`
+}
+
+// Sampler/scheduler controls offered for SDXL. Krea 2 and Flux families expose
+// no sampler/scheduler choice, so their (persisted) pair must be the model's
+// recommended pair.
+const SDXL_SAMPLERS = ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde']
+const SDXL_SCHEDULERS = ['normal', 'karras', 'exponential', 'sgm_uniform']
 
 // Max LoRA slots per model type (mirrors backend adapter max_loras)
 const MAX_LORAS = { sdxl: 3, krea2: 1 }
@@ -105,6 +185,42 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
   const [seed, setSeed] = useState(initial.seed)
   const [sampler, setSampler] = useState(initial.sampler)
   const [scheduler, setScheduler] = useState(initial.scheduler)
+
+  const selectedModelSpec = getModelSpec(model)
+
+  // Apply a model spec's recommended defaults to the generation state
+  // (steps, cfg/guidance, sampler, scheduler) so switching families never
+  // leaves SDXL's 30 steps / CFG 7.5 on a Krea 2 or Flux model.
+  const applyModelDefaults = (spec) => {
+    if (!spec) return
+    setSteps(spec.steps)
+    setCfg(spec.usesGuidance ? spec.guidance : spec.cfg)
+    if (spec.usesGuidance) setGuidance(spec.guidance)
+    setSampler(spec.sampler)
+    setScheduler(spec.scheduler)
+  }
+
+  const handleModelChange = (nextModel) => {
+    setModel(nextModel)
+    applyModelDefaults(getModelSpec(nextModel))
+  }
+
+  // One-time hydration guard for settings persisted by the old button-grid UI:
+  // selecting Krea 2/Flux there did not reset sampler/scheduler, so a saved
+  // model can carry SDXL's dpmpp_2m/karras pair (and 30 steps / CFG 7.5) into
+  // the first Generate. Krea 2 and Flux expose no sampler/scheduler controls,
+  // so when the hydrated pair differs from the selected model's pinned pair,
+  // re-apply that model's recommended defaults once. SDXL is intentionally
+  // left untouched: imported workflows can persist any sampler/scheduler value
+  // (e.g. dpmpp_2m_sde / ddim_uniform) and must not be reset on load, and valid
+  // persisted Krea 2/Flux custom steps/cfg still survive.
+  useEffect(() => {
+    const spec = getModelSpec(model)
+    if (!spec) return
+    if (getModelType(model) === 'sdxl') return
+    if (sampler === spec.sampler && scheduler === spec.scheduler) return
+    applyModelDefaults(spec)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps -- mount-only hydration guard
 
   // ── Auto-save settings ──────────────────────────────────────────────
   const settingsSnapshot = useMemo(() => ({
@@ -288,15 +404,26 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
       const positionPrefix = getCameraPositionPrefix(cameraPosition)
       const finalPrompt = positionPrefix + prompt
 
+      // Coherent per-model payload: Flux-family adapters read `cfg` as
+      // guidance, so the guidance slider value is what gets sent for them.
+      // Krea 2 has no sampler/scheduler controls in the UI — the selected
+      // checkpoint's registry pair is sent (Turbo euler/simple, Muse euler/beta).
+      const modelType = getModelType(model)
+      const payloadCfg = selectedModelSpec?.usesGuidance
+        ? parseFloat(guidance)
+        : parseFloat(cfg)
+      const payloadSampler = modelType === 'krea2' && selectedModelSpec
+        ? selectedModelSpec.sampler
+        : sampler
+      const payloadScheduler = modelType === 'krea2' && selectedModelSpec
+        ? selectedModelSpec.scheduler
+        : scheduler
+      let adapterHint = 'sdxl-local-t2i'
+      if (modelType === 'flux') adapterHint = 'flux-local-t2i'
+      else if (modelType === 'krea2') adapterHint = 'krea2-local-t2i'
+      else if (modelType === 'flux2') adapterHint = 'flux2-local-t2i'
+
       for (let i = 0; i < batchCount; i++) {
-        // Determine adapter based on model type
-        const modelType = getModelType(model)
-
-        let adapterHint = 'sdxl-local-t2i'
-        if (modelType === 'flux') adapterHint = 'flux-local-t2i'
-        else if (modelType === 'krea2') adapterHint = 'krea2-local-t2i'
-        else if (modelType === 'flux2') adapterHint = 'flux2-local-t2i'
-
         if (DEBUG) console.debug('🎨 T2I V2 request:', { adapterHint, modelType, model })
 
         const requestPayload = {
@@ -307,11 +434,11 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
           negative_prompt: negativePrompt || undefined,
           seed: parseInt(seed, 10),
           steps: parseInt(steps, 10),
-          cfg: parseFloat(cfg),
+          cfg: payloadCfg,
           aspect_ratio: aspectRatio,
           checkpoint: model, // Some adapters use this, some ignore it securely
-          sampler: sampler,
-          scheduler: scheduler,
+          sampler: payloadSampler,
+          scheduler: payloadScheduler,
           loras: selectedLoras.filter(l => l.name && l.name !== 'None').map(l => ({ name: l.name, strength: l.strength }))
         }
 
@@ -379,7 +506,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
         />
       )}
 
-      {/* Model Selection - Grouped with hover info */}
+      {/* Model Selection - Detailed dropdown with per-model specs */}
       <div className="grok-card">
         <div className="grok-card-header">
           <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -391,35 +518,79 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
           </span>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {Object.entries(MODEL_GROUPS).map(([groupKey, group]) => (
-            <div key={groupKey}>
-              <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '6px' }}>
-                {group.label}
+          <div style={{ position: 'relative' }}>
+            <select
+              aria-label="Model"
+              value={model}
+              onChange={(e) => handleModelChange(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '10px 36px 10px 12px',
+                backgroundColor: 'var(--bg-secondary, #1a1a1a)',
+                border: '1px solid var(--border-color)',
+                borderRadius: '8px',
+                color: 'var(--text-primary, #fff)',
+                fontSize: '0.9rem',
+                appearance: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              {Object.entries(MODEL_GROUPS).map(([groupKey, group]) => (
+                <optgroup key={groupKey} label={group.label}>
+                  {group.models.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label} — {formatModelSpecs(m)}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            <ChevronDown
+              size={18}
+              style={{
+                position: 'absolute',
+                right: '12px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                pointerEvents: 'none',
+                color: 'var(--text-muted)',
+              }}
+            />
+          </div>
+
+          {/* Selected-model detail panel: family, quant, recommended settings */}
+          {selectedModelSpec && (
+            <div
+              data-testid="model-detail-panel"
+              style={{
+                padding: '10px 12px',
+                backgroundColor: 'var(--bg-input)',
+                border: '1px solid var(--border-color)',
+                borderRadius: '8px',
+                fontSize: '0.78rem',
+                color: 'var(--text-secondary)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+              }}
+            >
+              <div>
+                <strong style={{ color: 'var(--text-primary, #fff)' }}>{selectedModelSpec.family}</strong>
+                {' · '}
+                {selectedModelSpec.format}
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                {group.models.map((m) => (
-                  <button
-                    key={m.value}
-                    onClick={() => setModel(m.value)}
-                    title={m.desc}
-                    style={{
-                      padding: '6px 12px',
-                      background: model === m.value ? 'var(--primary-color)' : 'var(--bg-input)',
-                      border: model === m.value ? '1px solid var(--primary-color)' : '1px solid var(--border-color)',
-                      borderRadius: '6px',
-                      cursor: 'pointer',
-                      color: model === m.value ? '#fff' : 'var(--text-secondary)',
-                      fontSize: '0.8rem',
-                      fontWeight: 500,
-                      transition: 'all 0.15s ease',
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                ))}
+              <div>
+                Recommended: {selectedModelSpec.steps} steps ·{' '}
+                {selectedModelSpec.usesGuidance
+                  ? `Guidance ${selectedModelSpec.guidance}`
+                  : `CFG ${selectedModelSpec.cfg}`}
               </div>
+              <div>
+                Sampler / scheduler: {selectedModelSpec.sampler} / {selectedModelSpec.scheduler}
+              </div>
+              <div style={{ color: 'var(--text-muted)' }}>{selectedModelSpec.desc}</div>
             </div>
-          ))}
+          )}
         </div>
       </div>
 
@@ -567,7 +738,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
               <>
                 <div className="form-group" style={{ marginTop: '12px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                    <label className="grok-section-label">Steps <InfoTooltip text="Number of denoising iterations. Flux needs 10-30 steps. More = better quality but slower. 20 is a good default." /></label>
+                    <label className="grok-section-label">Steps <InfoTooltip text={`Number of denoising iterations. Flux needs 10-30 steps. ${selectedModelSpec?.label || 'Flux'} recommends ${selectedModelSpec?.steps ?? 20} steps.`} /></label>
                     <span className="nav-badge">{steps}</span>
                   </div>
                   <input
@@ -582,7 +753,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
 
                 <div className="form-group">
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                    <label className="grok-section-label">Guidance <InfoTooltip text="Controls how much the model follows your prompt vs being creative. Low (1-3) = more creative freedom. High (7-10) = strict prompt adherence. Default: 3.5 for Flux." /></label>
+                    <label className="grok-section-label">Guidance <InfoTooltip text={`Controls how much the model follows your prompt vs being creative. Low (1-3) = more creative freedom. High (7-10) = strict prompt adherence. Default: ${selectedModelSpec?.usesGuidance ? selectedModelSpec.guidance : 3.5} for ${selectedModelSpec?.label || 'Flux'}.`} /></label>
                     <span className="nav-badge">{guidance}</span>
                   </div>
                   <input
@@ -652,7 +823,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
                 <div className="form-group">
                   <label className="grok-section-label">Sampler <InfoTooltip text="The sampling algorithm used for denoising. euler = simple/fast. dpmpp_2m = high quality. euler_ancestral = more variation. dpmpp_sde = slower but very detailed." /></label>
                   <div className="grok-toggle-group" style={{ flexWrap: 'wrap', gap: '4px' }}>
-                    {['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde'].map((s) => (
+                      {SDXL_SAMPLERS.map((s) => (
                       <button
                         key={s}
                         className={`grok-toggle-btn ${sampler === s ? 'active' : ''}`}
@@ -668,7 +839,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
                 <div className="form-group">
                   <label className="grok-section-label">Scheduler <InfoTooltip text="Controls the noise schedule curve. normal = standard. karras = smooth transitions (recommended for most). exponential = more aggressive. sgm_uniform = even spacing." /></label>
                   <div className="grok-toggle-group" style={{ flexWrap: 'wrap', gap: '4px' }}>
-                    {['normal', 'karras', 'exponential', 'sgm_uniform'].map((s) => (
+                      {SDXL_SCHEDULERS.map((s) => (
                       <button
                         key={s}
                         className={`grok-toggle-btn ${scheduler === s ? 'active' : ''}`}
@@ -781,12 +952,12 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
                   </div>
                 )}
 
-            {/* Krea 2 settings (distilled: 8 steps, CFG 1.0) */}
+            {/* Krea 2 settings (per-model: Turbo 8 steps / CFG 1 euler/simple, Muse V4.5 10 steps / CFG 1 euler/beta) */}
             {getModelType(model) === 'krea2' && (
               <>
                 <div className="form-group" style={{ marginTop: '12px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                    <label className="grok-section-label">Steps <InfoTooltip text="Krea 2 Turbo is distilled — 8 steps is the sweet spot. 4-12 all work." /></label>
+                    <label className="grok-section-label">Steps <InfoTooltip text={`${selectedModelSpec?.label || 'Krea 2'} is tuned for ${selectedModelSpec?.steps ?? 8} steps (4-20 supported).`} /></label>
                     <span className="nav-badge">{steps}</span>
                   </div>
                   <input
@@ -801,7 +972,7 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
 
                 <div className="form-group">
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                    <label className="grok-section-label">CFG Scale <InfoTooltip text="Krea 2 Turbo is distilled for CFG ~1.0. Higher values degrade output." /></label>
+                    <label className="grok-section-label">CFG Scale <InfoTooltip text={`${selectedModelSpec?.label || 'Krea 2'} uses CFG ${selectedModelSpec?.cfg ?? 1.0}. Higher values degrade output.`} /></label>
                     <span className="nav-badge">{cfg}</span>
                   </div>
                   <input
@@ -830,6 +1001,9 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
                       width: '100%'
                     }}
                   />
+                </div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                  Sampler / scheduler: {selectedModelSpec?.sampler} / {selectedModelSpec?.scheduler} (fixed for this model)
                 </div>
               </>
             )}

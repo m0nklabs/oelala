@@ -639,6 +639,22 @@ When touching an area, read its detail-skill:
   or `StorageClient(region=...)`). Without it, every `presigned_*` call makes a synchronous HTTP
   `GetBucketLocation` request on the asyncio event loop, so a storage outage can freeze the
   backend; presign tests block `_url_open`.
+- **T2I model registry and UI defaults (issue #517):** Krea 2 checkpoints are resolved by exact
+  ComfyUI filename through `KREA2_MODELS` in
+  `src/backend/generation/adapters/local/t2i_krea2.py` (Turbo = 8 steps / CFG 1.0 / euler/simple,
+  Muse V4.5 = 10 steps / CFG 1.0 / euler/beta; unknown/empty input falls back to Turbo with a
+  warning; the scheduler comes from the registry, not the request). The T2I tool's `MODEL_GROUPS`
+  metadata must mirror those settings: switching models applies steps/cfg/guidance/sampler/
+  scheduler defaults, Flux-family adapters read the request's `cfg` as guidance (send the
+  guidance slider there, not the SDXL CFG state), and Krea 2 sends its registry
+  sampler/scheduler because the UI exposes none. Evidence: issue #517.
+- **Model catalog regeneration from a worktree (issue #517):** `scripts/build_model_catalog.py`
+  reads the HF token only from `ENV_FILE = <repo>/.env` and resolves local ComfyUI via
+  `LOCAL_COMFYUI_DIR`/systemd. A worktree has no `.env`, so load the worktree script via
+  `importlib`, override `mod.ENV_FILE` to the main checkout's `.env` (never pass tokens in
+  argv/logs), run with `LOCAL_COMFYUI_DIR` set to the ComfyUI root, and finish with `--check`.
+  Quantization tokens are literal and lowercased: CivitAI's hyphenated `INT8-ConvRot` needs its
+  own `int8-convrot` → `int8_convrot` token before the generic `int8` match.
 - **I2I model registry invariant (issue #518):** the cloud Transform checkpoints offered in
   `ImageToImageTool.jsx` (`CLOUD_TRANSFORM_MODELS`) must mirror the RunPod I2I worker registry
   (`deploy/runpod-i2i/handler.py` `CLOUD_I2I_MODELS`): Pony Diffusion V6 XL (default) and

@@ -77,6 +77,9 @@ QUANT_TOKENS = [
     ("fp8_e4m3fn", "fp8_e4m3fn"),
     ("e4m3fn", "fp8_e4m3fn"),
     ("fp8", "fp8"),
+    # CivitAI-style filenames spell it "INT8-ConvRot"; match the hyphenated
+    # form (detect_quantization lowercases the filename) before generic "int8".
+    ("int8-convrot", "int8_convrot"),
     ("int8_convrot", "int8_convrot"),
     ("int8", "int8"),
     ("w4a8", "w4a8"),
