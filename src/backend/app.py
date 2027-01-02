@@ -2267,6 +2267,7 @@ async def delete_comfyui_media(request: DeleteMediaRequest):
         # deletes reported ✅ while the media stayed visible (2026-10-23).
         candidates = _delete_bucket_candidates(filename)
         flat_filename = candidates[-1]
+        requested_key = candidates[0]
 
         found = False
 
@@ -2305,12 +2306,12 @@ async def delete_comfyui_media(request: DeleteMediaRequest):
                     logger.warning(
                         f"Failed to delete local ComfyUI media {flat_filename}: {e}"
                     )
-                    errors.append({"filename": flat_filename, "error": "delete failed"})
+                    errors.append({"filename": requested_key, "error": "delete failed"})
                     found = True
 
         if not found:
-            errors.append({"filename": flat_filename, "error": "File not found"})
-            logger.warning(f"   ⚠️ Not found: {flat_filename}")
+            errors.append({"filename": requested_key, "error": "File not found"})
+            logger.warning(f"   ⚠️ Not found: {requested_key}")
 
     logger.info(f"🗑️ Delete complete: {len(deleted)} deleted, {len(errors)} errors")
     return {"deleted": deleted, "errors": errors, "count": len(deleted)}

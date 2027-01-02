@@ -122,7 +122,9 @@ def test_missing_pathed_key_is_reported_not_deleted(
     assert response.status_code == 200
     assert response.json() == {
         "deleted": [],
-        "errors": [{"filename": "missing.mp4", "error": "File not found"}],
+        "errors": [
+            {"filename": "cloud-minimaxh3/missing.mp4", "error": "File not found"}
+        ],
         "count": 0,
     }
     assert storage.delete_calls == []
@@ -215,6 +217,32 @@ def test_local_comfyui_fallback_for_pathed_name_uses_basename(
     assert not local_file.exists()
 
 
+def test_local_comfyui_delete_failure_reports_requested_key(
+    client, monkeypatch, comfyui_output
+):
+    storage = FakeStorage(set())
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: storage)
+    local_file = comfyui_output / "local.mp4"
+    local_file.write_bytes(b"x")
+
+    def _fail_unlink(self):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(Path, "unlink", _fail_unlink)
+
+    response = client.request(
+        "DELETE",
+        "/delete-comfyui-media",
+        json={"filenames": ["cloud-minimaxh3/local.mp4"]},
+    )
+
+    assert response.json() == {
+        "deleted": [],
+        "errors": [{"filename": "cloud-minimaxh3/local.mp4", "error": "delete failed"}],
+        "count": 0,
+    }
+
+
 def test_delete_user_media_removes_row_after_storage(client, monkeypatch):
     calls = []
 
@@ -265,7 +293,7 @@ def test_delete_user_media_row_error_does_not_fail_request(client, monkeypatch, 
     )
 
 
-def test_delete_user_media_not_found_skips_row_delete(client, monkeypatch):
+def test_delete_user_media_storage_delete_failure_skips_row_delete(client, monkeypatch):
     row_service = MagicMock()
     row_service.delete_media_record_by_path = AsyncMock(return_value=True)
 
@@ -280,3 +308,39 @@ def test_delete_user_media_not_found_skips_row_delete(client, monkeypatch):
 
     assert response.status_code == 404
     row_service.delete_media_record_by_path.assert_not_called()
+
+
+def test_delete_user_media_retry_after_row_failure_cleans_row(
+    client, monkeypatch, caplog
+):
+    """A missing object is still a successful storage delete (idempotent), so a
+    retry after a failed row delete reaches the row cleanup again."""
+    row_calls = []
+
+    class RowService:
+        async def delete_media_record_by_path(self, user_id, storage_path):
+            row_calls.append((user_id, storage_path))
+            if len(row_calls) == 1:
+                raise RuntimeError("supabase down")
+            return True
+
+    class IdempotentStorage:
+        def delete_user_media(self, user_id, media_type, filename):
+            # MinIO remove_object succeeds even when the object is already gone.
+            return True
+
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: IdempotentStorage())
+    monkeypatch.setattr(app_module, "get_media_service", lambda: RowService())
+
+    with caplog.at_level(logging.WARNING):
+        first = client.delete("/user/media/videos/clip.mp4")
+    assert first.status_code == 200
+
+    second = client.delete("/user/media/videos/clip.mp4")
+
+    assert second.status_code == 200
+    assert second.json() == {"success": True, "deleted": "clip.mp4"}
+    assert row_calls == [
+        (USER_ID, f"users/{USER_ID}/videos/clip.mp4"),
+        (USER_ID, f"users/{USER_ID}/videos/clip.mp4"),
+    ]
