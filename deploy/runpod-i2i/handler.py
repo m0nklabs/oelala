@@ -8,10 +8,11 @@ Target: 48 GB+ VRAM GPUs (A6000, A40, L40S, A100, H100)
 
 Models:
   - qwen_image_edit_2511_fp8mixed.safetensors  (19.1 GB, Comfy-Org/Qwen-Image-Edit_ComfyUI)
-    - jib_mix_qwen_v6_fp8.safetensors            (19.0 GB, optional JIB Mix Qwen V6 variant)
   - qwen_2.5_vl_7b_fp8_scaled.safetensors      (8.8 GB, Comfy-Org/Qwen-Image_ComfyUI)
   - qwen_image_vae.safetensors                  (243 MB, Comfy-Org/Qwen-Image_ComfyUI)
   - Lightning LoRA (optional, 850 MB, lightx2v/Qwen-Image-Edit-2511-Lightning)
+  - ponyDiffusionV6XL_v6StartWithThisOne.safetensors / juggernautXL_ragnarok.safetensors
+    (optional cloud-transform checkpoints, downloaded on demand)
 """
 
 import base64
@@ -138,6 +139,7 @@ WORKFLOW_MODEL_INPUT_KEYS = (
     "clip_name",
     "vae_name",
     "lora_name",
+    "ckpt_name",  # CheckpointLoaderSimple (cloud I2I transform)
 )
 
 

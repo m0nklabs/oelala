@@ -18,11 +18,85 @@ const SOURCE_TABS = [
 import { useToolSettings } from '../../hooks/useToolSettings'
 import ResetDefaultsButton from '../../components/ResetDefaultsButton'
 
-const CHECKPOINTS = [
-  { value: 'CyberRealistic_Pony_v14.1_FP16.safetensors', label: 'CyberRealistic Pony' },
-  { value: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors', label: 'Pony Diffusion V6' },
-  { value: 'reapony_v90.safetensors', label: 'ReaPony V9' },
+// Transform checkpoints per engine. Local runs on ComfyUI; cloud runs on the
+// RunPod I2I worker, whose registry (deploy/runpod-i2i/handler.py
+// CLOUD_I2I_MODELS) supports only the two cloud checkpoints below.
+const LOCAL_TRANSFORM_MODELS = [
+  {
+    value: 'CyberRealistic_Pony_v14.1_FP16.safetensors',
+    file: 'CyberRealistic_Pony_v14.1_FP16.safetensors',
+    label: 'CyberRealistic Pony',
+    family: 'SDXL · Pony',
+    format: 'FP16 SafeTensors',
+    engineLabel: 'Local ComfyUI',
+    description: 'Photorealistic SDXL checkpoint with Pony tag support. Default for the local engine.',
+  },
+  {
+    value: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
+    file: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
+    label: 'Pony Diffusion V6 XL',
+    family: 'SDXL · Pony',
+    format: 'FP16 SafeTensors',
+    engineLabel: 'Local ComfyUI',
+    description: 'Booru-tag (danbooru/e621) SDXL checkpoint, NSFW-capable. Also the cloud engine default.',
+  },
+  {
+    value: 'reapony_v90.safetensors',
+    file: 'reapony_v90.safetensors',
+    label: 'ReaPony V9',
+    family: 'SDXL · Pony',
+    format: 'FP16 SafeTensors',
+    engineLabel: 'Local ComfyUI',
+    description: 'Realistic SDXL checkpoint with Pony tag support.',
+  },
 ]
+
+const CLOUD_TRANSFORM_MODELS = [
+  {
+    value: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
+    file: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
+    label: 'Pony Diffusion V6 XL',
+    family: 'SDXL · Pony',
+    format: 'FP16 SafeTensors · ~6.8 GB',
+    engineLabel: 'RunPod I2I worker (cloud)',
+    description: 'Booru-tag (danbooru/e621) SDXL checkpoint, NSFW-capable. Default for the cloud engine; the RunPod worker fetches it on demand.',
+  },
+  {
+    value: 'juggernautXL_ragnarok.safetensors',
+    file: 'juggernautXL_ragnarok.safetensors',
+    label: 'Juggernaut XL Ragnarok',
+    family: 'SDXL · Realistic',
+    format: 'FP16 SafeTensors · ~6.8 GB',
+    engineLabel: 'RunPod I2I worker (cloud)',
+    description: 'Photorealistic SDXL checkpoint supported by the RunPod I2I worker; fetched on demand.',
+  },
+]
+
+const TRANSFORM_MODELS_BY_ENGINE = {
+  local: LOCAL_TRANSFORM_MODELS,
+  cloud: CLOUD_TRANSFORM_MODELS,
+}
+
+const DEFAULT_TRANSFORM_MODEL = {
+  local: 'CyberRealistic_Pony_v14.1_FP16.safetensors',
+  cloud: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
+}
+
+const ALL_TRANSFORM_MODELS = [...LOCAL_TRANSFORM_MODELS, ...CLOUD_TRANSFORM_MODELS]
+
+function getTransformModels(engine) {
+  return TRANSFORM_MODELS_BY_ENGINE[engine] || LOCAL_TRANSFORM_MODELS
+}
+
+function resolveTransformCheckpoint(value, engine) {
+  const models = getTransformModels(engine)
+  if (models.some((model) => model.value === value)) return value
+  return DEFAULT_TRANSFORM_MODEL[engine] || DEFAULT_TRANSFORM_MODEL.local
+}
+
+function getTransformModelLabel(value) {
+  return ALL_TRANSFORM_MODELS.find((model) => model.value === value)?.label || value
+}
 
 const PRESETS = [
   { value: 'fast', label: 'Fast', icon: '⚡', desc: 'Quick transform, no face processing', color: '#22c55e' },
@@ -63,10 +137,16 @@ const EDIT_ASPECT_RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '2:3', '3:2']
 const EDIT_MODEL_OPTIONS = [
   {
     value: 'default',
-    label: 'I2I Edit 2511 Default',
-    desc: 'Official I2I Edit Image Edit fp8mixed model',
+    file: 'qwen_image_edit_2511_fp8mixed.safetensors',
+    label: 'Qwen-Image-Edit 2511',
+    family: 'Qwen-Image-Edit',
+    format: 'fp8mixed UNET',
+    engineLabel: 'RunPod I2I worker (cloud)',
+    description: 'Official Qwen-Image-Edit 2511 instruction-based editor. 40 steps / CFG 4 in normal mode, 4 steps / CFG 1 with Lightning. Runs on the RunPod I2I worker with the Qwen 2.5 VL text encoder and Qwen Image VAE.',
   },
 ]
+
+const DEFAULT_EDIT_MODEL_LABEL = EDIT_MODEL_OPTIONS[0].label
 
 // Calculate width × height from base resolution + aspect ratio (clamped to multiples of 16)
 function getEditDimensions(baseRes, aspectRatio) {
@@ -115,13 +195,14 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
   const [sourceTab, setSourceTab] = useState('file')
   // ── Mode ─────────────────────────────────────────────────────────
   const [mode, setMode] = useState(initial.mode || 'transform')
-  const [engine, setEngine] = useState(initial.engine || 'local')
+  const initialEngine = initial.engine === 'cloud' ? 'cloud' : 'local'
+  const [engine, setEngine] = useState(initialEngine)
 
   // ── Transform mode state ────────────────────────────────────────
   const [prompt, setPrompt] = useState(initial.prompt)
   const [negativePrompt, setNegativePrompt] = useState(initial.negativePrompt)
   const [denoise, setDenoise] = useState(initial.denoise)
-  const [checkpoint, setCheckpoint] = useState(initial.checkpoint)
+  const [checkpoint, setCheckpoint] = useState(() => resolveTransformCheckpoint(initial.checkpoint, initialEngine))
   const [preset, setPreset] = useState(initial.preset)
   const [faceId, setFaceId] = useState(initial.faceId)
   const [faceDetailer, setFaceDetailer] = useState(initial.faceDetailer)
@@ -158,11 +239,11 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
 
   const handleResetDefaults = useCallback(() => {
     const d = resetDefaults()
+    const defaultEngine = d.engine === 'cloud' ? 'cloud' : 'local'
     setMode(d.mode || 'transform')
-    setEngine(d.engine || 'local')
-    setEngine(d.engine || 'local')
+    setEngine(defaultEngine)
     setPrompt(d.prompt); setNegativePrompt(d.negativePrompt); setDenoise(d.denoise)
-    setCheckpoint(d.checkpoint); setPreset(d.preset)
+    setCheckpoint(resolveTransformCheckpoint(d.checkpoint, defaultEngine)); setPreset(d.preset)
     setFaceId(d.faceId); setFaceDetailer(d.faceDetailer); setFaceRestore(d.faceRestore)
     setFaceIdWeight(d.faceIdWeight)
     setSteps(d.steps); setCfg(d.cfg); setSeed(d.seed); setSampler(d.sampler); setScheduler(d.scheduler)
@@ -172,6 +253,16 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
     setEditResolution(d.editResolution || '1024')
     setLoraConfigs(d.loraConfigs || [])
   }, [resetDefaults])
+
+  const handleEngineChange = useCallback((nextEngine) => {
+    setEngine(nextEngine)
+    setCheckpoint((prev) => resolveTransformCheckpoint(prev, nextEngine))
+  }, [])
+
+  const handleModelChange = useCallback((value) => {
+    if (mode === 'edit') setI2IModel(value)
+    else setCheckpoint(value)
+  }, [mode])
 
   // ── Fetch LoRAs for edit mode ───────────────────────────────────
   useEffect(() => {
@@ -222,8 +313,8 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
       setLastQueued({
         promptId: promptId,
         mode: qMode,
-        checkpoint: qMode === 'transform' ? (CHECKPOINTS.find(c => c.value === req.checkpoint)?.label || req.checkpoint) : undefined,
-        editModel: qMode === 'edit' ? (EDIT_MODEL_OPTIONS.find(c => c.value === (req.edit_model || 'default'))?.label || req.edit_model || 'I2I Edit 2511 Default') : undefined,
+        checkpoint: qMode === 'transform' ? getTransformModelLabel(req.checkpoint) : undefined,
+        editModel: qMode === 'edit' ? (EDIT_MODEL_OPTIONS.find(c => c.value === (req.edit_model || 'default'))?.label || req.edit_model || DEFAULT_EDIT_MODEL_LABEL) : undefined,
         lightning: req.lightning,
         runpodJobId: data.runpod_job_id,
         credits: data.credits_used
@@ -440,6 +531,12 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
     }
   }
 
+  // Model card state: engine-aware for Transform, single real variant for Edit.
+  const isEditMode = mode === 'edit'
+  const modelOptions = isEditMode ? EDIT_MODEL_OPTIONS : getTransformModels(engine)
+  const selectedModelValue = isEditMode ? editModel : checkpoint
+  const activeModel = modelOptions.find((model) => model.value === selectedModelValue) || modelOptions[0]
+
   return (
     <div className="tool-container">
       {/* Source Image Card — source options live in one tabbed card, like I2V */}
@@ -532,7 +629,7 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
         <div className="grok-card" style={{ padding: '0.75rem', marginBottom: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <button
-              onClick={() => setEngine('local')}
+              onClick={() => handleEngineChange('local')}
               className={`mode-btn ${engine === 'local' ? 'active' : ''}`}
             >
               <Sliders size={14} />
@@ -540,7 +637,7 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
               <span className="mode-hint">SDXL with Face Preserve</span>
             </button>
             <button
-              onClick={() => setEngine('cloud')}
+              onClick={() => handleEngineChange('cloud')}
               className={`mode-btn ${engine === 'cloud' ? 'active' : ''}`}
             >
               <Zap size={14} />
@@ -555,6 +652,94 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
           )}
         </div>
       )}
+
+      {/* ════════ ACTIVE MODEL CARD (always visible, mode/engine aware) ════════ */}
+      <div className="grok-card" data-testid="i2i-model-card">
+        <div className="grok-card-header">
+          <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <Palette size={16} />
+            Model
+            <InfoTooltip text={isEditMode
+              ? 'The model that runs your AI Edit instruction on RunPod. Only the real, worker-supported Qwen-Image-Edit 2511 variant is offered.'
+              : 'The checkpoint that shapes the transformed image. Options depend on the selected engine: local ComfyUI checkpoints or RunPod worker checkpoints.'} />
+          </div>
+          <span className="nav-badge" data-testid="i2i-active-model-badge">{activeModel?.label}</span>
+        </div>
+
+        <div className="form-group" style={{ marginBottom: '12px' }}>
+          <label className="grok-section-label" htmlFor="i2i-model-select">
+            {isEditMode ? 'Edit model' : 'Transformation model'}
+            <InfoTooltip text={isEditMode
+              ? 'Qwen-Image-Edit 2511 (fp8mixed) runs on the RunPod I2I worker.'
+              : engine === 'cloud'
+                ? 'Cloud transform supports Pony Diffusion V6 XL (default) and Juggernaut XL Ragnarok on the RunPod I2I worker.'
+                : 'Local transform supports the three SDXL checkpoints installed in ComfyUI.'} />
+          </label>
+          <div style={{ position: 'relative' }}>
+            <select
+              id="i2i-model-select"
+              className="form-select"
+              value={selectedModelValue}
+              onChange={(e) => handleModelChange(e.target.value)}
+              style={{
+                width: '100%',
+                appearance: 'none',
+                padding: '10px 36px 10px 12px',
+                cursor: 'pointer',
+              }}
+            >
+              <optgroup label={isEditMode
+                ? 'RunPod edit worker (Qwen-Image-Edit)'
+                : engine === 'cloud'
+                  ? 'Cloud worker checkpoints (RunPod)'
+                  : 'Local SDXL checkpoints (FP16)'}>
+                {modelOptions.map((model) => (
+                  <option key={model.value} value={model.value}>{model.label}</option>
+                ))}
+              </optgroup>
+            </select>
+            <ChevronDown
+              size={18}
+              style={{
+                position: 'absolute',
+                right: '12px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                pointerEvents: 'none',
+                color: 'var(--text-muted)',
+              }}
+            />
+          </div>
+        </div>
+
+        {activeModel && (
+          <div
+            data-testid="i2i-model-detail"
+            style={{
+              padding: '10px 12px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-color, #333)',
+              background: 'var(--bg-secondary, #1a1a1a)',
+              fontSize: '0.8rem',
+              lineHeight: 1.5,
+            }}
+          >
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 18px', marginBottom: '6px' }}>
+              <span><strong>Active model:</strong> {activeModel.label}</span>
+              <span><strong>Family:</strong> {activeModel.family}</span>
+              <span><strong>Format:</strong> {activeModel.format}</span>
+              <span><strong>Engine:</strong> {activeModel.engineLabel}</span>
+              <span><strong>Model file:</strong> <code>{activeModel.file}</code></span>
+            </div>
+            <div style={{ color: 'var(--text-muted)' }}>{activeModel.description}</div>
+            {!isEditMode && engine === 'cloud' && (
+              <div style={{ marginTop: '6px', color: 'var(--text-muted)' }}>
+                ☁️ Cloud checkpoints are fetched on demand by the RunPod I2I worker on first use.
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* ════════ TRANSFORM MODE ════════ */}
       {mode === 'transform' && (<>
@@ -605,14 +790,6 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
           </div>
         </div>
 
-        <div className="form-group">
-          <label className="grok-section-label">Model <InfoTooltip text="The checkpoint model determines the base art style and capabilities. SDXL models offer high quality with more control, while Flux models are faster." /></label>
-          <select className="form-select" value={checkpoint} onChange={(e) => setCheckpoint(e.target.value)}>
-            {CHECKPOINTS.map((c) => (
-              <option key={c.value} value={c.value}>{c.label}</option>
-            ))}
-          </select>
-        </div>
       </div>
 
       {/* Quality Preset Card */}
@@ -924,29 +1101,6 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
         </div>
       </div>
 
-      {/* Model Variant Card */}
-      <div className="grok-card">
-        <div className="grok-card-header">
-          <div className="grok-card-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Palette size={16} />
-            I2I Edit Model
-            <InfoTooltip text="Choose which I2I Edit edit model variant runs on RunPod. The default model is the current official I2I Edit Image Edit setup. JIB Mix is an alternative merge with a different realism/style balance." />
-          </div>
-        </div>
-
-        <div className="form-group">
-          <label className="grok-section-label">Model Variant</label>
-          <select className="form-select" value={editModel} onChange={(e) => setI2IModel(e.target.value)}>
-            {EDIT_MODEL_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-          <div style={{ marginTop: '8px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-            {EDIT_MODEL_OPTIONS.find((option) => option.value === editModel)?.desc}
-          </div>
-        </div>
-      </div>
-
       {/* Speed & Quality Card */}
       <div className="grok-card">
         <div className="grok-card-header">
@@ -1105,7 +1259,6 @@ export default function ImageToImageTool({ onOutput, onJobSubmitted, pendingImpo
       }}>
         <strong>☁️ Cloud-powered</strong> — Runs on RunPod cloud GPUs (48GB+).
         {lightning ? ' ⚡ Lightning: ~30s.' : ' 🎨 Normal: ~2-3 min.'}
-        {editModel === 'jib_mix_v6' ? ' 🧪 JIB Mix selected: first cold start can be slower.' : ''}
       </div>
 
       </>)}
