@@ -208,16 +208,18 @@ export default function TextToImageTool({ onOutput, onJobSubmitted, pendingImpor
   // One-time hydration guard for settings persisted by the old button-grid UI:
   // selecting Krea 2/Flux there did not reset sampler/scheduler, so a saved
   // model can carry SDXL's dpmpp_2m/karras pair (and 30 steps / CFG 7.5) into
-  // the first Generate. If the hydrated pair is not valid for the selected
-  // model's family, re-apply that model's recommended defaults once; SDXL keeps
-  // any supported pair and valid persisted Krea 2/Flux custom steps survive.
+  // the first Generate. Krea 2 and Flux expose no sampler/scheduler controls,
+  // so when the hydrated pair differs from the selected model's pinned pair,
+  // re-apply that model's recommended defaults once. SDXL is intentionally
+  // left untouched: imported workflows can persist any sampler/scheduler value
+  // (e.g. dpmpp_2m_sde / ddim_uniform) and must not be reset on load, and valid
+  // persisted Krea 2/Flux custom steps/cfg still survive.
   useEffect(() => {
     const spec = getModelSpec(model)
     if (!spec) return
-    const pairValid = getModelType(model) === 'sdxl'
-      ? SDXL_SAMPLERS.includes(sampler) && SDXL_SCHEDULERS.includes(scheduler)
-      : sampler === spec.sampler && scheduler === spec.scheduler
-    if (!pairValid) applyModelDefaults(spec)
+    if (getModelType(model) === 'sdxl') return
+    if (sampler === spec.sampler && scheduler === spec.scheduler) return
+    applyModelDefaults(spec)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- mount-only hydration guard
 
   // ── Auto-save settings ──────────────────────────────────────────────

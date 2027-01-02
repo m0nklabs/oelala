@@ -300,4 +300,37 @@ describe('TextToImageTool model dropdown', () => {
       })
     )
   })
+
+  it('keeps imported SDXL sampler/scheduler values on hydration', async () => {
+    // Imported workflows can persist SDXL sampler/scheduler values that are
+    // not among the UI's buttons; the hydration guard must not reset them.
+    localStorage.setItem(
+      'oelala_settings_text_to_image',
+      JSON.stringify({
+        model: SDXL_MODELS[0],
+        steps: 25,
+        cfg: 6.0,
+        guidance: 3.5,
+        sampler: 'dpmpp_2m_sde',
+        scheduler: 'ddim_uniform',
+        seed: -1,
+      })
+    )
+    render(<TextToImageTool />)
+    expect(modelSelect().value).toBe(SDXL_MODELS[0])
+
+    fillPrompt('a portrait')
+    clickGenerate()
+    await waitFor(() => expect(generateMock).toHaveBeenCalledTimes(1))
+    expect(generateMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        adapter_hint: 'sdxl-local-t2i',
+        checkpoint: SDXL_MODELS[0],
+        steps: 25,
+        cfg: 6,
+        sampler: 'dpmpp_2m_sde',
+        scheduler: 'ddim_uniform',
+      })
+    )
+  })
 })
