@@ -409,3 +409,247 @@ class V2EstimateResponse:
             credits_required=int(data["credits_required"]),
             constraints=V2AdapterConstraints.from_dict(data.get("constraints")),
         )
+
+
+# ── V2 Catalog API types ─────────────────────────────────────────────
+
+
+@dataclass
+class V2CatalogModelVariant:
+    """One model-family variant advertised in ``GET /v2/catalog``."""
+
+    key: str
+    checkpoint: str
+    turbo: bool = False
+    min_steps: Optional[int] = None
+    supports_r2v: bool = True
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogModelVariant":
+        """Build from the API JSON, ignoring unknown keys."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+@dataclass
+class V2CatalogAdapter:
+    """Catalog metadata for one V2 adapter (``GET /v2/catalog``)."""
+
+    name: str
+    model_family: str
+    supported_ops: List[V2Operation]
+    input_types: List[V2MediaType]
+    output_type: V2MediaType
+    compute: V2ComputeTarget
+    lora_format: V2LoraFormat
+    constraints: V2AdapterConstraints = field(default_factory=V2AdapterConstraints)
+    parameters: Dict[str, Any] = field(default_factory=dict)
+    credit_cost_hint: Optional[int] = None
+    deprecated: bool = False
+    model_variants: List[V2CatalogModelVariant] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogAdapter":
+        """Build from one adapter entry of ``GET /v2/catalog``."""
+        return cls(
+            name=data["name"],
+            model_family=data.get("model_family", ""),
+            supported_ops=list(data.get("supported_ops") or []),
+            input_types=list(data.get("input_types") or []),
+            output_type=data.get("output_type", "image"),
+            compute=data.get("compute", "local"),
+            lora_format=data.get("lora_format", "none"),
+            constraints=V2AdapterConstraints.from_dict(data.get("constraints")),
+            parameters=dict(data.get("parameters") or {}),
+            credit_cost_hint=data.get("credit_cost_hint"),
+            deprecated=bool(data.get("deprecated", False)),
+            model_variants=[
+                V2CatalogModelVariant.from_dict(v)
+                for v in (data.get("model_variants") or [])
+            ],
+        )
+
+
+@dataclass
+class V2CatalogLora:
+    """LoRA planning metadata from ``GET /v2/catalog``.
+
+    ``nsfw`` is tri-state: ``True`` when public metadata carries an explicit
+    NSFW marker, ``None`` when it does not (not detected is not a safety
+    guarantee). ``license`` is ``None`` when the registry records none.
+    """
+
+    path: str
+    filename: str
+    display_name: str
+    base_model: str = ""
+    deprecated: bool = False
+    has_registry: bool = False
+    installed: bool = False
+    modes: List[str] = field(default_factory=list)
+    trigger_words: List[str] = field(default_factory=list)
+    trigger_mode: str = "none"
+    trigger_format: str = ""
+    trigger_examples: List[str] = field(default_factory=list)
+    recommended_strength: float = 1.0
+    strength_range: List[float] = field(default_factory=lambda: [0.5, 1.2])
+    source_url: Optional[str] = None
+    civitai_model_id: Optional[int] = None
+    creator: str = ""
+    version: str = ""
+    noise_type: str = ""
+    paired_with: Optional[str] = None
+    usage_notes: str = ""
+    last_checked: str = ""
+    nsfw: Optional[bool] = None
+    license: Optional[str] = None
+    category: str = ""
+    size_mb: Optional[float] = None
+    quantization: Optional[str] = None
+    size_gb: Optional[float] = None
+    available_on: Dict[str, Any] = field(default_factory=dict)
+    sources: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogLora":
+        """Build from one LoRA entry of ``GET /v2/catalog``, ignoring unknown keys."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+@dataclass
+class V2CatalogInventoryEntry:
+    """One model component from the catalog inventory."""
+
+    filename: str
+    role: str
+    target_dir: str
+    family: str
+    base_model: str
+    quantization: Optional[str] = None
+    size_gb: Optional[float] = None
+    sources: Dict[str, Any] = field(default_factory=dict)
+    available_on: Dict[str, Any] = field(default_factory=dict)
+    used_by: List[str] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+    curated: Optional[Dict[str, Any]] = None
+    deprecated: bool = False
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogInventoryEntry":
+        """Build from one inventory entry, ignoring unknown keys."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+
+@dataclass
+class V2CatalogInventory:
+    """Inventory section of ``GET /v2/catalog``."""
+
+    source: str = "docs/model_catalog.yaml"
+    available: bool = False
+    source_counts: Dict[str, Any] = field(default_factory=dict)
+    entries: List[V2CatalogInventoryEntry] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogInventory":
+        """Build from the API JSON."""
+        return cls(
+            source=data.get("source", "docs/model_catalog.yaml"),
+            available=bool(data.get("available", False)),
+            source_counts=dict(data.get("source_counts") or {}),
+            entries=[
+                V2CatalogInventoryEntry.from_dict(entry)
+                for entry in (data.get("entries") or [])
+            ],
+        )
+
+
+@dataclass
+class V2CatalogFilters:
+    """Filters actually applied to a catalog response."""
+
+    family: Optional[str] = None
+    role: str = "all"
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogFilters":
+        """Build from the API JSON."""
+        return cls(family=data.get("family"), role=data.get("role", "all"))
+
+
+@dataclass
+class V2CatalogEnums:
+    """Request vocabulary accepted by ``POST /v2/generate`` and ``/v2/estimate``."""
+
+    operation: List[str] = field(default_factory=list)
+    media_type: List[str] = field(default_factory=list)
+    compute_target: List[str] = field(default_factory=list)
+    lora_format: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogEnums":
+        """Build from the API JSON."""
+        return cls(
+            operation=list(data.get("operation") or []),
+            media_type=list(data.get("media_type") or []),
+            compute_target=list(data.get("compute_target") or []),
+            lora_format=list(data.get("lora_format") or []),
+        )
+
+
+@dataclass
+class V2CatalogCounts:
+    """Section counts in a ``GET /v2/catalog`` response."""
+
+    adapters: int = 0
+    loras: int = 0
+    inventory: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogCounts":
+        """Build from the API JSON."""
+        return cls(
+            adapters=int(data.get("adapters", 0)),
+            loras=int(data.get("loras", 0)),
+            inventory=int(data.get("inventory", 0)),
+        )
+
+
+@dataclass
+class V2CatalogResponse:
+    """Response from ``GET /v2/catalog``."""
+
+    schema_version: str = "1.0"
+    filters: V2CatalogFilters = field(default_factory=V2CatalogFilters)
+    enums: V2CatalogEnums = field(default_factory=V2CatalogEnums)
+    request_schema: Dict[str, Any] = field(default_factory=dict)
+    retired_model_families: Dict[str, str] = field(default_factory=dict)
+    adapters: List[V2CatalogAdapter] = field(default_factory=list)
+    loras: List[V2CatalogLora] = field(default_factory=list)
+    inventory: V2CatalogInventory = field(default_factory=V2CatalogInventory)
+    counts: V2CatalogCounts = field(default_factory=V2CatalogCounts)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "V2CatalogResponse":
+        """Build from the API JSON, ignoring unknown keys."""
+        adapters = [V2CatalogAdapter.from_dict(a) for a in (data.get("adapters") or [])]
+        loras = [V2CatalogLora.from_dict(lora) for lora in (data.get("loras") or [])]
+        inventory = V2CatalogInventory.from_dict(data.get("inventory") or {})
+        counts_data = data.get("counts") or {}
+        counts = V2CatalogCounts(
+            adapters=int(counts_data.get("adapters", len(adapters))),
+            loras=int(counts_data.get("loras", len(loras))),
+            inventory=int(counts_data.get("inventory", len(inventory.entries))),
+        )
+        return cls(
+            schema_version=str(data.get("schema_version", "1.0")),
+            filters=V2CatalogFilters.from_dict(data.get("filters") or {}),
+            enums=V2CatalogEnums.from_dict(data.get("enums") or {}),
+            request_schema=dict(data.get("request_schema") or {}),
+            retired_model_families=dict(data.get("retired_model_families") or {}),
+            adapters=adapters,
+            loras=loras,
+            inventory=inventory,
+            counts=counts,
+        )
