@@ -37,6 +37,121 @@ class TestBucketMapping:
         assert _resolve_bucket("archive") == "oelala-archive"
 
 
+class TestRegionPinned:
+    """Both Minio clients must carry a pinned region.
+
+    Without a region, every presigned_* call first makes a synchronous HTTP
+    GetBucketLocation request. In the backend those calls run on the asyncio
+    event loop, so a slow or down storage node froze the whole server
+    (observed 2026-10-23 when the storage endpoint returned 502). A pinned
+    region makes presigning pure local computation.
+    """
+
+    PUBLIC_NODE = "https://storage.example.invalid"
+
+    @staticmethod
+    def _client(**kwargs):
+        return StorageClient(
+            base_url="http://localhost:9000",
+            access_key="test",
+            secret_key="test",
+            **kwargs,
+        )
+
+    def test_default_region_applied_to_both_clients(self, monkeypatch):
+        monkeypatch.delenv("MINIO_REGION", raising=False)
+        monkeypatch.setenv("STORAGE_PUBLIC_NODES", self.PUBLIC_NODE)
+        client = self._client()
+
+        assert client._region == "us-east-1"
+        assert client._minio._base_url.region == "us-east-1"
+        assert client._minio_public is not None
+        assert client._minio_public._base_url.region == "us-east-1"
+
+    def test_internal_client_presigns_without_http(self, monkeypatch):
+        monkeypatch.delenv("MINIO_REGION", raising=False)
+        monkeypatch.delenv("STORAGE_PUBLIC_NODES", raising=False)
+        client = self._client()
+        client._minio._url_open = MagicMock(
+            side_effect=AssertionError("presign must not make HTTP calls")
+        )
+
+        url = client.presigned_get("users", "videos/test.mp4")
+
+        assert url.startswith("http://localhost:9000")
+        assert "X-Amz-Signature" in url
+
+    def test_public_client_presigns_without_http(self, monkeypatch):
+        monkeypatch.delenv("MINIO_REGION", raising=False)
+        monkeypatch.setenv("STORAGE_PUBLIC_NODES", self.PUBLIC_NODE)
+        client = self._client()
+        assert client._minio_public is not None
+        client._minio_public._url_open = MagicMock(
+            side_effect=AssertionError("presign must not make HTTP calls")
+        )
+
+        url = client.presigned_get("users", "videos/test.mp4")
+
+        assert url.startswith(self.PUBLIC_NODE)
+        assert "X-Amz-Signature" in url
+
+    def test_env_region_override_honored(self, monkeypatch):
+        monkeypatch.setenv("MINIO_REGION", "eu-central-1")
+        monkeypatch.setenv("STORAGE_PUBLIC_NODES", self.PUBLIC_NODE)
+        client = self._client()
+
+        assert client._minio._base_url.region == "eu-central-1"
+        assert client._minio_public is not None
+        assert client._minio_public._base_url.region == "eu-central-1"
+
+        client._minio._url_open = MagicMock(
+            side_effect=AssertionError("presign must not make HTTP calls")
+        )
+        url = client.presigned_get("generated", "video.mp4")
+        assert "eu-central-1" in url
+        assert "X-Amz-Signature" in url
+
+    def test_explicit_region_argument_overrides_env(self, monkeypatch):
+        monkeypatch.setenv("MINIO_REGION", "eu-central-1")
+        monkeypatch.setenv("STORAGE_PUBLIC_NODES", self.PUBLIC_NODE)
+        client = self._client(region="ap-southeast-1")
+
+        assert client._minio._base_url.region == "ap-southeast-1"
+        assert client._minio_public is not None
+        assert client._minio_public._base_url.region == "ap-southeast-1"
+
+    def test_empty_region_falls_back_to_default(self, monkeypatch):
+        monkeypatch.setenv("MINIO_REGION", "   ")
+        monkeypatch.setenv("STORAGE_PUBLIC_NODES", self.PUBLIC_NODE)
+        client = self._client()
+
+        assert client._minio._base_url.region == "us-east-1"
+        assert client._minio_public is not None
+        assert client._minio_public._base_url.region == "us-east-1"
+
+    def test_blank_explicit_region_falls_back_to_env(self, monkeypatch):
+        monkeypatch.setenv("MINIO_REGION", "eu-west-1")
+        monkeypatch.setenv("STORAGE_PUBLIC_NODES", self.PUBLIC_NODE)
+        client = self._client(region="  ")
+
+        assert client._minio._base_url.region == "eu-west-1"
+
+    def test_get_client_reads_region_env(self, monkeypatch):
+        import storage_client as sc
+
+        monkeypatch.setenv("MINIO_REGION", "eu-west-1")
+        monkeypatch.setenv("STORAGE_PUBLIC_NODES", self.PUBLIC_NODE)
+        old_client = sc._default_client
+        sc._default_client = None
+        try:
+            client = sc.get_client()
+            assert client._minio._base_url.region == "eu-west-1"
+            assert client._minio_public is not None
+            assert client._minio_public._base_url.region == "eu-west-1"
+        finally:
+            sc._default_client = old_client
+
+
 class TestResolve:
     """Test _resolve helper for bucket + key decomposition."""
 
