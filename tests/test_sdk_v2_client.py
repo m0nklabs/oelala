@@ -2,8 +2,8 @@
 
 All HTTP traffic goes through ``httpx.MockTransport`` — no network is used.
 Covers the real V2 endpoints (``POST /v2/generate``, ``POST /v2/estimate``,
-``GET /v2/adapters``), bearer-token vs ``X-API-Key`` header usage, request
-serialization, response parsing and error mapping.
+``GET /v2/adapters``, ``GET /v2/catalog``), bearer-token vs ``X-API-Key``
+header usage, request serialization, response parsing and error mapping.
 """
 
 from __future__ import annotations
@@ -25,6 +25,15 @@ from oelala import (  # noqa: E402
     OelalaClient,
     V2AdapterConstraints,
     V2AdaptersResponse,
+    V2CatalogAdapter,
+    V2CatalogCounts,
+    V2CatalogEnums,
+    V2CatalogFilters,
+    V2CatalogInventory,
+    V2CatalogInventoryEntry,
+    V2CatalogLora,
+    V2CatalogModelVariant,
+    V2CatalogResponse,
     V2EstimateResponse,
     V2GenerationRequest,
     V2GenerationResult,
@@ -90,6 +99,107 @@ ESTIMATE_RESPONSE = {
         # Unknown keys must be ignored so additive backend fields stay safe.
         "future_field": "ignored",
     },
+}
+
+CATALOG_RESPONSE = {
+    "schema_version": "1.0",
+    "filters": {"family": None, "role": "all"},
+    "enums": {
+        "operation": ["generate", "edit"],
+        "media_type": ["image", "video"],
+        "compute_target": ["local", "cloud", "auto"],
+        "lora_format": ["none", "single", "dual"],
+    },
+    "request_schema": {
+        "type": "object",
+        "properties": {"operation": {"type": "string"}},
+    },
+    "retired_model_families": {"wan_2_2": "wan22"},
+    "adapters": [
+        {
+            "name": "t2i_flux",
+            "model_family": "flux",
+            "supported_ops": ["generate"],
+            "input_types": ["text"],
+            "output_type": "image",
+            "compute": "local",
+            "lora_format": "single",
+            "constraints": {"max_width": 1024, "default_steps": 30},
+            "parameters": {"prompt": {"type": "string", "max_length": 2000}},
+            "credit_cost_hint": 5,
+            "deprecated": False,
+            "model_variants": [
+                {
+                    "key": "base",
+                    "checkpoint": "flux-dev.safetensors",
+                    "turbo": False,
+                    "min_steps": 20,
+                    "supports_r2v": True,
+                }
+            ],
+            # Unknown keys must be ignored so additive backend fields stay safe.
+            "future_field": "ignored",
+        }
+    ],
+    "loras": [
+        {
+            "path": "loras/style.safetensors",
+            "filename": "style.safetensors",
+            "display_name": "Style LoRA",
+            "base_model": "flux",
+            "deprecated": False,
+            "has_registry": True,
+            "installed": True,
+            "modes": ["single"],
+            "trigger_words": ["style"],
+            "trigger_mode": "auto",
+            "trigger_format": "{trigger_words}",
+            "trigger_examples": ["style, a cat"],
+            "recommended_strength": 0.8,
+            "strength_range": [0.5, 1.2],
+            "source_url": None,
+            "civitai_model_id": 12345,
+            "creator": "someone",
+            "version": "1.0",
+            "noise_type": "",
+            "paired_with": None,
+            "usage_notes": "Adds style",
+            "last_checked": "2027-01-01",
+            "nsfw": None,
+            "license": None,
+            "category": "style",
+            "size_mb": 120.5,
+            "quantization": None,
+            "size_gb": 0.12,
+            "available_on": {"local": True},
+            "sources": {"registry": True},
+            "future_field": "ignored",
+        }
+    ],
+    "inventory": {
+        "source": "docs/model_catalog.yaml",
+        "available": True,
+        "source_counts": {"total": 1},
+        "entries": [
+            {
+                "filename": "flux-dev.safetensors",
+                "role": "checkpoint",
+                "target_dir": "ComfyUI/models/checkpoints",
+                "family": "flux",
+                "base_model": "flux",
+                "quantization": "fp8",
+                "size_gb": 11.9,
+                "sources": {"hf": "https://example.invalid/flux"},
+                "available_on": {"local": True},
+                "used_by": ["t2i_flux"],
+                "notes": ["test note"],
+                "curated": None,
+                "deprecated": False,
+                "future_field": "ignored",
+            }
+        ],
+    },
+    "counts": {"adapters": 1, "loras": 1, "inventory": 1},
 }
 
 
@@ -308,6 +418,180 @@ class TestSyncV2EstimateAndAdapters:
         assert second.constraints.max_width == 2048  # backend default
 
 
+class TestSyncV2Catalog:
+    def test_catalog_get_with_bearer_and_parses_response(self):
+        calls, handler = _json_handler(CATALOG_RESPONSE)
+        # Both credentials configured: V2 must still send only the bearer token.
+        client = _sync_client(handler, api_key=API_KEY, access_token=ACCESS_TOKEN)
+
+        catalog = client.v2_catalog()
+
+        assert len(calls) == 1
+        request = calls[0]
+        assert request.method == "GET"
+        assert request.url.path == "/v2/catalog"
+        assert request.url.params == httpx.QueryParams()
+        assert request.headers["authorization"] == f"Bearer {ACCESS_TOKEN}"
+        assert "x-api-key" not in request.headers
+        assert request.headers["user-agent"].startswith("oelala-python/")
+        assert request.content == b""
+
+        assert isinstance(catalog, V2CatalogResponse)
+        assert catalog.schema_version == "1.0"
+        assert isinstance(catalog.filters, V2CatalogFilters)
+        assert catalog.filters.family is None
+        assert catalog.filters.role == "all"
+        assert isinstance(catalog.enums, V2CatalogEnums)
+        assert catalog.enums.operation == ["generate", "edit"]
+        assert catalog.enums.media_type == ["image", "video"]
+        assert catalog.enums.compute_target == ["local", "cloud", "auto"]
+        assert catalog.enums.lora_format == ["none", "single", "dual"]
+        assert catalog.request_schema == CATALOG_RESPONSE["request_schema"]
+        assert catalog.retired_model_families == {"wan_2_2": "wan22"}
+
+        assert isinstance(catalog.counts, V2CatalogCounts)
+        assert catalog.counts.adapters == 1
+        assert catalog.counts.loras == 1
+        assert catalog.counts.inventory == 1
+
+        assert len(catalog.adapters) == 1
+        adapter = catalog.adapters[0]
+        assert isinstance(adapter, V2CatalogAdapter)
+        assert adapter.name == "t2i_flux"
+        assert adapter.model_family == "flux"
+        assert adapter.supported_ops == ["generate"]
+        assert adapter.input_types == ["text"]
+        assert adapter.output_type == "image"
+        assert adapter.compute == "local"
+        assert adapter.lora_format == "single"
+        assert adapter.constraints.max_width == 1024
+        assert adapter.constraints.default_steps == 30
+        assert adapter.parameters == {"prompt": {"type": "string", "max_length": 2000}}
+        assert adapter.credit_cost_hint == 5
+        assert adapter.deprecated is False
+        assert len(adapter.model_variants) == 1
+        variant = adapter.model_variants[0]
+        assert isinstance(variant, V2CatalogModelVariant)
+        assert variant.key == "base"
+        assert variant.checkpoint == "flux-dev.safetensors"
+        assert variant.min_steps == 20
+        assert variant.supports_r2v is True
+
+        assert len(catalog.loras) == 1
+        lora = catalog.loras[0]
+        assert isinstance(lora, V2CatalogLora)
+        assert lora.path == "loras/style.safetensors"
+        assert lora.filename == "style.safetensors"
+        assert lora.display_name == "Style LoRA"
+        assert lora.base_model == "flux"
+        assert lora.has_registry is True
+        assert lora.installed is True
+        assert lora.trigger_words == ["style"]
+        assert lora.trigger_examples == ["style, a cat"]
+        assert lora.recommended_strength == 0.8
+        assert lora.strength_range == [0.5, 1.2]
+        assert lora.civitai_model_id == 12345
+        assert lora.nsfw is None
+        assert lora.license is None
+        assert lora.available_on == {"local": True}
+        assert lora.sources == {"registry": True}
+
+        assert isinstance(catalog.inventory, V2CatalogInventory)
+        assert catalog.inventory.source == "docs/model_catalog.yaml"
+        assert catalog.inventory.available is True
+        assert catalog.inventory.source_counts == {"total": 1}
+        assert len(catalog.inventory.entries) == 1
+        entry = catalog.inventory.entries[0]
+        assert isinstance(entry, V2CatalogInventoryEntry)
+        assert entry.filename == "flux-dev.safetensors"
+        assert entry.role == "checkpoint"
+        assert entry.target_dir == "ComfyUI/models/checkpoints"
+        assert entry.family == "flux"
+        assert entry.quantization == "fp8"
+        assert entry.size_gb == 11.9
+        assert entry.used_by == ["t2i_flux"]
+        assert entry.notes == ["test note"]
+        assert entry.curated is None
+
+    def test_catalog_sends_optional_filters(self):
+        calls, handler = _json_handler(CATALOG_RESPONSE)
+        client = _sync_client(handler, access_token=ACCESS_TOKEN)
+
+        client.v2_catalog(family="ltx23", role="loras")
+        client.v2_catalog(family="flux")
+        client.v2_catalog(role="inventory")
+
+        assert len(calls) == 3
+        first, second, third = calls
+        assert first.method == "GET"
+        assert first.url.path == "/v2/catalog"
+        assert first.url.params["family"] == "ltx23"
+        assert first.url.params["role"] == "loras"
+        assert second.url.params["family"] == "flux"
+        assert "role" not in second.url.params
+        assert "family" not in third.url.params
+        assert third.url.params["role"] == "inventory"
+        for request in calls:
+            assert request.headers["authorization"] == f"Bearer {ACCESS_TOKEN}"
+            assert "x-api-key" not in request.headers
+
+    def test_catalog_parses_minimal_payload_with_defaults(self):
+        payload = {
+            "adapters": CATALOG_RESPONSE["adapters"],
+            "loras": [],
+            "inventory": {},
+        }
+        calls, handler = _json_handler(payload)
+        client = _sync_client(handler, access_token=ACCESS_TOKEN)
+
+        catalog = client.v2_catalog()
+
+        assert catalog.schema_version == "1.0"
+        assert catalog.filters.family is None
+        assert catalog.filters.role == "all"
+        assert catalog.enums.operation == []
+        assert catalog.counts.adapters == 1
+        assert catalog.counts.loras == 0
+        assert catalog.counts.inventory == 0
+        assert catalog.inventory.entries == []
+        assert len(calls) == 1
+
+    def test_catalog_tolerates_null_list_fields(self):
+        payload = {
+            "enums": {
+                "operation": None,
+                "media_type": None,
+                "compute_target": None,
+                "lora_format": None,
+            },
+            "adapters": [
+                {
+                    "name": "t2i_flux",
+                    "supported_ops": None,
+                    "input_types": None,
+                    "model_variants": None,
+                }
+            ],
+            "loras": None,
+            "inventory": {"entries": None},
+        }
+        calls, handler = _json_handler(payload)
+        client = _sync_client(handler, access_token=ACCESS_TOKEN)
+
+        catalog = client.v2_catalog()
+
+        assert catalog.enums.operation == []
+        assert catalog.adapters[0].supported_ops == []
+        assert catalog.adapters[0].input_types == []
+        assert catalog.adapters[0].model_variants == []
+        assert catalog.loras == []
+        assert catalog.inventory.entries == []
+        assert catalog.counts.adapters == 1
+        assert catalog.counts.loras == 0
+        assert catalog.counts.inventory == 0
+        assert len(calls) == 1
+
+
 class TestSyncAuthSeparation:
     def test_v2_generate_requires_bearer_token(self):
         calls, handler = _json_handler(GENERATE_RESULT)
@@ -341,6 +625,23 @@ class TestSyncAuthSeparation:
         for request in calls:
             assert "authorization" not in request.headers
             assert "x-api-key" not in request.headers
+
+    def test_catalog_works_without_bearer_token(self):
+        calls, handler = _json_handler(CATALOG_RESPONSE)
+        # API key only: the public catalog must work without a bearer token
+        # and must not leak the API key.
+        client = _sync_client(handler, api_key=API_KEY)
+
+        catalog = client.v2_catalog(family="flux", role="adapters")
+
+        assert catalog.counts.adapters == 1
+        request = calls[0]
+        assert request.method == "GET"
+        assert request.url.path == "/v2/catalog"
+        assert request.url.params["family"] == "flux"
+        assert request.url.params["role"] == "adapters"
+        assert "authorization" not in request.headers
+        assert "x-api-key" not in request.headers
 
     def test_credits_uses_api_key_and_not_bearer(self):
         calls, handler = _json_handler(
@@ -449,6 +750,23 @@ class TestSyncErrorsAndConstruction:
 
         assert excinfo.value.status_code == 429
         assert excinfo.value.retry_after == 7.0
+
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [(422, ValidationError), (503, ServerError)],
+    )
+    def test_catalog_error_mapping(self, status, expected):
+        calls, handler = _error_handler("bad role", status=status)
+        client = _sync_client(handler, access_token=ACCESS_TOKEN)
+
+        with pytest.raises(expected) as excinfo:
+            client.v2_catalog(role="bogus")
+
+        assert excinfo.value.status_code == status
+        assert "bad role" in str(excinfo.value)
+        assert len(calls) == 1
+        assert calls[0].url.path == "/v2/catalog"
+        assert calls[0].url.params["role"] == "bogus"
 
     def test_bad_api_key_prefix_rejected(self):
         with pytest.raises(ValueError, match="oelala_"):
@@ -649,3 +967,82 @@ class TestAsyncV2:
             AsyncOelalaClient(access_token="")
         with pytest.raises(ValueError, match="api_key"):
             AsyncOelalaClient()
+
+
+class TestAsyncV2Catalog:
+    @pytest.mark.asyncio
+    async def test_catalog_uses_bearer_and_parses(self):
+        calls, handler = _json_handler(CATALOG_RESPONSE)
+        client = await _async_client(
+            handler, api_key=API_KEY, access_token=ACCESS_TOKEN
+        )
+
+        async with client:
+            catalog = await client.v2_catalog()
+
+        assert len(calls) == 1
+        request = calls[0]
+        assert request.method == "GET"
+        assert request.url.path == "/v2/catalog"
+        assert request.url.params == httpx.QueryParams()
+        assert request.headers["authorization"] == f"Bearer {ACCESS_TOKEN}"
+        assert "x-api-key" not in request.headers
+
+        assert isinstance(catalog, V2CatalogResponse)
+        assert catalog.schema_version == "1.0"
+        assert catalog.filters.family is None
+        assert catalog.filters.role == "all"
+        assert catalog.enums.media_type == ["image", "video"]
+        assert catalog.counts.adapters == 1
+        assert catalog.counts.loras == 1
+        assert catalog.counts.inventory == 1
+        assert isinstance(catalog.adapters[0], V2CatalogAdapter)
+        assert catalog.adapters[0].model_variants[0].key == "base"
+        assert isinstance(catalog.loras[0], V2CatalogLora)
+        assert catalog.loras[0].display_name == "Style LoRA"
+        assert isinstance(catalog.inventory, V2CatalogInventory)
+        assert isinstance(catalog.inventory.entries[0], V2CatalogInventoryEntry)
+        assert catalog.inventory.entries[0].filename == "flux-dev.safetensors"
+
+    @pytest.mark.asyncio
+    async def test_catalog_filters_are_optional_and_public(self):
+        calls, handler = _json_handler(CATALOG_RESPONSE)
+        # API key only: the public catalog must work without a bearer token
+        # and must not leak the API key.
+        client = await _async_client(handler, api_key=API_KEY)
+
+        async with client:
+            filtered = await client.v2_catalog(family="ltx23", role="loras")
+            unfiltered = await client.v2_catalog()
+
+        assert filtered.counts.loras == 1
+        assert unfiltered.counts.adapters == 1
+        assert len(calls) == 2
+        assert calls[0].method == "GET"
+        assert calls[0].url.path == "/v2/catalog"
+        assert calls[0].url.params["family"] == "ltx23"
+        assert calls[0].url.params["role"] == "loras"
+        assert calls[1].url.params == httpx.QueryParams()
+        for request in calls:
+            assert "authorization" not in request.headers
+            assert "x-api-key" not in request.headers
+
+    @pytest.mark.asyncio
+    async def test_catalog_error_mapping(self):
+        for status, expected in ((422, ValidationError), (503, ServerError)):
+            calls: List[httpx.Request] = []
+
+            async def handler(
+                request: httpx.Request, _status: int = status
+            ) -> httpx.Response:
+                calls.append(request)
+                return httpx.Response(_status, json={"detail": "catalog failed"})
+
+            client = await _async_client(handler, access_token=ACCESS_TOKEN)
+            async with client:
+                with pytest.raises(expected) as excinfo:
+                    await client.v2_catalog(role="bogus")
+            assert excinfo.value.status_code == status
+            assert "catalog failed" in str(excinfo.value)
+            assert len(calls) == 1
+            assert calls[0].url.path == "/v2/catalog"

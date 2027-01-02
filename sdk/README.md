@@ -6,16 +6,19 @@ Official SDKs, examples, and API reference for the [Oelala](https://oelala.xyz) 
 > `POST /api/v1/generate`, `GET /api/v1/jobs/{job_id}` and
 > `GET /api/v1/jobs/{job_id}/download` return HTTP **501** for authenticated
 > requests and never charge credits. Only `GET /api/v1/health` and
-> `GET /api/v1/credits` are implemented. The Python/JavaScript SDKs and the
-> generation examples below target the unimplemented v1 endpoints and will not
-> work end-to-end until those endpoints exist.
+> `GET /api/v1/credits` are implemented on v1. Both SDKs also expose the
+> implemented V2 surface: `POST /v2/generate` (requires a Supabase JWT bearer
+> token), plus the public `POST /v2/estimate`, `GET /v2/adapters` and
+> `GET /v2/catalog` (optional `family`/`role` filters). The generation examples
+> below still target the unimplemented v1 endpoints and will not work
+> end-to-end until those endpoints exist.
 
 ## Contents
 
 | Resource | Description |
 |----------|-------------|
-| [Python SDK](python/) | `pip install oelala` — sync & async clients (targets the unimplemented v1 endpoints) |
-| [JavaScript/TypeScript SDK](javascript/) | `npm install @oelala/sdk` — Node.js 18+ with full types (targets the unimplemented v1 endpoints) |
+| [Python SDK](python/) | `pip install oelala` — sync & async clients for V2 generation and the public V2 catalog, adapters and estimate endpoints |
+| [JavaScript/TypeScript SDK](javascript/) | `npm install @oelala/sdk` — Node.js 18+ with full types; V2 generation and the public V2 catalog, adapters and estimate endpoints |
 | [Discord Bot Example](examples/discord_bot.py) | Ready-to-use Discord bot with `/imagine`, `/video`, `/animate` (uses the unimplemented v1 endpoints) |
 | [Postman Collection](postman_collection.json) | Import into Postman for interactive API testing |
 | [OpenAPI Spec](openapi.json) | OpenAPI 3.1 specification; the three v1 stub operations are marked not implemented with 501 responses |
@@ -104,14 +107,17 @@ Local development: `http://localhost:7998` (see [openapi.json](openapi.json)).
 
 ### Authentication
 
-All authenticated API endpoints require an API key via the `X-API-Key` header:
+All authenticated v1 API endpoints require an API key via the `X-API-Key` header:
 
 ```
 X-API-Key: oelala_your_key_here
 ```
 
 Missing or invalid keys return `401` on all v1 endpoints (except the health
-check, which needs no authentication).
+check, which needs no authentication). V2 generation (`POST /v2/generate`)
+uses a Supabase JWT bearer token (`Authorization: Bearer <token>`); the public
+V2 endpoints (`POST /v2/estimate`, `GET /v2/adapters`, `GET /v2/catalog`)
+need no credentials.
 
 ### Endpoints
 
@@ -122,6 +128,7 @@ check, which needs no authentication).
 | `GET` | `/api/v1/jobs/{job_id}/download` | Download completed result | ❌ Not implemented — returns 501 |
 | `GET` | `/api/v1/credits` | Check credit balance | ✅ Implemented |
 | `GET` | `/api/v1/health` | Health check (no auth) | ✅ Implemented |
+| `GET` | `/v2/catalog` | Read-only V2 model/workflow catalog (public; optional `family`/`role` filters) | ✅ Implemented — exposed by both SDKs |
 
 ### Generation Types
 

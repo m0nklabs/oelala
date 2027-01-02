@@ -543,6 +543,14 @@ When touching an area, read its detail-skill:
   otherwise the gitignored host inventory changes which adapters register. Evidence: issue #500
   (`GET /v2/catalog`).
 
+- **Agent-facing surface parity**: `tests/test_contract_parity.py` scans API path literals from
+  the Python/JS SDKs, CLI and MCP server (Python `ast` skipping docstrings; a JS/TS
+  string/template scanner) and compares normalized templates to `app.openapi()["paths"]`.
+  FastAPI's built-in `/openapi.json` is served in `app.routes` but absent from
+  `app.openapi()["paths"]`, so it is the one commented allowlist entry. Public V2 operations in
+  `sdk/openapi.json` must stay mentioned in `llms_api.LLMS_TXT` and `docs/API_CONTRACT.md`; use
+  a commented omission only for intentional docs gaps. Evidence: issue #510.
+
 - **V2 module identity for test patching**: the app imports the V2 router as
   `src.backend.generation.v2_api`, while tests often import `generation.v2_api`; these are
   distinct module objects with separate globals. App-level V2 tests must patch `_router`/
@@ -626,6 +634,11 @@ When touching an area, read its detail-skill:
   the `user_media` row cleanup on retry. In `/delete-comfyui-media`, once an existing candidate
   fails to delete, stop instead of falling through to the flat basename or local fallback — that
   could delete an unrelated same-named file.
+- **MinIO region pin (issue #512):** both `Minio` clients in `src/backend/storage_client.py`
+  (internal and public presign) must get a pinned region (`MINIO_REGION`, default `us-east-1`,
+  or `StorageClient(region=...)`). Without it, every `presigned_*` call makes a synchronous HTTP
+  `GetBucketLocation` request on the asyncio event loop, so a storage outage can freeze the
+  backend; presign tests block `_url_open`.
 
 ## Maintenance
 

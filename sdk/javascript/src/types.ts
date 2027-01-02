@@ -265,3 +265,135 @@ export interface V2EstimateResponse {
   credits_required: number;
   constraints: V2AdapterConstraints;
 }
+
+/** Optional filters for `GET /v2/catalog` */
+export interface V2CatalogParams {
+  /** Optional model-family filter (case-insensitive, common spelling aliases matched) */
+  family?: string;
+  /** Optional section selector: all (default), adapters, loras or inventory */
+  role?: string;
+}
+
+/** One model-family variant advertised in `GET /v2/catalog` */
+export interface V2CatalogModelVariant {
+  key: string;
+  checkpoint: string;
+  turbo: boolean;
+  min_steps: number | null;
+  supports_r2v: boolean;
+}
+
+/** Catalog metadata for one V2 adapter (`GET /v2/catalog`) */
+export interface V2CatalogAdapter {
+  name: string;
+  model_family: string;
+  supported_ops: V2Operation[];
+  input_types: V2MediaType[];
+  output_type: V2MediaType;
+  compute: V2ComputeTarget;
+  lora_format: V2LoraFormat;
+  constraints: V2AdapterConstraints;
+  parameters: Record<string, unknown>;
+  credit_cost_hint: number | null;
+  deprecated: boolean;
+  model_variants: V2CatalogModelVariant[];
+}
+
+/**
+ * LoRA planning metadata from `GET /v2/catalog`.
+ *
+ * `nsfw` is tri-state: `true` when public metadata carries an explicit NSFW
+ * marker, `null` when it does not (not detected is not a safety guarantee).
+ * `license` is `null` when the registry records none.
+ */
+export interface V2CatalogLora {
+  path: string;
+  filename: string;
+  display_name: string;
+  base_model: string;
+  deprecated: boolean;
+  has_registry: boolean;
+  installed: boolean;
+  modes: string[];
+  trigger_words: string[];
+  trigger_mode: string;
+  trigger_format: string;
+  trigger_examples: string[];
+  recommended_strength: number;
+  strength_range: number[];
+  source_url: string | null;
+  civitai_model_id: number | null;
+  creator: string;
+  version: string;
+  noise_type: string;
+  paired_with: string | null;
+  usage_notes: string;
+  last_checked: string;
+  nsfw: boolean | null;
+  license: string | null;
+  category: string;
+  size_mb: number | null;
+  quantization: string | null;
+  size_gb: number | null;
+  available_on: Record<string, unknown>;
+  sources: Record<string, unknown>;
+}
+
+/** One model component in the catalog inventory */
+export interface V2CatalogInventoryEntry {
+  filename: string;
+  role: string;
+  target_dir: string;
+  family: string;
+  base_model: string;
+  quantization: string | null;
+  size_gb: number | null;
+  sources: Record<string, unknown>;
+  available_on: Record<string, unknown>;
+  used_by: string[];
+  notes: string[];
+  curated: Record<string, unknown> | null;
+  deprecated: boolean;
+}
+
+/** Inventory section of `GET /v2/catalog` */
+export interface V2CatalogInventory {
+  source: string;
+  available: boolean;
+  source_counts: Record<string, unknown>;
+  entries: V2CatalogInventoryEntry[];
+}
+
+/** Filters actually applied to a catalog response */
+export interface V2CatalogFilters {
+  family: string | null;
+  role: string;
+}
+
+/** Request vocabulary accepted by `POST /v2/generate` and `/v2/estimate` */
+export interface V2CatalogEnums {
+  operation: string[];
+  media_type: string[];
+  compute_target: string[];
+  lora_format: string[];
+}
+
+/** Section counts in a catalog response */
+export interface V2CatalogCounts {
+  adapters: number;
+  loras: number;
+  inventory: number;
+}
+
+/** Response from `GET /v2/catalog` */
+export interface V2CatalogResponse {
+  schema_version: string;
+  filters: V2CatalogFilters;
+  enums: V2CatalogEnums;
+  request_schema: Record<string, unknown>;
+  retired_model_families: Record<string, string>;
+  adapters: V2CatalogAdapter[];
+  loras: V2CatalogLora[];
+  inventory: V2CatalogInventory;
+  counts: V2CatalogCounts;
+}
