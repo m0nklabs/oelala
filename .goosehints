@@ -618,6 +618,15 @@ When touching an area, read its detail-skill:
   with `id: null`. Evidence: issue #501, PR #502 (`mcp-server/oelala_mcp/server.py`, tests in
   `tests/test_mcp_server.py`).
 
+- **Media delete semantics (issue #511, PR #516):** PostgREST `eq.` filters must double-quote
+  values containing reserved characters (`, . : * ( )`) and escape embedded `"`/`\`; storage
+  paths always contain a dot, so quote them (`_postgrest_eq_filter` in
+  `src/backend/media_service.py`). `StorageClient.delete` is idempotent for a missing key
+  (`remove_object` succeeds → `True`; `False` means an S3Error), so `DELETE /user/media` reaches
+  the `user_media` row cleanup on retry. In `/delete-comfyui-media`, once an existing candidate
+  fails to delete, stop instead of falling through to the flat basename or local fallback — that
+  could delete an unrelated same-named file.
+
 ## Maintenance
 
 - This **AGENTS.md** is the single source of truth. `CLAUDE.md` and `.goosehints` are **synced
