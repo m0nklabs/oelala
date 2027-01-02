@@ -32,8 +32,9 @@ USER_ID = "11111111-2222-3333-4444-555555555555"
 class FakeStorage:
     """In-memory object store for the delete endpoints."""
 
-    def __init__(self, objects):
+    def __init__(self, objects, fail_delete=()):
         self.objects = set(objects)
+        self.fail_delete = set(fail_delete)
         self.exists_calls = []
         self.delete_calls = []
 
@@ -43,6 +44,8 @@ class FakeStorage:
 
     def delete(self, bucket, key):
         self.delete_calls.append((bucket, key))
+        if (bucket, key) in self.fail_delete:
+            return False
         if (bucket, key) not in self.objects:
             return False
         self.objects.remove((bucket, key))
@@ -155,6 +158,63 @@ def test_flat_basename_fallback_when_pathed_key_absent(
         "count": 1,
     }
     assert ("generated", "file.mp4") not in storage.objects
+
+
+def test_pathed_delete_failure_does_not_fall_back_to_flat_key(
+    client, monkeypatch, comfyui_output
+):
+    pathed = ("generated", "cloud-minimaxh3/file.mp4")
+    flat = ("generated", "file.mp4")
+    storage = FakeStorage({pathed, flat}, fail_delete={pathed})
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: storage)
+
+    response = client.request(
+        "DELETE",
+        "/delete-comfyui-media",
+        json={"filenames": ["cloud-minimaxh3/file.mp4"]},
+    )
+
+    assert response.json() == {
+        "deleted": [],
+        "errors": [{"filename": "cloud-minimaxh3/file.mp4", "error": "delete failed"}],
+        "count": 0,
+    }
+    assert pathed in storage.objects
+    assert flat in storage.objects
+    assert flat not in storage.delete_calls
+
+
+def test_pathed_delete_exception_does_not_fall_back_to_local_flat(
+    client, monkeypatch, comfyui_output
+):
+    pathed = ("generated", "cloud-minimaxh3/local.mp4")
+    storage = FakeStorage({pathed})
+    original_delete = storage.delete
+
+    def _raise_delete(bucket, key):
+        if (bucket, key) == pathed:
+            storage.delete_calls.append((bucket, key))
+            raise RuntimeError("access denied")
+        return original_delete(bucket, key)
+
+    storage.delete = _raise_delete
+    monkeypatch.setattr(app_module, "get_storage_client", lambda: storage)
+    local_file = comfyui_output / "local.mp4"
+    local_file.write_bytes(b"x")
+
+    response = client.request(
+        "DELETE",
+        "/delete-comfyui-media",
+        json={"filenames": ["cloud-minimaxh3/local.mp4"]},
+    )
+
+    assert response.json() == {
+        "deleted": [],
+        "errors": [{"filename": "cloud-minimaxh3/local.mp4", "error": "delete failed"}],
+        "count": 0,
+    }
+    assert pathed in storage.objects
+    assert local_file.exists()
 
 
 def test_flat_basename_delete_still_works(client, monkeypatch, comfyui_output):

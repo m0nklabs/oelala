@@ -2270,27 +2270,40 @@ async def delete_comfyui_media(request: DeleteMediaRequest):
         requested_key = candidates[0]
 
         found = False
+        delete_failed = False
 
         # Try storage buckets first — only keys that actually exist, so the
-        # result is honest instead of a no-op "success"
+        # result is honest instead of a no-op "success". An existing candidate
+        # that fails to delete stops the search: falling through to a less
+        # specific key could delete an unrelated file with the same basename.
         for candidate in candidates:
+            candidate_failed = False
             for bucket in ("comfyui-local", "generated"):
                 try:
                     if not storage.exists(bucket, candidate):
                         continue
-                    if not storage.delete(bucket, candidate):
-                        continue
-                    deleted.append(candidate)
-                    found = True
-                    logger.info(f"   ✅ Deleted from storage/{bucket}: {candidate}")
-                    break
                 except Exception:
+                    candidate_failed = True
                     continue
+                try:
+                    if not storage.delete(bucket, candidate):
+                        candidate_failed = True
+                        continue
+                except Exception:
+                    candidate_failed = True
+                    continue
+                deleted.append(candidate)
+                found = True
+                logger.info(f"   ✅ Deleted from storage/{bucket}: {candidate}")
+                break
             if found:
+                break
+            if candidate_failed:
+                delete_failed = True
                 break
 
         # Fallback: try local ComfyUI output dir (ComfyUI may write here directly)
-        if not found:
+        if not found and not delete_failed:
             comfyui_output = paths.comfyui_output_dir()
             file_path = _safe_child_path(comfyui_output, flat_filename)
             if (
@@ -2309,7 +2322,10 @@ async def delete_comfyui_media(request: DeleteMediaRequest):
                     errors.append({"filename": requested_key, "error": "delete failed"})
                     found = True
 
-        if not found:
+        if delete_failed:
+            errors.append({"filename": requested_key, "error": "delete failed"})
+            logger.warning(f"   ⚠️ Failed to delete from storage: {requested_key}")
+        elif not found:
             errors.append({"filename": requested_key, "error": "File not found"})
             logger.warning(f"   ⚠️ Not found: {requested_key}")
 
