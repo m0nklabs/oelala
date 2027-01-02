@@ -5,7 +5,10 @@ in ``CLOUD_I2I_MODELS`` carry a ``split_files/...`` repo path, so passing the
 target's own directory nested the file one level too deep
 (``models/<target_dir>/split_files/<target_dir>/x``) and forced a move on every
 cold start. These tests cover the local_dir choice and the empty-dir pruning
-without touching the network or the real ComfyUI tree.
+without touching the network or the real ComfyUI tree. They also pin the
+``ckpt_name`` detection that makes cloud-transform checkpoints (Pony V6 XL,
+Juggernaut XL Ragnarok) download on demand from a ``CheckpointLoaderSimple``
+workflow.
 """
 
 import importlib.util
@@ -37,9 +40,9 @@ def handler_module(tmp_path_factory):
     return module
 
 
-def test_flat_repo_paths_download_into_the_target_dir(handler_module, tmp_path):
+def test_flat_repo_paths_download_into_the_target_dir(handler_module, tmp_path, monkeypatch):
     """Entries whose hf_path carries no folder download into the target dir."""
-    handler_module.COMFYUI_PATH = str(tmp_path)
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
     models_root = tmp_path / "models"
     checked = 0
     for model in handler_module.CLOUD_I2I_MODELS:
@@ -59,10 +62,10 @@ def test_flat_repo_paths_download_into_the_target_dir(handler_module, tmp_path):
 
 
 def test_split_files_repo_paths_never_nest_inside_the_target_dir(
-    handler_module, tmp_path
+    handler_module, tmp_path, monkeypatch
 ):
     """The defect: local_dir=target.parent put the file under target_dir/split_files/..."""
-    handler_module.COMFYUI_PATH = str(tmp_path)
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
     models_root = tmp_path / "models"
     checked = 0
     for model in handler_module.CLOUD_I2I_MODELS:
@@ -104,3 +107,72 @@ def test_prune_empty_parents_keeps_directories_with_content(handler_module, tmp_
     (nested / "keep.safetensors").write_bytes(b"x")
     handler_module._prune_empty_parents(nested, models_root)
     assert nested.exists() and (nested / "keep.safetensors").exists()
+
+
+def test_collect_required_model_filenames_detects_ckpt_name(handler_module):
+    """CheckpointLoaderSimple stores its checkpoint in ``ckpt_name``."""
+    pony = "ponyDiffusionV6XL_v6StartWithThisOne.safetensors"
+    juggernaut = "juggernautXL_ragnarok.safetensors"
+
+    pony_workflow = {
+        "10": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": pony},
+        },
+        "11": {"class_type": "LoadImage", "inputs": {"image": "input.png"}},
+    }
+    assert handler_module.collect_required_model_filenames(pony_workflow) == {pony}
+
+    juggernaut_workflow = {
+        "10": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": juggernaut},
+        },
+    }
+    assert handler_module.collect_required_model_filenames(juggernaut_workflow) == {
+        juggernaut
+    }
+
+    # Unknown checkpoints are ignored; UNETLoader's unet_name still works.
+    mixed_workflow = {
+        "1": {
+            "class_type": "UNETLoader",
+            "inputs": {"unet_name": "qwen_image_edit_2511_fp8mixed.safetensors"},
+        },
+        "10": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "not-a-worker-model.safetensors"},
+        },
+    }
+    assert handler_module.collect_required_model_filenames(mixed_workflow) == {
+        "qwen_image_edit_2511_fp8mixed.safetensors"
+    }
+
+
+def test_ensure_models_downloads_only_referenced_optional_checkpoint(
+    handler_module, tmp_path, monkeypatch
+):
+    """A cloud transform CheckpointLoaderSimple pulls its checkpoint on demand."""
+    monkeypatch.setattr(handler_module, "COMFYUI_PATH", str(tmp_path))
+    monkeypatch.setattr(handler_module, "MODEL_VOLUME", str(tmp_path / "volume"))
+    downloaded = []
+    monkeypatch.setattr(
+        handler_module,
+        "download_model",
+        lambda model: downloaded.append(model["filename"]) or True,
+    )
+    workflow = {
+        "10": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "juggernautXL_ragnarok.safetensors"},
+        },
+    }
+
+    result = handler_module.ensure_models(workflow)
+
+    assert result.models_ready is True
+    assert "juggernautXL_ragnarok.safetensors" in downloaded
+    # Startup-required models are still fetched; the unreferenced other
+    # optional checkpoint is not.
+    assert "qwen_image_edit_2511_fp8mixed.safetensors" in downloaded
+    assert "ponyDiffusionV6XL_v6StartWithThisOne.safetensors" not in downloaded

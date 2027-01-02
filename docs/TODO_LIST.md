@@ -19,7 +19,7 @@
 - [x] UpscaleTool migrated to unified generation hook
 - [x] TextToImageTool migrated to unified generation hook
 - [x] ImageToImageTool migrated to unified generation hook
-- [x] ImageToImage edit mode now supports optional I2I Edit model selection (default + JIB Mix I2I Edit V6)
+- [x] ImageToImage edit mode exposes Qwen-Image-Edit 2511 (`default`); the JIB Mix variant is not wired
 
 ### Completed in backend (storage and user scoping)
 - [x] Cloud adapters now use authenticated user context for media ownership
