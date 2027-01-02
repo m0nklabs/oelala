@@ -639,6 +639,14 @@ When touching an area, read its detail-skill:
   or `StorageClient(region=...)`). Without it, every `presigned_*` call makes a synchronous HTTP
   `GetBucketLocation` request on the asyncio event loop, so a storage outage can freeze the
   backend; presign tests block `_url_open`.
+- **I2I model registry invariant (issue #518):** the cloud Transform checkpoints offered in
+  `ImageToImageTool.jsx` (`CLOUD_TRANSFORM_MODELS`) must mirror the RunPod I2I worker registry
+  (`deploy/runpod-i2i/handler.py` `CLOUD_I2I_MODELS`): Pony Diffusion V6 XL (default) and
+  Juggernaut XL Ragnarok. `collect_required_model_filenames` must inspect `ckpt_name` for
+  `CheckpointLoaderSimple` workflows (alongside `unet_name`/`clip_name`/`vae_name`/`lora_name`)
+  or referenced cloud checkpoints never download; rebuilding the worker image is an operator
+  follow-up. AI Edit exposes only Qwen-Image-Edit 2511 (`default`); offer no variants absent
+  from `EDIT_MODEL_VARIANTS` and the worker registry (the stale JIB Mix copy was not wired).
 
 ## Maintenance
 
