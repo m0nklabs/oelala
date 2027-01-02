@@ -16,6 +16,8 @@ import type {
   JobStatus,
   OelalaClientConfig,
   V2AdaptersResponse,
+  V2CatalogParams,
+  V2CatalogResponse,
   V2EstimateResponse,
   V2GenerationRequest,
   V2GenerationResult,
@@ -240,6 +242,30 @@ export class OelalaClient {
     return this.get<V2AdaptersResponse>("/v2/adapters", this.bearerHeaders());
   }
 
+  /**
+   * Read the public V2 model and workflow catalog.
+   *
+   * Calls `GET /v2/catalog`, which is public today: it works without a bearer
+   * token, and the configured token (if any) is sent along. No credits are
+   * charged and no generation backend is called. Both filters are optional:
+   * `family` filters all sections (case-insensitive, common spelling aliases
+   * matched) and `role` selects `all` (default), `adapters`, `loras` or
+   * `inventory`.
+   *
+   * @param params - Optional catalog filters
+   * @returns Adapters, LoRAs, inventory, enums and counts
+   */
+  async v2Catalog(params?: V2CatalogParams): Promise<V2CatalogResponse> {
+    const query = new URLSearchParams();
+    if (params?.family) query.set("family", params.family);
+    if (params?.role) query.set("role", params.role);
+    const queryString = query.toString();
+    return this.get<V2CatalogResponse>(
+      queryString ? `/v2/catalog?${queryString}` : "/v2/catalog",
+      this.bearerHeaders()
+    );
+  }
+
   // ── Convenience Methods ──────────────────────────────────────
 
   /** Shortcut for the v1 `/api/v1/generate` stub (returns HTTP 501) */
@@ -278,7 +304,7 @@ export class OelalaClient {
     }
     if (options.required) {
       throw new AuthenticationError(
-        "V2 generation (POST /v2/generate) requires a Supabase JWT bearer token. Pass accessToken: '<jwt>' to OelalaClient; oelala_ API keys only authenticate /api/v1/credits and /api/v1/health. GET /v2/adapters and POST /v2/estimate are public."
+        "V2 generation (POST /v2/generate) requires a Supabase JWT bearer token. Pass accessToken: '<jwt>' to OelalaClient; oelala_ API keys only authenticate /api/v1/credits and /api/v1/health. GET /v2/adapters, GET /v2/catalog and POST /v2/estimate are public."
       );
     }
     return {};

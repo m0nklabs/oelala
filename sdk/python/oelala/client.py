@@ -26,6 +26,7 @@ from oelala.models import (
     HealthResponse,
     JobStatus,
     V2AdaptersResponse,
+    V2CatalogResponse,
     V2EstimateResponse,
     V2GenerationRequest,
     V2GenerationResult,
@@ -367,6 +368,44 @@ class OelalaClient:
         data = self._get("/v2/adapters", headers=self._bearer_headers())
         return V2AdaptersResponse.from_dict(data)
 
+    def v2_catalog(
+        self,
+        family: Optional[str] = None,
+        role: Optional[str] = None,
+    ) -> V2CatalogResponse:
+        """Read the public V2 model and workflow catalog.
+
+        Calls ``GET /v2/catalog``, which is public today: it works without a
+        bearer token, and the configured bearer token (if any) is sent along.
+        No credits are charged and no generation backend is called.
+
+        Args:
+            family: Optional model-family filter, matched case-insensitively
+                with common spelling aliases (e.g. ``ltx``/``ltx23``). Applies
+                to adapters, LoRAs and inventory entries.
+            role: Optional section selector: ``"all"`` (default),
+                ``"adapters"``, ``"loras"`` or ``"inventory"``.
+
+        Returns:
+            :class:`V2CatalogResponse` with adapters, LoRAs, inventory, enums
+            and counts.
+
+        Raises:
+            ValidationError: Invalid ``role`` (HTTP 422).
+            OelalaError: API errors (e.g. HTTP 503 when V2 is uninitialized).
+        """
+        params: Dict[str, str] = {}
+        if family:
+            params["family"] = family
+        if role:
+            params["role"] = role
+        data = self._get(
+            "/v2/catalog",
+            headers=self._bearer_headers(),
+            params=params or None,
+        )
+        return V2CatalogResponse.from_dict(data)
+
     # ── Convenience Methods ──────────────────────────────────────
 
     def text_to_image(self, prompt: str, **kwargs: Any) -> GenerateResponse:
@@ -399,12 +438,17 @@ class OelalaClient:
                 "V2 generation (POST /v2/generate) requires a Supabase JWT bearer token. "
                 "Pass access_token='<jwt>' to OelalaClient; oelala_ API keys "
                 "only authenticate /api/v1/credits and /api/v1/health. "
-                "GET /v2/adapters and POST /v2/estimate are public."
+                "GET /v2/adapters, GET /v2/catalog and POST /v2/estimate are public."
             )
         return {}
 
-    def _get(self, path: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-        resp = self._client.get(path, headers=headers)
+    def _get(
+        self,
+        path: str,
+        headers: Optional[Dict[str, str]] = None,
+        params: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        resp = self._client.get(path, headers=headers, params=params)
         self._raise_for_status(resp)
         return resp.json()
 
