@@ -691,14 +691,18 @@ class MediaService:
         if not (self.supabase_url and self.supabase_key):
             return False
 
-        resp = await self.http_client.delete(
-            f"{self.supabase_url}/rest/v1/user_media",
-            params={
-                "user_id": _postgrest_eq_filter(user_id),
-                "storage_path": _postgrest_eq_filter(storage_path),
-            },
-            headers=self._supabase_headers(),
-        )
+        try:
+            resp = await self.http_client.delete(
+                f"{self.supabase_url}/rest/v1/user_media",
+                params={
+                    "user_id": _postgrest_eq_filter(user_id),
+                    "storage_path": _postgrest_eq_filter(storage_path),
+                },
+                headers=self._supabase_headers(),
+            )
+        except Exception as exc:
+            logger.error(f"❌ Supabase row delete failed: {exc}")
+            return False
         if resp.status_code not in (200, 204):
             logger.error(
                 f"❌ Supabase row delete failed: {resp.status_code} {resp.text}"

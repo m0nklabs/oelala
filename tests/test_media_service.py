@@ -9,6 +9,7 @@ import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from pathlib import Path
 import sys
+import httpx
 
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src" / "backend"))
@@ -702,6 +703,23 @@ class TestDeleteMediaRecordByPath:
         delete_resp.status_code = 500
         delete_resp.text = "boom"
         mock_http.delete = AsyncMock(return_value=delete_resp)
+        service._http_client = mock_http
+
+        assert (
+            await service.delete_media_record_by_path(
+                "user-abc", "users/user-abc/videos/test.mp4"
+            )
+            is False
+        )
+
+    @pytest.mark.asyncio
+    async def test_transport_error_returns_false(self):
+        service = MediaService(
+            supabase_url="https://test.supabase.co",
+            supabase_key="test-key",
+        )
+        mock_http = AsyncMock()
+        mock_http.delete = AsyncMock(side_effect=httpx.ConnectError("unreachable"))
         service._http_client = mock_http
 
         assert (
